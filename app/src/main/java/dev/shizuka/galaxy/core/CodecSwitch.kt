@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.core
+
+import org.json.JSONObject
+
+/**
+ * One codec switch at a time.
+ *
+ * Android applies a codec preference asynchronously, and the A2DP stream and
+ * the DSP graph restart behind it. Asking again before that has finished is
+ * what hung the audio HAL on SM-S931Z (twice, each time a second switch
+ * arrived while the first one was still settling), so a new request is refused
+ * until the previous one has shown up in the active codec (or timed out) and
+ * the stream has had [SETTLE_MS] to come back.
+ */
+class CodecSwitch(private val profile: DeviceProfile) {
+    data class Target(val family: String, val mode: String, val rateHz: Int, val bits: Int) {
+        override fun toString() = "$family ${if (family == "adaptive") "$mode " else ""}$rateHz/$bits"
+    }
+
+    enum class State { PENDING, DONE, FAILED }
+
+    var target: Target? = null
+        private set
+    var state: State? = null
+        private set
+    private var requestedAt = 0L
+    private var requestedWallMs = 0L
+    private var finishedAt = 0L
+
+    /** Why [t] is never asked for on this device, or null. */
+    fun unsupported(t: Target): String? = when {
+        // Both HAL hangs began with a switch to aptX Adaptive HQ at 44.1 kHz:
+        // the stream did not come up there, and the next switch hung the HAL.
+        // aptX Lossless covers 44.1 kHz.
+        t.family == "adaptive" && t.mode == "hq" && t.rateHz == 44100 -> "aptX Adaptive HQ at 44.1 kHz is not offered (it hung the audio HAL here)"
+        t.family !in setOf("adaptive", "lossless") -> "unknown codec family '${t.family}'"
+        t.family == "adaptive" && t.mode !in setOf("hq", "ll") -> "unknown aptX Adaptive mode '${t.mode}'"
+        else -> null
+    }
+
+    /** Why a request cannot be made at [now] (elapsed ms), or null. */
+    fun busy(now: Long): String? = when {
+        state == State.PENDING -> "still switching to $target"
+        state != null && now - finishedAt < SETTLE_MS -> "the stream is still restarting after the last switch"
+        else -> null
+    }
+
+    fun requested(t: Target, now: Long, wallMs: Long) {
+        target = t
+        state = State.PENDING
+        requestedAt = now
+        requestedWallMs = wallMs
+    }
+
+    fun matches(c: ActiveCodec, t: Target): Boolean =
+        c.sampleRateHz == t.rateHz && c.bitsPerSample == t.bits && when (t.family) {
+            "lossless" -> c.type == profile.losslessType
+            "adaptive" -> c.type == profile.adaptiveType && c.specific1 == if (t.mode == "ll") ADAPTIVE_LL else profile.adaptiveHq
+            else -> false
+        }
+
+    /** Follows a pending switch; returns the new state when it finishes now. */
+    fun observe(codec: ActiveCodec?, now: Long): State? {
+        if (state != State.PENDING) return null
+        val t = target ?: return null
+        val next = when {
+            codec != null && matches(codec, t) -> State.DONE
+            now - requestedAt >= TIMEOUT_MS -> State.FAILED
+            else -> return null
+        }
+        state = next
+        finishedAt = now
+        return next
+    }
+
+    /** Stable between changes (no clocks that tick), so status.json is not rewritten every second. */
+    fun toJson(): JSONObject? {
+        val t = target ?: return null
+        return JSONObject()
+            .put("family", t.family).put("mode", t.mode)
+            .put("sample_rate_hz", t.rateHz).put("bits_per_sample", t.bits)
+            .put("state", state?.name?.lowercase())
+            .put("requested_ms", requestedWallMs)
+    }
+
+    companion object {
+        const val TIMEOUT_MS = 15_000L
+        const val SETTLE_MS = 5_000L
+        const val ADAPTIVE_LL = 8192L
+    }
+}

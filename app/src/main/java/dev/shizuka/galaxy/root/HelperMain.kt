@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.core.ActiveCodec
+import dev.shizuka.galaxy.core.CodecSwitch
 import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.QlockState
@@ -37,6 +38,7 @@ object HelperMain {
     private lateinit var profile: DeviceProfile
     private lateinit var controller: QualityLockController
     private lateinit var guard: GraphGuard
+    private lateinit var switcher: CodecSwitch
     private lateinit var features: FeatureManager
     private lateinit var link: LinkObserver
     private var bridge: BluetoothBridge? = null
@@ -70,6 +72,7 @@ object HelperMain {
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
         guard = GraphGuard(profile)
+        switcher = CodecSwitch(profile)
         features = FeatureManager(
             listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile), QhsFeature(moduleDir, profile, ::adapter)),
             ::log,
@@ -116,6 +119,7 @@ object HelperMain {
             }
             b.ensureProxy()
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
+            switcher.observe(codec, now)?.let { log("codec: switch to ${switcher.target} ${it.name.lowercase()}") }
             reloadSettings()
             val decision = controller.decide(codec, settings)
             link.setFeedbackCut(decision.level > 0)
@@ -153,8 +157,14 @@ object HelperMain {
         val bits = req.optInt("bits_per_sample")
         val answer = JSONObject()
         val b = bridge ?: return answer.put("ok", false).put("message", "Bluetooth is not connected yet")
+        val target = CodecSwitch.Target(family, mode, rate, bits)
+        (switcher.unsupported(target) ?: switcher.busy(Sys.elapsedMs()))?.let {
+            log("codec: refused $target: $it")
+            return answer.put("ok", false).put("message", it)
+        }
         return runCatching { b.selectCodec(family, mode, rate, bits) }.fold(
             {
+                switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis())
                 log("codec: asked for $family $mode $rate/$bits")
                 answer.put("ok", true).put("message", "asked Android for $family ${mode.uppercase()} ${rate} Hz / $bits bit")
             },
@@ -199,6 +209,7 @@ object HelperMain {
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
             .put("features", features.statusJson())
             .put("link", link.statusJson() ?: JSONObject.NULL)
+            .put("codec_switch", switcher.toJson() ?: JSONObject.NULL)
         val text = json.toString()
         if (text == lastStatus) return
         lastStatus = text

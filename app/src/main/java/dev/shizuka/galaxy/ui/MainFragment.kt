@@ -44,6 +44,7 @@ class MainFragment : PreferenceFragmentCompat() {
     private var lockSettings = JSONObject()
     private var lastHelperStatus: JSONObject? = null
     private var lastDevice: JSONObject? = null
+    private var reportedSwitch = 0L
 
     /** A codec and format the picker offers; [family]/[codecMode] are the CLI's words. */
     private data class Choice(val label: String, val family: String, val codecMode: String, val rate: Int, val bits: Int)
@@ -194,6 +195,7 @@ class MainFragment : PreferenceFragmentCompat() {
         val choices = dev?.let { choices(it) }.orEmpty()
         mode.isVisible = choices.isNotEmpty() && running
         mode.summary = choices.firstOrNull { isCurrent(it, dev!!) }?.label ?: getString(R.string.mode_other)
+        showSwitch(h?.optJSONObject("codec_switch"), choices)
         (activity as? MainActivity)?.setSubtitle(
             if (!running) getString(R.string.helper_stopped_short) else codec ?: getString(R.string.now_no_device))
 
@@ -355,6 +357,28 @@ class MainFragment : PreferenceFragmentCompat() {
         }
     }
 
+    /**
+     * The helper takes one codec switch at a time: while one is pending the
+     * row says where it is going and cannot be tapped; a switch that Android
+     * did not apply is reported once.
+     */
+    private fun showSwitch(sw: JSONObject?, choices: List<Choice>) {
+        val pending = sw?.optString("state") == "pending"
+        mode.isEnabled = !pending
+        if (sw == null) return
+        val label = choices.firstOrNull {
+            it.family == sw.optString("family") && (it.family != "adaptive" || it.codecMode == sw.optString("mode")) &&
+                it.rate == sw.optInt("sample_rate_hz") && it.bits == sw.optInt("bits_per_sample")
+        }?.label ?: "${sw.optString("family")} ${khz(sw.optInt("sample_rate_hz"))} kHz"
+        if (pending) mode.summary = getString(R.string.mode_switching_to, label)
+        val at = sw.optLong("requested_ms")
+        if (sw.optString("state") == "failed" && at != reportedSwitch &&
+            System.currentTimeMillis() - at < 60_000) {
+            reportedSwitch = at
+            Toasts.show(requireContext(), getString(R.string.mode_switch_failed, label))
+        }
+    }
+
     private fun khz(rate: Int) = if (rate % 1000 == 0) "${rate / 1000}" else "%.1f".format(rate / 1000.0)
 
     /** aptX Lossless, and aptX Adaptive HQ and LL at each rate, as far as the earbuds offer them. */
@@ -371,7 +395,9 @@ class MainFragment : PreferenceFragmentCompat() {
                     getString(R.string.mode_lossless, "44.1", 16), "lossless", "hq", 44100, 16)
                 "adaptive" -> {
                     val sorted = rates.sortedDescending()
-                    for (r in sorted) out += Choice(getString(R.string.mode_hq, khz(r), b), "adaptive", "hq", r, b)
+                    // No HQ at 44.1 kHz: the stream did not come up there and the next
+                    // switch hung the audio HAL (twice). Lossless covers 44.1 kHz.
+                    for (r in sorted) if (r != 44100) out += Choice(getString(R.string.mode_hq, khz(r), b), "adaptive", "hq", r, b)
                     // LL is not limited to 48 kHz: on SM-S931Z the DSP took LL at 44.1 and 96 kHz too.
                     for (r in sorted) out += Choice(getString(R.string.mode_ll, khz(r), b), "adaptive", "ll", r, b)
                 }
