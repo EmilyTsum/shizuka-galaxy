@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "samsung-sm-s931z-dzif",
+  "match": {
+    "ro.product.model": "SM-S931Z"
+  },
+  "audio_hal_service": "vendor.audio-hal-aidl",
+  "codec_types": {
+    "aptx_adaptive": 7,
+    "aptx_lossless": 12,
+    "aptx_ll": 13
+  },
+  "aptx_adaptive_specific1": {
+    "hq": 4096,
+    "ll": 8192
+  },
+  "init_rate_codes": {
+    "44100": 2,
+    "48000": 1,
+    "96000": 3
+  },
+  "notes": "Codec type IDs and specific1 words come from the old repo's DZIF codec tools. INIT rate codes were read from encoder INIT on device 2026-12-02; quality lock checked with 0x1586 telemetry at 44.1k Lossless and 96k HQ, 48k code seen but lock not yet measured."
+}

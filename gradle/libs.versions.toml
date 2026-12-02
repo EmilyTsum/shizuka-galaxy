@@ -7,6 +7,7 @@ sesl-material = "1.5.0"
 sesl-recyclerview = "1.4.0"
 sesl-preference = "1.1.0"
 junit = "4.13.2"
+orgjson = "20240303"
 
 [libraries]
 oneui-design = { module = "io.github.oneuiproject:design", version.ref = "oneui-design" }
@@ -15,6 +16,7 @@ sesl-material = { module = "io.github.oneuiproject.sesl:material", version.ref =
 sesl-recyclerview = { module = "io.github.oneuiproject.sesl:recyclerview", version.ref = "sesl-recyclerview" }
 sesl-preference = { module = "io.github.oneuiproject.sesl:preference", version.ref = "sesl-preference" }
 junit = { module = "junit:junit", version.ref = "junit" }
+orgjson = { module = "org.json:json", version.ref = "orgjson" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

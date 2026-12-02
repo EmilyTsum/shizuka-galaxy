@@ -66,4 +66,6 @@ dependencies {
     implementation(libs.sesl.recyclerview)
     implementation(libs.sesl.preference)
     testImplementation(libs.junit)
+    // Real org.json for JVM tests (android.jar only has stubs).
+    testImplementation(libs.orgjson)
 }

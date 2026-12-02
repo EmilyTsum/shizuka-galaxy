@@ -46,7 +46,10 @@ data class QlockState(
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
-        fun read(pid: Int): QlockState? {
+        fun read(pid: Int): QlockState? = locate(pid)?.let { readAt(pid, it) }
+
+        /** Address of the record in [pid], or null if the hook is not loaded there. */
+        fun locate(pid: Int): Long? {
             val starts = File("/proc/$pid/maps").readLines().mapNotNull { line ->
                 val f = line.split(Regex("\\s+"), limit = 6)
                 if (f.size == 6 && f[1].startsWith("rw") && f[5].endsWith("/$LIB"))
@@ -54,14 +57,24 @@ data class QlockState(
             }
             RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
                 for (start in starts) {
-                    repeat(10) {
-                        val b = ByteArray(BYTES)
-                        mem.seek(start)
-                        if (mem.read(b) != BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return@repeat
-                        val s = parse(b)
-                        if (s.sequence and 1L == 0L) return s
-                        Thread.sleep(5)
-                    }
+                    val b = ByteArray(8)
+                    mem.seek(start)
+                    if (mem.read(b) == 8 && b.contentEquals(MAGIC)) return start
+                }
+            }
+            return null
+        }
+
+        /** Reads a consistent (even sequence) snapshot at [address]. */
+        fun readAt(pid: Int, address: Long): QlockState? {
+            RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
+                repeat(10) {
+                    val b = ByteArray(BYTES)
+                    mem.seek(address)
+                    if (mem.read(b) != BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return null
+                    val s = parse(b)
+                    if (s.sequence and 1L == 0L) return s
+                    Thread.sleep(5)
                 }
             }
             return null
