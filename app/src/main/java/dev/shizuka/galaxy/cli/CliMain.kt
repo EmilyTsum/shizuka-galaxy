@@ -269,6 +269,18 @@ developer:
             println(state.toJson().toString())
             return 0
         }
+        if (args.firstOrNull() == "rssi" && args.size == 2) {
+            android.os.Looper.prepareMainLooper()
+            val bridge = dev.shizuka.galaxy.root.BluetoothBridge.connect()
+            val reader = dev.shizuka.galaxy.root.ControllerRssi { bridge.adapter }
+            try {
+                val rssi = reader.read(args[1])
+                println(if (rssi != null) "$rssi dBm" else "unavailable")
+                return if (rssi != null) 0 else 1
+            } finally {
+                reader.close()
+            }
+        }
         if (args.firstOrNull() == "a2dp-restart" && args.size <= 2) {
             val (s, r) = dev.shizuka.galaxy.root.A2dpRestart.restart(args.getOrNull(1)?.toLong() ?: 300)
             println("suspend $s resume $r phone_state ${dev.shizuka.galaxy.root.A2dpRestart.phoneState()}")

@@ -48,6 +48,7 @@ object HelperMain {
     private var hookPid = -1
     private var hookAddress: Long? = null
     private var lastConnectAttempt = Long.MIN_VALUE / 2
+    private var pendingDecision: QualityLockController.Decision? = null
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -78,7 +79,7 @@ object HelperMain {
             ::log,
             otherRequest = ::codecRequest,
         )
-        link = LinkObserver(moduleDir, ::log)
+        link = LinkObserver(moduleDir, ::log, ControllerRssi(::adapter))
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()
@@ -119,28 +120,41 @@ object HelperMain {
             }
             b.ensureProxy()
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
-            switcher.observe(codec, now)?.let { log("codec: switch to ${switcher.target} ${it.name.lowercase()}") }
+            switcher.observe(codec, now)?.let {
+                pendingDecision = null
+                log("codec: switch to ${switcher.target} ${it.name.lowercase()}")
+            }
+            if (switcher.state != CodecSwitch.State.PENDING) pendingDecision = null
             reloadSettings()
             val decision = controller.decide(codec, settings)
-            link.setFeedbackCut(decision.level > 0)
-            if (controller.apply(decision)) log("control ${decision.line} (${decision.mode?.key ?: "none"}, ${codec?.address ?: "no device"})")
+            // Keep the pre-written target control line while a codec switch is in flight so
+            // the audio HAL opens the new graph with the target rate code on the first try.
+            val appliedDecision = pendingDecision ?: decision
+            if (controller.apply(appliedDecision)) {
+                val tag = if (pendingDecision != null) "pre-switch ${appliedDecision.mode?.key ?: "none"}" else appliedDecision.mode?.key ?: "none"
+                log("control ${appliedDecision.line} ($tag, ${codec?.address ?: "no device"})")
+            }
             val halPid = RootFiles.systemProperty("init.svc_debug_pid.${profile.audioHalService}").toIntOrNull()
             val hook = halPid?.let { readHook(it) }
-            when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
-                GraphGuard.Action.RESTART -> {
-                    // Rewrite even if unchanged: the file may have been replaced behind our back.
-                    controller.apply(decision, force = true)
-                    val why = "armed=${hook?.initArmed} level=${hook?.initLevel} rate=${hook?.initRate}"
-                    if (A2dpRestart.phoneState() != 0) {
-                        log("graph missed control ${decision.line} ($why); in a call, not restarting")
-                    } else {
-                        val r = runCatching { A2dpRestart.restart() }
-                        log("graph missed control ${decision.line} ($why); stream restart " +
-                            r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
+            link.setDeviceAddress(codec?.address)
+            link.setFeedbackCut(decision.level > 0 && hook?.initArmed == true)
+            if (switcher.state != CodecSwitch.State.PENDING) {
+                when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
+                    GraphGuard.Action.RESTART -> {
+                        // Rewrite even if unchanged: the file may have been replaced behind our back.
+                        controller.apply(decision, force = true)
+                        val why = "armed=${hook?.initArmed} level=${hook?.initLevel} rate=${hook?.initRate}"
+                        if (A2dpRestart.phoneState() != 0) {
+                            log("graph missed control ${decision.line} ($why); in a call, not restarting")
+                        } else {
+                            val r = runCatching { A2dpRestart.restart() }
+                            log("graph missed control ${decision.line} ($why); stream restart " +
+                                r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
+                        }
                     }
+                    GraphGuard.Action.GIVE_UP -> log("graph still misses control ${decision.line}; not restarting again")
+                    GraphGuard.Action.NONE -> {}
                 }
-                GraphGuard.Action.GIVE_UP -> log("graph still misses control ${decision.line}; not restarting again")
-                GraphGuard.Action.NONE -> {}
             }
             writeStatus(codec, decision, halPid, hook)
         } catch (t: Throwable) {
@@ -162,13 +176,30 @@ object HelperMain {
             log("codec: refused $target: $it")
             return answer.put("ok", false).put("message", it)
         }
+        // Write the target codec's quality_lock control line BEFORE asking Android to
+        // switch, so the HAL sees the right rate code immediately when reopening the graph
+        // instead of hitting rate_mismatch and needing a second A2DP restart 3 s later.
+        reloadSettings()
+        val currentAddress = runCatching { b.activeCodec()?.address }.getOrNull()
+        val targetDecision = currentAddress?.let { addr ->
+            val targetType = if (family == "lossless") profile.losslessType else profile.adaptiveType
+            val targetSpec1 = if (family == "adaptive") (if (mode == "ll") CodecSwitch.ADAPTIVE_LL else profile.adaptiveHq) else 0L
+            controller.decide(ActiveCodec(addr, null, targetType, rate, bits, targetSpec1), settings)
+        }
+        if (targetDecision != null && controller.apply(targetDecision)) {
+            log("control ${targetDecision.line} (pre-switch ${targetDecision.mode?.key ?: "none"}, $currentAddress)")
+        }
         return runCatching { b.selectCodec(family, mode, rate, bits) }.fold(
             {
+                pendingDecision = targetDecision
                 switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis())
                 log("codec: asked for $family $mode $rate/$bits")
                 answer.put("ok", true).put("message", "asked Android for $family ${mode.uppercase()} ${rate} Hz / $bits bit")
             },
-            { answer.put("ok", false).put("message", "codec selection failed: ${it.message}") },
+            {
+                pendingDecision = null
+                answer.put("ok", false).put("message", "codec selection failed: ${it.message}")
+            },
         )
     }
 

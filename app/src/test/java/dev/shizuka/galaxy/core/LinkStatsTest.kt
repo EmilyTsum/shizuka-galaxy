@@ -87,4 +87,37 @@ class LinkStatsTest {
         assertTrue(s.feed("1662.347 ${dispatch("Right", 3618, 968)}"))
         assertFalse(s.feed("garbage"))
     }
+
+    @Test
+    fun nonSplitR2ActiveAndBitrateFromSetBitRate() {
+        val s = LinkStats()
+        // HQ 48 kHz / non-split LL emits SetBitRate, br_level and RSSI without Left/Right dispatch.
+        s.feed(20.0, "${p}CAPI V2 APTX ADAPTIVE ENC:  PROCESS(): aptXEncode_SetBitRate() set to desired value  290000 kbps, System mode is 3, Latency state is 3 ")
+        s.feed(20.1, "${p}IMCL_PARAM_ID_BT_BIT_RATE_LEVEL_ENCODER_FEEDBACK br_level =  2 ")
+        s.feed(20.2, "${p}IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK - COP_SIDEBAND_ID_ENCODER_FEEDBACK_A2DP_LINK_RSSI RSSI value after applying a smoothing filter is -4.700000, the raw RSSI is -47")
+        assertTrue(s.active(21.0))
+        assertEquals(290_000L, s.bitrateBps(21.0))
+        val json = s.toJson(21.0)
+        assertTrue(json.getBoolean("active"))
+        assertEquals(290_000L, json.getLong("bitrate_bps"))
+        assertEquals(-47, json.getInt("rssi_dbm"))
+        assertEquals("feedback", json.getString("rssi_source"))
+    }
+
+    @Test
+    fun controllerRssiUsedWhenFeedbackCut() {
+        val s = LinkStats()
+        s.feed(30.0, dispatch("Left", 1, 968))
+        s.feed(30.1, "${p}IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK - COP_SIDEBAND_ID_ENCODER_FEEDBACK_A2DP_LINK_RSSI RSSI value after applying a smoothing filter is -3.500000, the raw RSSI is -35")
+        s.feedbackCut = true
+        // Without controller RSSI, fixed hook RSSI (-35) stays hidden.
+        assertTrue(s.toJson(30.5).isNull("rssi_dbm"))
+        // Controller raw RSSI fills in live link RSSI under lock.
+        s.feedControllerRssi(30.6, -51)
+        val json = s.toJson(31.0)
+        assertEquals(-51, json.getInt("rssi_dbm"))
+        assertEquals("controller", json.getString("rssi_source"))
+        s.sample(31.0)
+        assertEquals(-51, s.toJson(31.0).getJSONObject("history").getJSONArray("rssi_dbm").getInt(0))
+    }
 }

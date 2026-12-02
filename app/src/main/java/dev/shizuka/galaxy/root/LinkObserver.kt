@@ -18,12 +18,18 @@ import org.json.JSONObject
  * It starts before /data is mounted, so at boot it does not: restart it once
  * (seen not to disturb playback or the audio HAL on SM-S931Z).
  */
-class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
+class LinkObserver(
+    moduleDir: File,
+    private val log: (String) -> Unit,
+    private val controllerRssi: ControllerRssi? = null,
+) {
     private val reader = File(moduleDir, "native/dsplog")
     private val stats = LinkStats()
     private val lock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var thread: Thread? = null
+    @Volatile private var rssiThread: Thread? = null
+    @Volatile private var deviceAddress: String? = null
     private var retryAt = 0L
     private var lastSample = 0L
 
@@ -33,7 +39,8 @@ class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
         val wanted = now - REQUEST.lastModified() < LINGER_MS
         val running = thread?.isAlive == true
         if (wanted && !running && now >= retryAt) start()
-        if (!wanted && running) stop()
+        if (wanted && controllerRssi != null && rssiThread?.isAlive != true) startRssi()
+        if (!wanted && (running || rssiThread != null)) stop()
         if (wanted && now - lastSample >= 1000) {
             lastSample = now
             synchronized(lock) { stats.sample(monotonicS()) }
@@ -43,9 +50,12 @@ class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
     /** Whether the quality lock has cut the encoder's feedback link (its RSSI is then the hook's). */
     fun setFeedbackCut(cut: Boolean) = synchronized(lock) { stats.feedbackCut = cut }
 
+    /** Active A2DP device address for controller RSSI reads, or null when disconnected. */
+    fun setDeviceAddress(address: String?) { deviceAddress = address }
+
     /** The link for status.json, or null when not observing. */
     fun statusJson(): JSONObject? {
-        if (thread?.isAlive != true) return null
+        if (thread?.isAlive != true && rssiThread?.isAlive != true) return null
         return synchronized(lock) { stats.toJson(monotonicS()) }
     }
 
@@ -55,9 +65,36 @@ class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
         thread = Thread({ run() }, "link-observer").apply { isDaemon = true; start() }
     }
 
+    private fun startRssi() {
+        val reader = controllerRssi ?: return
+        rssiThread = Thread({ runRssi(reader) }, "link-rssi").apply { isDaemon = true; start() }
+    }
+
     private fun stop() {
         process?.destroy()
         thread = null
+        val rt = rssiThread
+        rssiThread = null
+        rt?.interrupt()
+    }
+
+    private fun runRssi(reader: ControllerRssi) {
+        try {
+            while (rssiThread === Thread.currentThread()) {
+                val addr = deviceAddress
+                if (addr != null) {
+                    val rssi = runCatching { reader.read(addr) }.getOrNull()
+                    if (rssi != null) synchronized(lock) { stats.feedControllerRssi(monotonicS(), rssi) }
+                }
+                try {
+                    Thread.sleep(RSSI_POLL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        } finally {
+            runCatching { reader.close() }
+        }
     }
 
     private fun run() {
@@ -112,6 +149,7 @@ class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
         private const val DAEMON = "vendor.audioadsprpcd_audiopd"
         private const val LINGER_MS = 12_000L
         private const val RETRY_MS = 30_000L
+        private const val RSSI_POLL_MS = 1_000L
         private const val RUN_SECONDS = 600
     }
 }

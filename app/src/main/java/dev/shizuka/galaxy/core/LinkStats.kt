@@ -35,17 +35,27 @@ class LinkStats(private val historySize: Int = 120) {
     var lossless: Boolean? = null; private set
     private var levelS = Double.NaN
     var rssiDbm: Int? = null; private set
+    var controllerRssiDbm: Int? = null; private set
     /**
      * Set while the quality lock holds: the hook has cut the feedback link and
-     * sends the encoder a fixed RSSI (-35 dBm) of its own, so RSSI means nothing.
+     * sends the encoder a fixed RSSI (-35 dBm) of its own, so DSP feedback RSSI
+     * means nothing (controller RSSI is used instead when available).
      */
     var feedbackCut = false
     private var rssiS = Double.NaN
+    private var controllerRssiS = Double.NaN
     private var wifi24: Boolean? = null
     private var qhs: Boolean? = null
     private var btLinks: Int? = null
     private var lastS = Double.NaN
     private val history = ArrayDeque<Sample>()
+
+    /** Feeds one controller-read raw RSSI sample (e.g. Qualcomm HCI OCF 0x3ff). */
+    fun feedControllerRssi(time: Double, dbm: Int) {
+        lastS = maxOf(if (lastS.isNaN()) time else lastS, time)
+        controllerRssiDbm = dbm
+        controllerRssiS = time
+    }
 
     /** Feeds one reader line. Returns false if it was not understood. */
     fun feed(line: String): Boolean {
@@ -81,7 +91,6 @@ class LinkStats(private val historySize: Int = 120) {
             if (size != null && ch != null && interval != null && interval in 1.0..120.0 && ch in 1..2) {
                 frameBps = (size * ch * 8 * 1000 / interval).toLong(); frameS = time
             }
-            return
         }
         BR_LEVEL.find(text)?.let { m ->
             // R3 packet states are the encoder's own; feedback only fills in for R2.
@@ -107,17 +116,32 @@ class LinkStats(private val historySize: Int = 120) {
             // Bytes after the first packet, over the time they took.
             if (span >= 0.5) return (packets.drop(1).sumOf { it.second.toLong() } * 8 / span).toLong()
         }
-        return frameBps.takeIf { now - frameS <= FRESH_S }
+        frameBps.takeIf { now - frameS <= FRESH_S }?.let { return it }
+        // Non-split R2 (e.g. HQ 48 kHz, LL 48/44.1 kHz) does not log Left/Right
+        // packet dispatch; fall back to the encoder's live SetBitRate target.
+        return targetBps.takeIf { now - targetS <= FRESH_S }
     }
 
     /** Whether the encoder logged anything recently (i.e. audio is streaming). */
-    fun active(now: Double = lastS) = now - lastPacketS <= FRESH_S || now - frameS <= FRESH_S
+    fun active(now: Double = lastS) =
+        now - lastPacketS <= FRESH_S || now - frameS <= FRESH_S || now - targetS <= FRESH_S
+
+    private fun effectiveRssi(now: Double, streaming: Boolean): Pair<Int, String>? {
+        if (streaming && !feedbackCut && rssiDbm != null && now - rssiS <= FRESH_S) {
+            return rssiDbm!! to "feedback"
+        }
+        if (controllerRssiDbm != null && now - controllerRssiS <= FRESH_S) {
+            return controllerRssiDbm!! to "controller"
+        }
+        return null
+    }
 
     /** Appends one history point (call once a second). */
     fun sample(now: Double = lastS) {
         val streaming = active(now)
+        val rssi = if (streaming) effectiveRssi(now, streaming)?.first else null
         history.addLast(Sample(
-            rssiDbm.takeIf { streaming && !feedbackCut && now - rssiS <= FRESH_S },
+            rssi,
             bitrateBps(now).takeIf { streaming },
             targetBps.takeIf { streaming && now - targetS <= FRESH_S },
         ))
@@ -129,6 +153,7 @@ class LinkStats(private val historySize: Int = 120) {
     fun toJson(now: Double = lastS): JSONObject {
         val streaming = active(now)
         fun <T> fresh(v: T?, at: Double) = if (v != null && streaming && now - at <= FRESH_S) v else JSONObject.NULL
+        val rssi = if (streaming) effectiveRssi(now, streaming) else null
         return JSONObject()
             .put("active", streaming)
             .put("bitrate_bps", bitrateBps(now) ?: JSONObject.NULL)
@@ -136,7 +161,8 @@ class LinkStats(private val historySize: Int = 120) {
             .put("level", fresh(level, levelS))
             .put("level_source", fresh(levelSource, levelS))
             .put("lossless", fresh(lossless, levelS))
-            .put("rssi_dbm", if (feedbackCut) JSONObject.NULL else fresh(rssiDbm, rssiS))
+            .put("rssi_dbm", rssi?.first ?: JSONObject.NULL)
+            .put("rssi_source", rssi?.second ?: JSONObject.NULL)
             .put("feedback_cut", feedbackCut)
             .put("wifi_24ghz", wifi24 ?: JSONObject.NULL)
             .put("qhs", qhs ?: JSONObject.NULL)
