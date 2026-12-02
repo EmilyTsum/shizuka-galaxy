@@ -31,17 +31,51 @@ object Sys {
     /** [path] as init sees it, whatever namespace this process is in. */
     fun initView(path: String) = File("/proc/1/root$path")
 
-    fun mountedInInit(target: String): Boolean =
-        File("/proc/1/mountinfo").readLines().any { it.split(' ').getOrNull(4) == target }
+    /** [path] as process [pid] sees it. */
+    fun view(pid: Int, path: String) = File("/proc/$pid/root$path")
 
-    fun bindInInit(source: String, target: String) {
-        if (mountedInInit(target)) throw IOException("$target already has a mount; another module may be patching it")
-        check("nsenter", "-t", "1", "-m", "--", "mount", "-o", "bind", source, target)
+    fun mountedIn(pid: Int, target: String): Boolean =
+        File("/proc/$pid/mountinfo").readLines().any { it.split(' ').getOrNull(4) == target }
+
+    fun bindIn(pid: Int, source: String, target: String) {
+        if (mountedIn(pid, target)) throw IOException("$target already has a mount; another module may be patching it")
+        check("nsenter", "-t", pid.toString(), "-m", "--", "mount", "-o", "bind", source, target)
     }
 
-    fun unmountInInit(target: String) {
-        if (mountedInInit(target)) check("nsenter", "-t", "1", "-m", "--", "umount", "-l", target)
+    fun unmountIn(pid: Int, target: String) {
+        if (mountedIn(pid, target)) check("nsenter", "-t", pid.toString(), "-m", "--", "umount", "-l", target)
     }
+
+    fun mountedInInit(target: String) = mountedIn(1, target)
+    fun bindInInit(source: String, target: String) = bindIn(1, source, target)
+    fun unmountInInit(target: String) = unmountIn(1, target)
+
+    /** PID whose mount namespace stands for [ns] (FeatureMount.INIT / ZYGOTE). */
+    fun namespacePid(ns: String): Int = when (ns) {
+        "init" -> 1
+        "zygote" -> zygotePid() ?: throw IOException("zygote64 is not running")
+        else -> throw IOException("unknown mount namespace '$ns'")
+    }
+
+    fun pidsOf(name: String): List<Int> =
+        run("pidof", name).text.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
+
+    fun parentPid(pid: Int): Int? = runCatching {
+        File("/proc/$pid/stat").readText().substringAfterLast(") ").split(' ')[1].toInt()
+    }.getOrNull()
+
+    /** The primary zygote64 (started by init; Zygisk helpers and app zygotes have other parents). */
+    fun zygotePid(): Int? = pidsOf("zygote64").firstOrNull { parentPid(it) == 1 }
+
+    /** The Bluetooth app process forked from zygote64. */
+    fun bluetoothPid(): Int? {
+        val z = zygotePid() ?: return null
+        return pidsOf("com.android.bluetooth").firstOrNull { parentPid(it) == z }
+    }
+
+    fun maps(pid: Int, path: String): Boolean = runCatching {
+        File("/proc/$pid/maps").useLines { lines -> lines.any { it.endsWith(path) } }
+    }.getOrDefault(false)
 
     fun sha256(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -76,6 +110,26 @@ object Sys {
             if (pid != null && pid != old) return pid
         }
         throw IOException("$service did not restart within ${timeoutMs / 1000} s")
+    }
+
+    /** "ON", "OFF", "BLE_ON", ... from bluetooth_manager. */
+    fun bluetoothState(): String? =
+        Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE).find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
+
+    /** bluetooth_manager's "Bluetooth crashed N times" (killing the process counts too). */
+    fun bluetoothCrashes(): Int? =
+        Regex("Bluetooth crashed (\\d+) time").find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** Turns Bluetooth on or off and waits for the state; false on timeout. */
+    fun setBluetooth(on: Boolean, timeoutMs: Long = 25_000): Boolean {
+        run("cmd", "bluetooth_manager", if (on) "enable" else "disable")
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val st = bluetoothState()
+            if (if (on) st == "ON" else st == "OFF" || st == "BLE_ON") return true
+            Thread.sleep(500)
+        }
+        return false
     }
 
     fun elapsedMs(): Long = android.os.SystemClock.elapsedRealtime()

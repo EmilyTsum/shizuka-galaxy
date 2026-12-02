@@ -8,6 +8,7 @@
     <string name="status_helper_stopped">ヘルパー: 停止中</string>
     <string name="status_old_module">旧版モジュール（s25_aptx_adaptive）が残っています。削除して再起動してください。</string>
     <string name="feature_quality_lock">品質固定</string>
+    <string name="feature_aptx">aptX Adaptive</string>
     <string name="trial_channel">機能の試用</string>
     <string name="trial_title">%1$s を試用中</string>
     <string name="trial_text">何か再生してみてください。問題なく音が出たら確定してください。確定しなければ自動で元に戻ります。</string>

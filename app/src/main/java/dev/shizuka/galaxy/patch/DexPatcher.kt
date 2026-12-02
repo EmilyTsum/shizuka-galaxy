@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.patch
+
+import com.android.tools.smali.baksmali.Adaptors.ClassDefinition
+import com.android.tools.smali.baksmali.BaksmaliOptions
+import com.android.tools.smali.baksmali.formatter.BaksmaliWriter
+import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
+import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
+import com.android.tools.smali.dexlib2.writer.pool.DexPool
+import com.android.tools.smali.smali.Smali
+import com.android.tools.smali.smali.SmaliOptions
+import java.io.File
+import java.io.StringWriter
+import org.json.JSONObject
+
+/**
+ * Applies smali line edits (profiles/<device>/bluetooth-apk.json, made with
+ * apktool 3.0.3) to a classes.dex. Only the edited classes are disassembled,
+ * with the options apktool uses so the text matches the reviewed `before`
+ * hash; they are reassembled and every other class is copied as it is. Checked
+ * against the old apktool build: all 5,879 classes disassemble identically.
+ */
+object DexPatcher {
+    class LineEdit(val line: Int, val delete: Int, val insert: String)
+    class FileEdit(val path: String, val beforeSha256: String, val afterSha256: String, val edits: List<LineEdit>) {
+        /** smali/com/a/B$C.smali -> Lcom/a/B$C; */
+        val type: String get() = "L" + path.removePrefix("smali/").removeSuffix(".smali") + ";"
+    }
+
+    fun parse(text: String): List<FileEdit> {
+        val j = JSONObject(text)
+        require(j.getInt("schema") == 1) { "APK edit schema" }
+        val files = j.getJSONArray("files")
+        return List(files.length()) { i ->
+            val f = files.getJSONObject(i)
+            val path = f.getString("path")
+            require(path.startsWith("smali/") && path.endsWith(".smali")) { "$path is not a smali class in classes.dex" }
+            val es = f.getJSONArray("edits")
+            FileEdit(path, f.getString("before_sha256"), f.getString("after_sha256"), List(es.length()) { k ->
+                val e = es.getJSONObject(k)
+                LineEdit(e.getInt("line"), e.getInt("delete"), e.getString("insert"))
+            })
+        }
+    }
+
+    private fun options(api: Int) = BaksmaliOptions().apply {
+        parameterRegisters = true
+        localsDirective = true
+        sequentialLabels = true
+        debugInfo = true
+        codeOffsets = false
+        accessorComments = false
+        implicitReferences = false
+        registerInfo = 0
+        apiLevel = api
+    }
+
+    fun disassemble(cls: ClassDef, api: Int): String {
+        val sw = StringWriter()
+        BaksmaliWriter(sw, null).use { ClassDefinition(options(api), cls).writeTo(it) }
+        return sw.toString()
+    }
+
+    /** apktool's line edits: 0-based line index, applied from the last edit backwards. */
+    fun applyLines(text: String, edits: List<LineEdit>): String {
+        val lines = text.split(Regex("(?<=\n)")).filter { it.isNotEmpty() }.toMutableList()
+        for (e in edits.sortedByDescending { it.line }) {
+            require(e.line in 0..lines.size && e.line + e.delete <= lines.size) { "edit at line ${e.line} is outside the class" }
+            repeat(e.delete) { lines.removeAt(e.line) }
+            lines.addAll(e.line, e.insert.split(Regex("(?<=\n)")).filter { it.isNotEmpty() })
+        }
+        return lines.joinToString("")
+    }
+
+    /** Returns the patched dex. [workDir] holds the temporary smali/dex files. */
+    fun patch(dex: ByteArray, edits: List<FileEdit>, workDir: File): ByteArray {
+        val version = String(dex, 4, 3, Charsets.US_ASCII).toIntOrNull()
+        require(String(dex, 0, 4, Charsets.US_ASCII) == "dex\n" && version != null) { "not a dex file" }
+        val opcodes = Opcodes.forDexVersion(version!!)
+        val api = opcodes.api
+        val file = DexBackedDexFile(opcodes, dex)
+        val classes = file.classes.associateBy { it.type }
+
+        workDir.mkdirs()
+        val sources = edits.mapIndexed { i, f ->
+            val cls = classes[f.type] ?: throw PatchException("${f.type} is not in classes.dex")
+            val text = disassemble(cls, api)
+            require(AppendPatcher.sha256(text.toByteArray()) == f.beforeSha256) { "${f.path} differs from the reviewed class" }
+            val patched = applyLines(text, f.edits)
+            require(AppendPatcher.sha256(patched.toByteArray()) == f.afterSha256) { "${f.path}: edit result mismatch" }
+            File(workDir, "c$i.smali").apply { writeText(patched) }
+        }
+        val out = File(workDir, "edited.dex")
+        try {
+            val so = SmaliOptions().apply { apiLevel = api; outputDexFile = out.path; jobs = 1 }
+            require(Smali.assemble(so, sources.map { it.path })) { "smali could not assemble the edited classes" }
+            val edited = DexBackedDexFile(opcodes, out.readBytes()).classes.associateBy { it.type }
+            require(edited.keys == edits.map { it.type }.toSet()) { "assembled classes differ from the edited ones" }
+
+            val pool = DexPool(opcodes)
+            for (cls in file.classes) pool.internClass(edited[cls.type] ?: cls)
+            val store = MemoryDataStore()
+            pool.writeTo(store)
+            return store.data.copyOf(store.size)
+        } finally {
+            sources.forEach { it.delete() }
+            out.delete()
+        }
+    }
+}

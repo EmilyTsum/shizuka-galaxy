@@ -40,6 +40,7 @@ android {
             // Real-library checks run only when the stock file is supplied.
             it.environment("SHIZUKA_ROOT", rootDir.absolutePath)
             System.getenv("SHIZUKA_STOCK_GSL")?.let { path -> it.environment("SHIZUKA_STOCK_GSL", path) }
+            System.getenv("SHIZUKA_STOCK_DIR")?.let { path -> it.environment("SHIZUKA_STOCK_DIR", path) }
         }
     }
     packaging {
@@ -65,6 +66,16 @@ dependencies {
     implementation(libs.sesl.material)
     implementation(libs.sesl.recyclerview)
     implementation(libs.sesl.preference)
+    // Bluetooth.apk patch on the device (dexlib2 + smali/baksmali, same version as apktool 3.0.3).
+    // Only the ANTLR runtime is used; the ANTLR tool, StringTemplate and the CLI parser are not.
+    implementation(libs.smali) {
+        exclude(group = "org.antlr", module = "antlr")
+        exclude(group = "org.antlr", module = "stringtemplate")
+        exclude(group = "com.beust", module = "jcommander")
+    }
+    implementation(libs.smali.baksmali) {
+        exclude(group = "com.beust", module = "jcommander")
+    }
     testImplementation(libs.junit)
     // Real org.json for JVM tests (android.jar only has stubs).
     testImplementation(libs.orgjson)

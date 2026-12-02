@@ -1,0 +1,239 @@
+{
+  "schema": 1,
+  "backend": "samsung-dzif",
+  "notes": "aptX Adaptive for SM-S931Z S931ZSCU1DZIF, ported from the old repo (tools/shizuka/backends/samsung_dzif.py). Hook sites are function entries: the first 8 bytes become `bti c; b s25_<name>` and a trampoline in the payload runs them and jumps back. 'before' bytes are filled from the stock files by tools/build-aptx.sh extract. tested_patched_sha256 is the library that was deployed and used on the device.",
+  "build": {
+    "rate": 96000,
+    "mode": 4096,
+    "r2": 3,
+    "malloc_got": "0xea65e0"
+  },
+  "metadata_va": "0x1ff0000",
+  "payload_va": "0x2000000",
+  "targets": [
+    {
+      "key": "jni",
+      "path": "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+      "stock_sha256": "7158e06a58c8fba811b729d76c68c0c12295501d06895d0524f476fdf1caf0fe",
+      "namespaces": [
+        "init",
+        "zygote"
+      ],
+      "tested_patched_sha256": "237d78b388bf03639acf2ab6bb4f0d56bc607c414910734a7dbf095f943e5d09",
+      "hooks": [
+        {
+          "name": "prs_cfg",
+          "vaddr": "0x9ba5e4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "bld_cfg",
+          "vaddr": "0x9b9dec",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "to_hal",
+          "vaddr": "0x873758",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "enabled",
+          "vaddr": "0x874e50",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "specific",
+          "vaddr": "0x959f48",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor",
+          "vaddr": "0x9e9dcc",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "new_type",
+          "vaddr": "0x3fb8e4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "supported",
+          "vaddr": "0x3f5de4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "prepare",
+          "vaddr": "0x3f78c4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "callback",
+          "vaddr": "0x3f8228",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "user",
+          "vaddr": "0x95a330",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "factory",
+          "vaddr": "0x959c70",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "supported_ss",
+          "vaddr": "0x95c1fc",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "source_index",
+          "vaddr": "0x95c9cc",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "init_codec",
+          "vaddr": "0x960214",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor_source_index",
+          "vaddr": "0x970f3c",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "provider_index",
+          "vaddr": "0x8000bc",
+          "before": "5f2403d5883900f0"
+        },
+        {
+          "name": "type_eq",
+          "vaddr": "0x95acc8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "equal",
+          "vaddr": "0x95a520",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor_type_eq",
+          "vaddr": "0x9708e4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "hd_type_eq",
+          "vaddr": "0x97645c",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "hd_equal",
+          "vaddr": "0x97656c",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_selectable",
+          "vaddr": "0x64af14",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_sep_index",
+          "vaddr": "0x653778",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_msg_send",
+          "vaddr": "0x9b85fc",
+          "before": "3f2303d55e8600f8"
+        }
+      ],
+      "dispatch": [
+        {
+          "name": "hal",
+          "site": "0x8561c4",
+          "match": "0x8561e0",
+          "resume": "0x8561c8",
+          "other": 5,
+          "before": "1f150071"
+        },
+        {
+          "name": "offload",
+          "site": "0x64961c",
+          "match": "0x649658",
+          "resume": "0x649620",
+          "other": 2,
+          "before": "1f090071"
+        }
+      ],
+      "patches": [
+        {
+          "what": "initialize-ll-source-slot9",
+          "vaddr": "0x95e6d4",
+          "after": "ff2a0071",
+          "before": "ff260071"
+        },
+        {
+          "what": "enable-hd-slot",
+          "vaddr": "0x95c238",
+          "after": "1f2003d5",
+          "before": "c0060054"
+        },
+        {
+          "what": "dispatch-private-adaptive-to-converter",
+          "vaddr": "0x856458",
+          "after": "41ecff54",
+          "before": "810f0054"
+        },
+        {
+          "what": "dispatch-private-adaptive-offload-builder",
+          "vaddr": "0x649638",
+          "after": "61070054",
+          "before": "c1050054"
+        }
+      ]
+    },
+    {
+      "key": "hal",
+      "path": "/vendor/lib64/libsehbluetooth_audio_session_aidl.so",
+      "stock_sha256": "eb590dcaac2574739d300aa951911c5bf9a73515e19c58969aad2ce880760f95",
+      "namespaces": [
+        "init"
+      ],
+      "tested_patched_sha256": "b365b0498092b54a0530495739d6f198bba3475ef96a09510cc296863140b204",
+      "hooks": [
+        {
+          "name": "validate",
+          "vaddr": "0xe988",
+          "before": "3f2303d5ff8301d1"
+        },
+        {
+          "name": "report_config",
+          "vaddr": "0x1bc7c",
+          "before": "3f2303d5ff0303d1"
+        }
+      ],
+      "dispatch": [],
+      "patches": []
+    }
+  ],
+  "apk": {
+    "path": "/apex/com.android.bt/app/Bluetooth@CP2A.260605.016/Bluetooth.apk",
+    "stock_sha256": "96f588c398f3d6f450287fdbe2a80b067232c8e7c2400f5d3cd303d6c95fa520",
+    "namespaces": [
+      "init",
+      "zygote"
+    ],
+    "edits": "bluetooth-apk.json"
+  },
+  "properties": [
+    {
+      "name": "persist.bluetooth.samsung.a2dp_offload.cap",
+      "append_token": "aptx_hd",
+      "separator": "-"
+    },
+    {
+      "name": "persist.vendor.qcom.bluetooth.aptxadaptiver2_1_support",
+      "value": "true"
+    }
+  ]
+}

@@ -11,7 +11,8 @@ import org.json.JSONObject
  * never mounted.
  */
 enum class FeatureId(val key: String) {
-    QUALITY_LOCK("quality_lock");
+    QUALITY_LOCK("quality_lock"),
+    APTX("aptx");
 
     companion object {
         fun parse(s: String) = entries.firstOrNull { it.key == s }
@@ -21,21 +22,35 @@ enum class FeatureId(val key: String) {
 /** OFF: not mounted. TRIAL: mounted, rolls back unless confirmed (#6, #18). ON: mounted, re-applied at boot. */
 enum class Phase { OFF, TRIAL, ON }
 
-/** One patched file. Mounted over [target] in init's mount namespace. */
+/**
+ * One patched file, bind-mounted over [target] in each of [namespaces]:
+ * "init" (init and the services it starts; a restarted zygote copies it) and
+ * "zygote" (the running zygote64, for files under /apex, whose mounts do not
+ * propagate from init).
+ */
 data class FeatureMount(
     val target: String,
     val stockSha256: String,
     val payload: String,
     val payloadSha256: String,
     val label: String,
+    val namespaces: List<String> = listOf(INIT),
 ) {
+    /** post-fs-data runs before zygote exists, so only init-only mounts can be made there. */
+    val bootMountable: Boolean get() = namespaces == listOf(INIT)
+
     fun toJson(): JSONObject = JSONObject().put("target", target).put("stock_sha256", stockSha256)
         .put("payload", payload).put("payload_sha256", payloadSha256).put("label", label)
+        .put("namespaces", JSONArray(namespaces))
 
     companion object {
+        const val INIT = "init"
+        const val ZYGOTE = "zygote"
+
         fun parse(j: JSONObject) = FeatureMount(
             j.getString("target"), j.getString("stock_sha256"), j.getString("payload"),
             j.getString("payload_sha256"), j.getString("label"),
+            j.optJSONArray("namespaces")?.let { a -> List(a.length()) { a.getString(it) } } ?: listOf(INIT),
         )
     }
 }
@@ -78,7 +93,8 @@ data class FeatureRecord(
 /**
  * features.json plus boot-mounts, the plan module/post-fs-data.sh reads to
  * re-apply ON features before the audio HAL starts. TRIAL features are left
- * out of the plan, so a reboot during a trial is a rollback.
+ * out of the plan, so a reboot during a trial is a rollback. Features with a
+ * zygote mount are not in it either: the helper re-applies them after boot.
  */
 object FeatureStore {
     val FILE = File(Paths.STATE_DIR, "features.json")
@@ -97,7 +113,7 @@ object FeatureStore {
 
     /** One line per mount of an ON feature: "<feature> <target> <stock sha> <payload> <payload sha> <label>". */
     fun bootPlan(records: Map<FeatureId, FeatureRecord>): String = records.entries
-        .filter { it.value.phase == Phase.ON }
+        .filter { it.value.phase == Phase.ON && it.value.mounts.all { m -> m.bootMountable } }
         .sortedBy { it.key.key }
         .flatMap { (id, r) -> r.mounts.map { "${id.key} ${it.target} ${it.stockSha256} ${it.payload} ${it.payloadSha256} ${it.label}" } }
         .joinToString("") { "$it\n" }

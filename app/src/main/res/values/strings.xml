@@ -9,6 +9,7 @@
     <string name="status_helper_stopped">Helper: stopped</string>
     <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
     <string name="feature_quality_lock">Quality lock</string>
+    <string name="feature_aptx">aptX Adaptive</string>
     <string name="trial_channel">Feature trials</string>
     <string name="trial_title">Trying %1$s</string>
     <string name="trial_text">Play something. If the sound is fine, keep it. Otherwise it is undone automatically.</string>

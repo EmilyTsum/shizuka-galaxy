@@ -46,6 +46,7 @@ class TrialReceiver : BroadcastReceiver() {
 
     private fun label(context: Context, feature: String) = when (feature) {
         "quality_lock" -> context.getString(R.string.feature_quality_lock)
+        "aptx" -> context.getString(R.string.feature_aptx)
         else -> feature
     }
 

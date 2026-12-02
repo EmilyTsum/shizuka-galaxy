@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.patch
+
+import org.json.JSONObject
+
+/** A system property the aptX feature sets while it is on. */
+sealed class ManagedProperty(val name: String) {
+    /** Fixed value. */
+    class Value(name: String, val value: String) : ManagedProperty(name)
+
+    /** Adds [token] to a [separator]-joined list unless it is already there. */
+    class AppendToken(name: String, val token: String, val separator: String) : ManagedProperty(name)
+
+    fun wanted(current: String): String = when (this) {
+        is Value -> value
+        is AppendToken -> {
+            val parts = current.split(separator).filter { it.isNotEmpty() }
+            if (token in parts) current else (parts + token).joinToString(separator)
+        }
+    }
+}
+
+/** Bluetooth.apk patch: smali line edits on the six changed classes. */
+data class ApkTarget(val path: String, val namespaces: List<String>, val stockSha256: String, val edits: String)
+
+/**
+ * aptx.json from tools/build-aptx.sh: the native byte edits and payloads,
+ * the APK edits and the properties for one device build.
+ */
+data class AptxProfile(
+    val backend: String,
+    val metadataVa: Long,
+    val targets: List<AppendTarget>,
+    val apk: ApkTarget,
+    val properties: List<ManagedProperty>,
+) {
+    companion object {
+        private fun hex(s: String): Long = java.lang.Long.decode(s)
+        private fun bytes(s: String): ByteArray {
+            require(s.length % 2 == 0) { "odd hex string" }
+            return ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        }
+        private fun strings(o: JSONObject, key: String) = o.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
+
+        fun parse(text: String): AptxProfile {
+            val j = JSONObject(text)
+            require(j.getInt("schema") == 1) { "aptx.json schema" }
+            val targets = j.getJSONArray("targets").let { a ->
+                List(a.length()) { i ->
+                    val t = a.getJSONObject(i)
+                    val edits = t.getJSONArray("edits").let { e ->
+                        List(e.length()) { k ->
+                            val x = e.getJSONObject(k)
+                            ByteEdit(x.getString("what"), hex(x.getString("vaddr")), bytes(x.getString("before")), bytes(x.getString("after")))
+                        }
+                    }
+                    AppendTarget(
+                        key = t.getString("key"),
+                        path = t.getString("path"),
+                        namespaces = strings(t, "namespaces"),
+                        stockSha256 = t.getString("stock_sha256"),
+                        testedPatchedSha256 = t.optString("tested_patched_sha256").ifEmpty { null },
+                        payload = t.getString("payload"),
+                        payloadSha256 = t.getString("payload_sha256"),
+                        edits = edits,
+                    )
+                }
+            }
+            val apk = j.getJSONObject("apk").let {
+                ApkTarget(it.getString("path"), strings(it, "namespaces"), it.getString("stock_sha256"), it.getString("edits"))
+            }
+            val props = j.getJSONArray("properties").let { a ->
+                List(a.length()) { i ->
+                    val p = a.getJSONObject(i)
+                    if (p.has("append_token")) ManagedProperty.AppendToken(p.getString("name"), p.getString("append_token"), p.getString("separator"))
+                    else ManagedProperty.Value(p.getString("name"), p.getString("value"))
+                }
+            }
+            val all = targets.map { it.path } + apk.path
+            require(all.toSet().size == all.size) { "duplicate target path" }
+            require((targets.flatMap { it.namespaces } + apk.namespaces).all { it == "init" || it == "zygote" }) { "unknown namespace" }
+            return AptxProfile(j.getString("backend"), hex(j.getString("metadata_va")), targets, apk, props)
+        }
+    }
+}

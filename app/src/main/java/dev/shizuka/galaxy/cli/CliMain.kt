@@ -122,7 +122,8 @@ developer:
             System.err.println("shizuka: the helper is not running")
             return 1
         }
-        val answer = Requests.call(body) ?: run {
+        // Patching Bluetooth.apk and restarting Bluetooth can take a minute or two.
+        val answer = Requests.call(body, timeoutMs = 300_000) ?: run {
             System.err.println("shizuka: no answer from the helper")
             return 1
         }

@@ -57,7 +57,7 @@ object HelperMain {
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
         guard = GraphGuard(profile)
-        features = FeatureManager(listOf(QualityLockFeature(moduleDir, profile)), ::log)
+        features = FeatureManager(listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile)), ::log)
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()

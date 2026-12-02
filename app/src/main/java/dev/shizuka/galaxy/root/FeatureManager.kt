@@ -16,13 +16,14 @@ import org.json.JSONObject
  * process that mounts or restarts services.
  *
  * Enable: patch the stock files on the device, bind-mount the results in
- * init's namespace, restart the service, check the feature is live. The
- * first time a given payload is enabled on this device it runs as a trial:
- * unless confirmed (notification or `shizuka trial confirm`) it is rolled
- * back after the trial time, at once if the service crashes twice, and by a
- * reboot (trials are not in the boot plan). Confirmed features are mounted
- * by post-fs-data.sh on every boot; three crashes within two minutes turn
- * them off as well.
+ * their mount namespaces, restart what loads them, check the feature is live.
+ * The first time a given payload is enabled on this device it runs as a
+ * trial: unless confirmed (notification or `shizuka trial confirm`) it is
+ * rolled back after the trial time, at once if a watched process crashes
+ * twice, and by a reboot (trials are not re-applied). Confirmed features are
+ * re-applied on every boot: init-only ones by post-fs-data.sh before the
+ * audio HAL starts, ones with a zygote mount by the helper once Bluetooth is
+ * up. Three crashes within two minutes turn them off.
  */
 class FeatureManager(
     specs: List<FeatureSpec>,
@@ -35,17 +36,23 @@ class FeatureManager(
         private const val ON_CRASHES = 3
         private const val ON_CRASH_WINDOW_MS = 120_000L
         private const val BOOT_STABLE_MS = 60_000L
+        private const val LATE_STABLE_MS = 20_000L
         private val PAYLOAD_DIR = File(Paths.STATE_DIR, "payload")
         private val BOOT_GUARD = File(Paths.STATE_DIR, "boot-guard")
         private val BOOT_SKIPPED = File(Paths.STATE_DIR, "boot-skipped")
     }
 
+    private class Watched(val watch: Watch, var pid: Int, var crashes: Int?)
+
     private val specs = specs.associateBy { it.id }
     private val records = FeatureStore.load().toMutableMap()
     private val unsupported = mutableMapOf<FeatureId, String?>()
-    private val watchedPid = mutableMapOf<String, Int>()
+    private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()
     private val trialCrashes = mutableMapOf<FeatureId, Int>()
+    /** ON features with a zygote mount, waiting to be re-applied after boot. */
+    private val pendingLate = mutableSetOf<FeatureId>()
+    private var lateReadySince = 0L
     private val startedElapsed = Sys.elapsedMs()
     private var bootGuardCleared = false
 
@@ -58,13 +65,19 @@ class FeatureManager(
             if (r.phase == Phase.OFF) continue
             val live = r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }
             if (live) {
-                specs[id]?.let { watch(it.service) }
+                specs[id]?.let { watchAll(it) }
                 log("${id.key}: ${r.phase.name.lowercase()} and mounted")
                 continue
             }
-            val partial = r.mounts.any { Sys.mountedInInit(it.target) }
-            r.mounts.reversed().forEach { runCatching { Sys.unmountInInit(it.target) } }
-            if (partial) specs[id]?.let { runCatching { Sys.restartService(it.service) } }
+            val partial = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
+            unmountAll(r.mounts)
+            if (partial) specs[id]?.let { s -> runCatching { s.restart(false) } }
+            if (r.phase == Phase.ON && r.mounts.any { !it.bootMountable } && specs[id] != null) {
+                pendingLate += id
+                records[id] = r.copy(note = "waiting to be re-applied after boot")
+                log("${id.key}: will be re-applied once Bluetooth is up")
+                continue
+            }
             val note = when (r.phase) {
                 Phase.TRIAL -> "rolled back: rebooted during the trial"
                 else -> "not applied at boot" + (skipped?.let { ": $it" } ?: "")
@@ -80,11 +93,32 @@ class FeatureManager(
         for ((id, spec) in specs) unsupported[id] = runCatching { spec.unsupportedReason() }.getOrElse { "check failed: ${it.message}" }
     }
 
-    private fun isMountedPayload(m: FeatureMount) =
-        Sys.mountedInInit(m.target) && runCatching { Sys.sha256(Sys.initView(m.target)) }.getOrNull() == m.payloadSha256
+    private fun nsPid(ns: String): Int? = runCatching { Sys.namespacePid(ns) }.getOrNull()
 
-    private fun watch(service: String) {
-        Sys.servicePid(service)?.let { watchedPid[service] = it }
+    private fun isMountedPayload(m: FeatureMount) = m.namespaces.all { ns ->
+        val pid = nsPid(ns) ?: return@all false
+        Sys.mountedIn(pid, m.target) && runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull() == m.payloadSha256
+    }
+
+    private fun mountAll(mounts: List<FeatureMount>) {
+        for (m in mounts) {
+            for (ns in m.namespaces) Sys.bindIn(Sys.namespacePid(ns), m.payload, m.target)
+            if (!isMountedPayload(m)) throw IllegalStateException("${m.target} does not show the patched file after mounting")
+        }
+    }
+
+    private fun unmountAll(mounts: List<FeatureMount>, errors: MutableList<String>? = null) {
+        for (m in mounts.reversed()) for (ns in m.namespaces.reversed()) {
+            val pid = nsPid(ns) ?: continue
+            runCatching { Sys.unmountIn(pid, m.target) }.onFailure { errors?.add("${it.message}") }
+        }
+    }
+
+    private fun watchAll(spec: FeatureSpec) {
+        for (w in spec.watches) {
+            val pid = w.pid() ?: continue
+            watched[w.name] = Watched(w, pid, if (w.countsCrashes) w.crashCount() else null)
+        }
     }
 
     fun tick() {
@@ -98,6 +132,7 @@ class FeatureManager(
         for ((id, r) in records.toMap()) {
             if (r.phase == Phase.TRIAL && now >= r.trialDeadlineMs) disable(id, "rolled back: the trial was not confirmed in time")
         }
+        applyLate()
         for ((reqId, body) in Requests.take()) {
             val answer = runCatching { handle(body ?: JSONObject()) }
                 .getOrElse { JSONObject().put("ok", false).put("message", it.message ?: it.toString()) }
@@ -105,25 +140,53 @@ class FeatureManager(
         }
     }
 
+    /** Re-applies confirmed zygote features once the system has been ready (boot done, Bluetooth on) for a while. */
+    private fun applyLate() {
+        if (pendingLate.isEmpty()) return
+        val id = pendingLate.first()
+        val spec = specs[id] ?: run { pendingLate.remove(id); return }
+        val reason = runCatching { spec.notReadyReason() }.getOrElse { it.message }
+        if (reason != null) {
+            lateReadySince = 0
+            val r = record(id)
+            val note = "waiting to be re-applied after boot: $reason"
+            if (r.note != note) { records[id] = r.copy(note = note); FeatureStore.save(records) }
+            return
+        }
+        val now = Sys.elapsedMs()
+        if (lateReadySince == 0L) lateReadySince = now
+        if (now - lateReadySince < LATE_STABLE_MS) return
+        pendingLate.remove(id)
+        lateReadySince = 0
+        val r = record(id)
+        records[id] = r.copy(phase = Phase.OFF, mounts = emptyList())
+        val result = apply(id, spec, r, DEFAULT_TRIAL_S, reuse = r.mounts)
+        log("${id.key}: after boot: ${result.optString("message")}")
+    }
+
     private fun checkCrashes(now: Long) {
-        for ((service, expected) in watchedPid.toMap()) {
-            val pid = Sys.servicePid(service) ?: continue
-            if (pid == expected) continue
-            watchedPid[service] = pid
-            val times = crashTimes.getOrPut(service) { mutableListOf() }
+        for ((name, w) in watched.toMap()) {
+            val pid = w.watch.pid() ?: continue
+            if (pid == w.pid) continue
+            val count = if (w.watch.countsCrashes) w.watch.crashCount() else null
+            val crashed = if (!w.watch.countsCrashes) true else count != null && w.crashes != null && count > w.crashes!!
+            log("$name restarted (${w.pid} -> $pid)${if (crashed) ", counted as a crash" else ""}")
+            w.pid = pid
+            w.crashes = count
+            if (!crashed) continue
+            val times = crashTimes.getOrPut(name) { mutableListOf() }
             times += now
             times.removeAll { now - it > ON_CRASH_WINDOW_MS }
-            log("$service restarted unexpectedly ($expected -> $pid)")
             for ((id, r) in records.toMap()) {
-                if (specs[id]?.service != service) continue
+                if (specs[id]?.watches?.any { it.name == name } != true) continue
                 when (r.phase) {
                     Phase.TRIAL -> {
                         val n = (trialCrashes[id] ?: 0) + 1
                         trialCrashes[id] = n
-                        if (n >= TRIAL_CRASHES) disable(id, "rolled back: $service crashed $n times during the trial")
+                        if (n >= TRIAL_CRASHES) disable(id, "rolled back: $name crashed $n times during the trial")
                     }
                     Phase.ON -> if (times.size >= ON_CRASHES) {
-                        disable(id, "turned off: $service crashed ${times.size} times within two minutes")
+                        disable(id, "turned off: $name crashed ${times.size} times within two minutes")
                     }
                     Phase.OFF -> {}
                 }
@@ -156,23 +219,36 @@ class FeatureManager(
         if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase()}")
         val spec = specs[id] ?: return fail("${id.key} is not available on this device")
         if (trialSeconds !in 60..900) return fail("trial time must be 60..900 seconds")
-        spec.unsupportedReason()?.let { return fail("${id.key} is not supported: $it") }
+        pendingLate.remove(id)
+        return apply(id, spec, r, trialSeconds, reuse = emptyList())
+    }
+
+    /** Payloads from an earlier apply that still fit the current stock files. */
+    private fun reusable(mounts: List<FeatureMount>): Boolean = mounts.isNotEmpty() && mounts.all { m ->
+        val f = File(m.payload)
+        f.isFile && runCatching { Sys.sha256(f) == m.payloadSha256 && Sys.sha256(Sys.initView(m.target)) == m.stockSha256 }
+            .getOrDefault(false)
+    }
+
+    private fun apply(id: FeatureId, spec: FeatureSpec, r: FeatureRecord, trialSeconds: Int, reuse: List<FeatureMount>): JSONObject {
+        spec.unsupportedReason()?.let { return failOff(id, r, "${id.key} is not supported: $it") }
+        spec.notReadyReason()?.let { return failOff(id, r, "${id.key} cannot be applied now: $it") }
         val mounts = try {
-            spec.build(File(PAYLOAD_DIR, id.key))
+            if (reusable(reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
         } catch (e: Unsupported) {
-            return fail("${id.key} is not supported: ${e.message}")
+            return failOff(id, r, "${id.key} is not supported: ${e.message}")
+        } catch (e: Exception) {
+            return failOff(id, r, "${id.key} could not be patched: ${e.message}")
         }
         try {
-            for (m in mounts) {
-                Sys.bindInInit(m.payload, m.target)
-                if (!isMountedPayload(m)) throw IllegalStateException("${m.target} does not show the patched file after mounting")
-            }
-            val pid = Sys.restartService(spec.service)
-            if (!spec.isLive(pid)) throw IllegalStateException("${spec.service} did not load the patched files")
-            watchedPid[spec.service] = pid
+            mountAll(mounts)
+            spec.restart(true)
+            if (!spec.isLive(mounts)) throw IllegalStateException("the restarted processes did not load the patched files")
+            watchAll(spec)
         } catch (e: Exception) {
-            mounts.reversed().forEach { runCatching { Sys.unmountInInit(it.target) } }
-            runCatching { Sys.restartService(spec.service) }
+            unmountAll(mounts)
+            runCatching { spec.restart(false) }
+            runCatching { watchAll(spec) }
             records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: ${e.message}")
             FeatureStore.save(records)
             log("${id.key}: failed to apply: ${e.message}")
@@ -194,6 +270,15 @@ class FeatureManager(
                   else "${id.key} applied")
     }
 
+    private fun failOff(id: FeatureId, r: FeatureRecord, message: String): JSONObject {
+        if (r.phase != Phase.OFF || r.note != message) {
+            records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = message)
+            FeatureStore.save(records)
+        }
+        log(message)
+        return fail(message)
+    }
+
     fun confirm(id: FeatureId): JSONObject {
         val r = record(id)
         if (r.phase != Phase.TRIAL) return fail("${id.key} is not in a trial")
@@ -207,14 +292,17 @@ class FeatureManager(
     fun disable(id: FeatureId, note: String): JSONObject {
         val r = record(id)
         val spec = specs[id]
+        pendingLate.remove(id)
         val errors = mutableListOf<String>()
-        r.mounts.reversed().forEach { m -> runCatching { Sys.unmountInInit(m.target) }.onFailure { errors += "${it.message}" } }
+        unmountAll(r.mounts, errors)
         if (spec != null) {
-            runCatching { watchedPid[spec.service] = Sys.restartService(spec.service) }.onFailure { errors += "${it.message}" }
+            runCatching { spec.restart(false) }.onFailure { errors += "${it.message}" }
+            runCatching { watchAll(spec) }
         }
-        for (m in r.mounts) {
-            val sha = runCatching { Sys.sha256(Sys.initView(m.target)) }.getOrNull()
-            if (sha != m.stockSha256) errors += "${m.target} is not back to stock (${sha?.take(16)})"
+        for (m in r.mounts) for (ns in m.namespaces) {
+            val pid = nsPid(ns) ?: continue
+            val sha = runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull()
+            if (sha != m.stockSha256) errors += "${m.target} is not back to stock in $ns (${sha?.take(16)})"
         }
         val wasTrial = r.phase == Phase.TRIAL
         val finalNote = if (errors.isEmpty()) note else "$note; problems: ${errors.joinToString("; ")}"
@@ -237,6 +325,7 @@ class FeatureManager(
                 .put("unsupported_reason", if (specs.containsKey(id)) unsupported[id] ?: JSONObject.NULL else "not available for this device")
                 .put("trial_remaining_s", if (r.phase == Phase.TRIAL) ((r.trialDeadlineMs - now).coerceAtLeast(0) / 1000) else JSONObject.NULL)
                 .put("payload", if (r.phase == Phase.OFF) JSONObject.NULL else r.digest.take(16))
+                .put("pending_after_boot", id in pendingLate)
                 .put("confirmed_before", r.confirmed.isNotEmpty())
                 .put("note", r.note ?: JSONObject.NULL))
         }
