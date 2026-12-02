@@ -25,6 +25,17 @@ if [ -d "$OLD" ] && [ ! -f "$OLD/remove" ]; then
   abort ""
 fi
 
+# A different module already installed under our ID would be replaced
+# silently. Ours always ships the .shizuka-galaxy marker.
+CUR=/data/adb/modules/$MODID
+if [ -d "$CUR" ] && [ ! -f "$CUR/.shizuka-galaxy" ]; then
+  say "! 別のモジュールが同じ ID（$MODID）で入っています" \
+      "! A different module is already installed with ID $MODID"
+  say "! 上書きを避けるため中止しました" \
+      "! Aborting so it is not overwritten"
+  abort ""
+fi
+
 API=$(getprop ro.build.version.sdk)
 if [ "${API:-0}" -lt 29 ]; then
   abort "! Android 10 or newer is required"

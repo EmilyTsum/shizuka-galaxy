@@ -2,7 +2,7 @@
 # Shizuka command line. The app uses this too.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-MODDIR=/data/adb/modules/shizuka
+MODDIR=/data/adb/modules/shizuka_galaxy
 APK="$MODDIR/shizuka.apk"
 if [ ! -f "$APK" ]; then
   echo "shizuka: module files not found ($APK)" >&2

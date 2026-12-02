@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 MODDIR=${0%/*}
-STATE=/data/adb/shizuka
+STATE=/data/adb/shizuka_galaxy
 mkdir -p "$STATE"
 chmod 0700 "$STATE"
 

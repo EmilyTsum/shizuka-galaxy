@@ -42,7 +42,12 @@ commands:
         if (json) {
             println(s.toJson().toString())
         } else {
-            println("module   : ${s.moduleVersion ?: "not installed"}${if (s.moduleEnabled) "" else " (disabled)"}")
+            val module = when {
+                s.moduleVersion == null -> "not installed"
+                s.moduleEnabled -> s.moduleVersion
+                else -> "${s.moduleVersion} (disabled)"
+            }
+            println("module   : $module")
             println("helper   : ${if (s.helperRunning) "running" else "stopped"}")
             if (s.oldModulePresent) println("warning  : old module s25_aptx_adaptive is still installed")
         }

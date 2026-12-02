@@ -22,7 +22,7 @@ rm "$STAGE/module.prop.bak"
 cp tools/magisk/update-binary "$STAGE/META-INF/com/google/android/update-binary"
 echo "#MAGISK" >"$STAGE/META-INF/com/google/android/updater-script"
 
-OUT="$ROOT/out/shizuka-$VERSION.zip"
+OUT="$ROOT/out/shizuka-galaxy-$VERSION.zip"
 rm -f "$OUT"
 (cd "$STAGE" && zip -qr -X "$OUT" .)
 echo "$OUT"

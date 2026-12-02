@@ -2,13 +2,13 @@
 package dev.shizuka.galaxy.core
 
 object Paths {
-    const val MODULE_DIR = "/data/adb/modules/shizuka"
+    const val MODULE_DIR = "/data/adb/modules/shizuka_galaxy"
     const val OLD_MODULE_DIR = "/data/adb/modules/s25_aptx_adaptive"
 
     /** Root-only state: settings, trial records, helper log. */
-    const val STATE_DIR = "/data/adb/shizuka"
+    const val STATE_DIR = "/data/adb/shizuka_galaxy"
     const val HELPER_PID = "$STATE_DIR/helper.pid"
 
     /** Files the audio HAL reads (quality lock levels). */
-    const val HAL_DIR = "/data/vendor/audio/shizuka"
+    const val HAL_DIR = "/data/vendor/audio/shizuka_galaxy"
 }

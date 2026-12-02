@@ -15,7 +15,7 @@ import dev.shizuka.galaxy.BuildConfig
 object HelperMain {
     @JvmStatic
     fun main(args: Array<String>) {
-        val moduleDir = args.firstOrNull() ?: "/data/adb/modules/shizuka"
+        val moduleDir = args.firstOrNull() ?: "/data/adb/modules/shizuka_galaxy"
         println("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir)")
         Looper.prepareMainLooper()
         Looper.loop()
