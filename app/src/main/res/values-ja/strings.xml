@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="status_loading">モジュールの状態を確認しています…</string>
+    <string name="status_no_root">Shizuka モジュールに接続できません。root 権限とモジュールのインストールを確認してください。</string>
+    <string name="status_module">モジュール: %1$s</string>
+    <string name="status_not_installed">未インストール</string>
+    <string name="status_helper_running">ヘルパー: 実行中</string>
+    <string name="status_helper_stopped">ヘルパー: 停止中</string>
+    <string name="status_old_module">旧版モジュール（s25_aptx_adaptive）が残っています。削除して再起動してください。</string>
+</resources>

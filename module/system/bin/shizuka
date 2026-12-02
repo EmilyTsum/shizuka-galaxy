@@ -1,0 +1,12 @@
+#!/system/bin/sh
+# Shizuka command line. The app uses this too.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+MODDIR=/data/adb/modules/shizuka
+APK="$MODDIR/shizuka.apk"
+if [ ! -f "$APK" ]; then
+  echo "shizuka: module files not found ($APK)" >&2
+  exit 1
+fi
+CLASSPATH="$APK" exec app_process /system/bin --nice-name=shizuka-cli \
+  dev.shizuka.galaxy.cli.CliMain "$@"

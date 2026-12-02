@@ -1,0 +1,6 @@
+id=shizuka
+name=Shizuka
+version=@VERSION@
+versionCode=@VERSION_CODE@
+author=EmilyTsum
+description=aptX Adaptive / Lossless and encoder quality lock for Snapdragon Galaxy

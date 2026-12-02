@@ -1,0 +1,45 @@
+# Shizuka installer (KernelSU / APatch / Magisk). Sourced by the root manager.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+SKIPUNZIP=0
+
+is_ja() {
+  case "$(getprop persist.sys.locale)$(getprop ro.product.locale)" in
+    ja*) return 0 ;;
+  esac
+  return 1
+}
+
+say() {
+  if is_ja; then ui_print "$1"; else ui_print "$2"; fi
+}
+
+# The old module (ID s25_aptx_adaptive) patches the same files. Running both
+# would stack two sets of mounts, so refuse until it is removed.
+OLD=/data/adb/modules/s25_aptx_adaptive
+if [ -d "$OLD" ] && [ ! -f "$OLD/remove" ]; then
+  say "! 旧版モジュール（s25_aptx_adaptive）が入っています" \
+      "! The old module (s25_aptx_adaptive) is installed"
+  say "! 旧版を削除して再起動してから、もう一度インストールしてください" \
+      "! Remove it, reboot, then install Shizuka again"
+  abort ""
+fi
+
+API=$(getprop ro.build.version.sdk)
+if [ "${API:-0}" -lt 29 ]; then
+  abort "! Android 10 or newer is required"
+fi
+
+PLATFORM=$(getprop ro.board.platform)
+say "- 端末: $(getprop ro.product.model) / $PLATFORM" \
+    "- Device: $(getprop ro.product.model) / $PLATFORM"
+
+# Feature selection, on-device patching and the first-time trial are done by
+# the helper after boot, not here: the installer only lays out files.
+set_perm_recursive "$MODPATH" 0 0 0755 0644
+set_perm "$MODPATH/system/bin/shizuka" 0 2000 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
+
+say "- インストール完了。再起動後に Shizuka アプリで機能を有効にしてください" \
+    "- Done. After reboot, enable features in the Shizuka app"

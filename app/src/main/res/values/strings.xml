@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Shizuka</string>
+    <string name="status_loading">Checking module status…</string>
+    <string name="status_no_root">Could not reach the Shizuka module. Check root access and that the module is installed.</string>
+    <string name="status_module">Module: %1$s</string>
+    <string name="status_not_installed">not installed</string>
+    <string name="status_helper_running">Helper: running</string>
+    <string name="status_helper_stopped">Helper: stopped</string>
+    <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
+</resources>

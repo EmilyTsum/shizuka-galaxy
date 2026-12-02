@@ -1,0 +1,19 @@
+[versions]
+agp = "8.7.3"
+kotlin = "2.1.0"
+oneui-design = "1.2.6"
+sesl-appcompat = "1.4.0"
+sesl-material = "1.5.0"
+sesl-recyclerview = "1.4.0"
+sesl-preference = "1.1.0"
+
+[libraries]
+oneui-design = { module = "io.github.oneuiproject:design", version.ref = "oneui-design" }
+sesl-appcompat = { module = "io.github.oneuiproject.sesl:appcompat", version.ref = "sesl-appcompat" }
+sesl-material = { module = "io.github.oneuiproject.sesl:material", version.ref = "sesl-material" }
+sesl-recyclerview = { module = "io.github.oneuiproject.sesl:recyclerview", version.ref = "sesl-recyclerview" }
+sesl-preference = { module = "io.github.oneuiproject.sesl:preference", version.ref = "sesl-preference" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

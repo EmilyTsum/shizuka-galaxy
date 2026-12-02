@@ -1,0 +1,61 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+
+android {
+    namespace = "dev.shizuka.galaxy"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "dev.shizuka.galaxy"
+        minSdk = 29
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0-dev"
+    }
+
+    buildTypes {
+        release {
+            // The same APK is the app_process classpath for the root helper
+            // and the CLI, so entry points must not be renamed or removed.
+            isMinifyEnabled = false
+            // Dev builds: sign with the debug key until a release key exists.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    packaging {
+        resources.excludes += "META-INF/DEPENDENCIES"
+    }
+}
+
+// OneUIProject replaces these AndroidX modules, as in its official template.
+configurations.configureEach {
+    exclude(group = "androidx.appcompat", module = "appcompat")
+    exclude(group = "androidx.core", module = "core")
+    exclude(group = "androidx.drawerlayout", module = "drawerlayout")
+    exclude(group = "androidx.viewpager", module = "viewpager")
+    exclude(group = "androidx.fragment", module = "fragment")
+    exclude(group = "androidx.customview", module = "customview")
+    exclude(group = "androidx.coordinatorlayout", module = "coordinatorlayout")
+    exclude(group = "com.android.support", module = "support-compat")
+}
+
+dependencies {
+    implementation(libs.oneui.design)
+    implementation(libs.sesl.appcompat)
+    implementation(libs.sesl.material)
+    implementation(libs.sesl.recyclerview)
+    implementation(libs.sesl.preference)
+}
