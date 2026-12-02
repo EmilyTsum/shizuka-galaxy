@@ -62,6 +62,10 @@ object HelperMain {
     private val statusLock = Any()
     private val linkSampler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "link-sampler").apply { isDaemon = true } }
     private var fastLinkTask: ScheduledFuture<*>? = null
+    private var lastPlayingMs = 0L
+    private var notifyShown = false
+    private var lastNotifyKey: String? = null
+    private const val NOTIFY_GRACE_MS = 4_000L
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -118,9 +122,9 @@ object HelperMain {
             log("feature tick failed: $t")
         }
         runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
-        if (link.isObserving() && fastLinkTask == null) {
+        if (link.isAppObserving() && fastLinkTask == null) {
             fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
-        } else if (!link.isObserving() && fastLinkTask != null) {
+        } else if (!link.isAppObserving() && fastLinkTask != null) {
             fastLinkTask?.cancel(false)
             fastLinkTask = null
         }
@@ -134,6 +138,7 @@ object HelperMain {
             }
             if (b == null) {
                 lastCodec = null; lastDecision = QualityLockController.Decision(null, 0, 0); lastHalPid = null; lastHook = null
+                updateStatusNotification(now, null, lastDecision, null)
                 writeStatus(null, lastDecision, null, null)
                 handler.postDelayed(::tick, TICK_MS)
                 return
@@ -187,6 +192,7 @@ object HelperMain {
                 }
             }
             lastCodec = codec; lastDecision = decision; lastHalPid = halPid; lastHook = hook
+            updateStatusNotification(now, codec, decision, hook)
             writeStatus(codec, decision, halPid, hook)
         } catch (t: Throwable) {
             log("tick failed: $t")
@@ -194,9 +200,48 @@ object HelperMain {
         handler.postDelayed(::tick, TICK_MS)
     }
 
-    /** Samples the link graph and flushes status.json at a steady 4 Hz off the main looper. */
+    /** Shows/updates the silent playback notification at 1 Hz only while playing and enabled. */
+    private fun updateStatusNotification(
+        now: Long,
+        codec: ActiveCodec?,
+        decision: QualityLockController.Decision,
+        hook: QlockState?,
+    ) {
+        if (codec != null && codec.playing) lastPlayingMs = now
+        val activePlayback = codec != null && (codec.playing || (lastPlayingMs > 0L && now - lastPlayingMs < NOTIFY_GRACE_MS))
+        val want = settings.statusNotification && activePlayback
+        link.setBackgroundWanted(want)
+        if (!want) {
+            if (notifyShown) {
+                runCatching { AppBridge.clearStatusNotification() }
+                notifyShown = false
+                lastNotifyKey = null
+            }
+            return
+        }
+        val c = codec!!
+        val l = link.statusJson()
+        val level = l?.takeIf { !it.isNull("level") }?.optInt("level")
+        val lossless = l?.optBoolean("lossless") == true
+        val locked = decision.level > 0 && hook?.initArmed == true
+        val bps = l?.takeIf { !it.isNull("bitrate_bps") }?.optLong("bitrate_bps")?.let { it / 1000 }
+        val rssi = l?.takeIf { !it.isNull("rssi_dbm") }?.optInt("rssi_dbm") ?: link.controllerRssiDbm()
+        val key = "${c.name}|${c.type}|${c.specific1}|${c.sampleRateHz}|$level|$lossless|$locked|${decision.level}|$bps|$rssi"
+        if (notifyShown && key == lastNotifyKey) return
+        runCatching {
+            AppBridge.updateStatusNotification(
+                deviceName = c.name, codecType = c.type, spec1 = c.specific1, rateHz = c.sampleRateHz,
+                level = level, lossless = lossless, locked = locked, lockLevel = decision.level,
+                bitrateKbps = bps, rssiDbm = rssi,
+            )
+            notifyShown = true
+            lastNotifyKey = key
+        }
+    }
+
+    /** Samples the link graph and flushes status.json at a steady 10 Hz off the main looper while the app is open. */
     private fun fastLinkTick() {
-        if (!link.isObserving()) return
+        if (!link.isAppObserving()) return
         runCatching {
             link.sampleOnce()
             writeStatus(lastCodec, lastDecision, lastHalPid, lastHook)
@@ -280,6 +325,7 @@ object HelperMain {
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
             .put("features", features.statusJson())
             .put("link", link.statusJson() ?: JSONObject.NULL)
+            .put("status_notification", settings.statusNotification)
             .put("codec_switch", switcher.toJson() ?: JSONObject.NULL)
         val text = json.toString()
         if (text == lastStatus) return@synchronized

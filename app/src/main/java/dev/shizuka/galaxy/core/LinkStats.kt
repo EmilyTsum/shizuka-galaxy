@@ -20,7 +20,7 @@ import org.json.JSONObject
  *
  * Not thread-safe: the caller serialises [feed], [sample] and [toJson].
  */
-class LinkStats(private val historySize: Int = 120) {
+class LinkStats(private val historySize: Int = 200) {
     data class Sample(val rssiDbm: Int?, val bitrateBps: Long?, val targetBps: Long?)
 
     private var context: String? = null
@@ -136,7 +136,11 @@ class LinkStats(private val historySize: Int = 120) {
         return null
     }
 
-    /** Appends one history point (call once a second). */
+    /** Latest controller-read raw RSSI if fresh, regardless of aptX encoder activity. */
+    fun latestControllerRssi(now: Double = lastS): Int? =
+        controllerRssiDbm?.takeIf { now - controllerRssiS <= FRESH_S }
+
+    /** Appends one history point (call at the graph sample cadence). */
     fun sample(now: Double = lastS) {
         val streaming = active(now)
         val rssi = if (streaming) effectiveRssi(now, streaming)?.first else null
@@ -174,7 +178,7 @@ class LinkStats(private val historySize: Int = 120) {
     }
 
     companion object {
-        const val WINDOW_S = 1.0
+        const val WINDOW_S = 0.75
         const val FRESH_S = 3.0
         private val CONTEXT = Regex("^([0-9a-f]{4}):[0-9a-f]{2}:")
         private val DISPATCH = Regex("dispatching (?:Left|Right) Enc pkt #\\d+ .*actual_data_len = (\\d+)")

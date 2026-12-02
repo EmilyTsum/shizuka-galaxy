@@ -35,6 +35,8 @@ commands:
   lock       show quality lock settings
   lock <address|active> <hq96|hq48|lossless> <0-5>
              set the lock level for one earbud and mode (0 = off)
+  notify [on|off]
+             show or toggle the silent playback status notification
   feature    list features and their state
   feature <name> on|off
              apply (first time: as a trial) or remove a feature; restarts audio
@@ -60,6 +62,7 @@ developer:
             "version" -> { println(BuildConfig.VERSION_NAME); 0 }
             "dev" -> dev(rest.drop(1))
             "lock" -> lock(rest.drop(1), json)
+            "notify" -> notifySetting(rest.drop(1), json)
             "feature" -> feature(rest.drop(1), json)
             "trial" -> trial(rest.drop(1), json)
             "codec" -> codec(rest.drop(1), json)
@@ -147,7 +150,7 @@ developer:
                 }
             }
             try {
-                Thread.sleep(40L)
+                Thread.sleep(20L)
             } catch (_: InterruptedException) {
                 return 0
             }
@@ -259,6 +262,22 @@ developer:
         if (!valid || rate == null || bits == null) { System.err.println(usage); return 64 }
         return request(JSONObject().put("op", "codec").put("family", family).put("mode", mode)
             .put("sample_rate_hz", rate).put("bits_per_sample", bits), json)
+    }
+
+    private fun notifySetting(args: List<String>, json: Boolean): Int {
+        val current = QualityLockSettings.load()
+        val updated = when {
+            args.isEmpty() -> current
+            args.size == 1 && args[0].lowercase() in setOf("on", "off") -> {
+                val next = current.withStatusNotification(args[0].lowercase() == "on")
+                QualityLockSettings.save(next)
+                next
+            }
+            else -> { System.err.println("usage: shizuka notify [on|off]"); return 64 }
+        }
+        if (json) println(JSONObject().put("status_notification", updated.statusNotification).toString())
+        else println("status notification: ${if (updated.statusNotification) "on" else "off"}")
+        return 0
     }
 
     private fun lock(args: List<String>, json: Boolean): Int {

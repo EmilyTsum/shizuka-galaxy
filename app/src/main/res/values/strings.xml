@@ -91,4 +91,7 @@
     <string name="link_wifi">2.4 GHz Wi-Fi is active</string>
     <string name="link_graph_rssi">RSSI (dBm)</string>
     <string name="link_graph_bitrate">Bitrate (kbps) · dashed: target</string>
+    <string name="status_notify_channel">Playback status</string>
+    <string name="status_notify_title">Show notification while playing</string>
+    <string name="status_notify_summary">Silent ongoing notification with codec, level, bitrate and RSSI during playback only</string>
 </resources>

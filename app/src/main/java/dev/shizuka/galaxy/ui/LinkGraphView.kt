@@ -13,7 +13,7 @@ import android.view.View
 import dev.shizuka.galaxy.R
 
 /**
- * Two stacked line charts over the last [points] samples (250 ms each = 30 s):
+ * Two stacked line charts over the last [points] samples (100 ms each = 20 s):
  * RSSI (dBm) and the encoder bitrate (kbps, with the encoder's target dashed).
  * Gaps (no value) break the line. Newest on the right.
  */
@@ -24,7 +24,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     var rssiTitle = ""
     var bitrateTitle = ""
     var noRssi: String? = null
-    var points = 120
+    var points = 200
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)

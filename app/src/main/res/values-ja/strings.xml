@@ -90,4 +90,7 @@
     <string name="link_wifi">2.4 GHz の Wi-Fi が動作中</string>
     <string name="link_graph_rssi">RSSI（dBm）</string>
     <string name="link_graph_bitrate">ビットレート（kbps）・破線は目標</string>
+    <string name="status_notify_channel">再生ステータス</string>
+    <string name="status_notify_title">再生中に通知で表示</string>
+    <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
 </resources>

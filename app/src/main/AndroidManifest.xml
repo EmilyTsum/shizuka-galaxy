@@ -27,6 +27,12 @@
             android:exported="true"
             android:permission="android.permission.DUMP" />
 
+        <!-- Live playback status notification (codec, level, bitrate, RSSI). -->
+        <receiver
+            android:name=".ui.StatusNotificationReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <!-- Re-posts trial notifications after an update (their buttons die with it). -->
         <receiver
             android:name=".ui.PackageReplacedReceiver"

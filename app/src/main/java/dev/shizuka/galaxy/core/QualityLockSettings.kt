@@ -14,8 +14,11 @@ enum class LockMode(val key: String) {
     }
 }
 
-/** Per earbud × mode levels, 0 = off, 1..5 = locked br_level. */
-data class QualityLockSettings(val levels: Map<String, Map<LockMode, Int>>) {
+/** Per earbud × mode levels (0 = off, 1..5 = locked br_level) and user toggles. */
+data class QualityLockSettings(
+    val levels: Map<String, Map<LockMode, Int>>,
+    val statusNotification: Boolean = false,
+) {
     fun level(address: String, mode: LockMode): Int = levels[normalize(address)]?.get(mode) ?: 0
 
     fun with(address: String, mode: LockMode, level: Int): QualityLockSettings {
@@ -25,14 +28,19 @@ data class QualityLockSettings(val levels: Map<String, Map<LockMode, Int>>) {
         if (level == 0) device.remove(mode) else device[mode] = level
         val all = levels.toMutableMap()
         if (device.isEmpty()) all.remove(key) else all[key] = device
-        return QualityLockSettings(all)
+        return copy(levels = all)
     }
 
-    fun toJson(): JSONObject = JSONObject().put("schema", 1).put("quality_lock", JSONObject().also { q ->
-        levels.toSortedMap().forEach { (addr, modes) ->
-            q.put(addr, JSONObject().also { m -> modes.forEach { (mode, lv) -> m.put(mode.key, lv) } })
-        }
-    })
+    fun withStatusNotification(enabled: Boolean): QualityLockSettings = copy(statusNotification = enabled)
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("schema", 1)
+        .put("status_notification", statusNotification)
+        .put("quality_lock", JSONObject().also { q ->
+            levels.toSortedMap().forEach { (addr, modes) ->
+                q.put(addr, JSONObject().also { m -> modes.forEach { (mode, lv) -> m.put(mode.key, lv) } })
+            }
+        })
 
     companion object {
         val FILE = File(Paths.STATE_DIR, "settings.json")
@@ -40,7 +48,9 @@ data class QualityLockSettings(val levels: Map<String, Map<LockMode, Int>>) {
         fun normalize(address: String): String = address.uppercase(Locale.ROOT)
 
         fun parse(text: String): QualityLockSettings {
-            val q = JSONObject(text).optJSONObject("quality_lock") ?: return QualityLockSettings(emptyMap())
+            val root = JSONObject(text)
+            val notify = root.optBoolean("status_notification", false)
+            val q = root.optJSONObject("quality_lock") ?: return QualityLockSettings(emptyMap(), notify)
             val out = mutableMapOf<String, Map<LockMode, Int>>()
             q.keys().forEach { addr ->
                 val m = q.getJSONObject(addr)
@@ -49,7 +59,7 @@ data class QualityLockSettings(val levels: Map<String, Map<LockMode, Int>>) {
                 }.toMap()
                 if (modes.isNotEmpty()) out[normalize(addr)] = modes
             }
-            return QualityLockSettings(out)
+            return QualityLockSettings(out, notify)
         }
 
         fun load(file: File = FILE): QualityLockSettings =

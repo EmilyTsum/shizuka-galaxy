@@ -30,6 +30,7 @@ class MainFragment : PreferenceFragmentCompat() {
     private lateinit var device: Preference
     private lateinit var mode: Preference
     private lateinit var quality: Preference
+    private lateinit var notifySwitch: SwitchPreferenceCompat
     private lateinit var helper: Preference
     private lateinit var linkCategory: PreferenceCategory
     private lateinit var linkNow: Preference
@@ -42,6 +43,7 @@ class MainFragment : PreferenceFragmentCompat() {
 
     /** Features with a request in flight; their switches stay disabled. */
     private val busy = mutableSetOf<String>()
+    private var notifyBusy = false
     private var lockAddress: String? = null
     private var lockSettings = JSONObject()
     private var lastHelperStatus: JSONObject? = null
@@ -76,6 +78,15 @@ class MainFragment : PreferenceFragmentCompat() {
             setOnPreferenceClickListener { pickMode(); true }
         }
         quality = row(now, R.string.now_quality).apply { setOnPreferenceClickListener { showDetails(); true } }
+        notifySwitch = SwitchPreferenceCompat(ctx).apply {
+            key = "status_notification"
+            setTitle(R.string.status_notify_title)
+            setSummary(R.string.status_notify_summary)
+            isPersistent = false
+            isEnabled = false
+            setOnPreferenceChangeListener { _, value -> setStatusNotification(value as Boolean); false }
+        }
+        now.addPreference(notifySwitch)
         helper = row(now, R.string.now_helper)
 
         linkCategory = category(R.string.section_link)
@@ -230,6 +241,7 @@ class MainFragment : PreferenceFragmentCompat() {
         (activity as? MainActivity)?.setSubtitle(getString(R.string.status_no_root_short))
         device.summary = getString(R.string.status_no_root)
         quality.summary = null
+        notifySwitch.isEnabled = false
         helper.summary = null
         linkCategory.isVisible = false
         switches.values.forEach { it.isEnabled = false }
@@ -260,6 +272,8 @@ class MainFragment : PreferenceFragmentCompat() {
         val link = h?.optJSONObject("link")
         quality.summary = qualityText(h, link) + "\n" + getString(R.string.quality_lock_line,
             lockText(h, features?.optJSONObject("quality_lock")).substringBefore('\n'))
+        notifySwitch.isEnabled = running && !notifyBusy
+        if (!notifyBusy) notifySwitch.isChecked = h?.optBoolean("status_notification") == true
         showLink(h, link, dev != null && running)
         for (f in featureList) showFeature(f, features?.optJSONObject(f.key), running)
 
@@ -401,6 +415,23 @@ class MainFragment : PreferenceFragmentCompat() {
 
     private fun levelText(level: Int) =
         if (level == 0) getString(R.string.level_off) else getString(R.string.level_n, level)
+
+    private fun setStatusNotification(enabled: Boolean) {
+        notifyBusy = true
+        notifySwitch.isEnabled = false
+        io.execute {
+            val res = runCatching { RootShell.shizukaJson("notify", if (enabled) "on" else "off") }
+            main.post {
+                notifyBusy = false
+                if (!isAdded) return@post
+                notifySwitch.isEnabled = true
+                res.fold(
+                    { notifySwitch.isChecked = it.optBoolean("status_notification", enabled) },
+                    { Toasts.show(requireContext(), it.message ?: it.toString()) },
+                )
+            }
+        }
+    }
 
     private fun setLevel(mode: String, bar: SeekBarPreference, level: Int) {
         val address = lockAddress ?: return

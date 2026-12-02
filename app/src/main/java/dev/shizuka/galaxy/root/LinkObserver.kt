@@ -30,11 +30,19 @@ class LinkObserver(
     @Volatile private var thread: Thread? = null
     @Volatile private var rssiThread: Thread? = null
     @Volatile private var deviceAddress: String? = null
+    @Volatile private var backgroundWanted = false
     private var retryAt = 0L
 
-    /** Whether the app recently requested live link observation. */
-    fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
+    /** Whether the app recently requested live 10 Hz link observation. */
+    fun isAppObserving(now: Long = System.currentTimeMillis()): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
+
+    /** Whether either the app or the playback status notification wants link observation. */
+    fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
+        isAppObserving(now) || backgroundWanted
+
+    /** Keeps dsplog and controller RSSI running (at 1 Hz RSSI) while status notification is active. */
+    fun setBackgroundWanted(wanted: Boolean) { backgroundWanted = wanted }
 
     /** Call from the helper's tick (main looper) to start/stop background readers. */
     fun tick() {
@@ -46,9 +54,9 @@ class LinkObserver(
         if (!wanted && (running || rssiThread != null)) stop()
     }
 
-    /** Appends one history sample at the caller's fixed-rate cadence. */
+    /** Appends one history sample at the caller's fixed-rate cadence (app open only). */
     fun sampleOnce() {
-        if (!isObserving()) return
+        if (!isAppObserving()) return
         synchronized(lock) { stats.sample(monotonicS()) }
     }
 
@@ -64,9 +72,11 @@ class LinkObserver(
         return synchronized(lock) { stats.toJson(monotonicS()) }
     }
 
+    /** Latest fresh controller RSSI (usable for non-aptX codecs during playback). */
+    fun controllerRssiDbm(): Int? = synchronized(lock) { stats.latestControllerRssi(monotonicS()) }
+
     private fun start() {
         if (!reader.isFile) { retryAt = Long.MAX_VALUE; log("link: ${reader.path} is missing"); return }
-        synchronized(lock) { stats.clearHistory() }
         thread = Thread({ run() }, "link-observer").apply { isDaemon = true; start() }
     }
 
@@ -81,6 +91,7 @@ class LinkObserver(
         val rt = rssiThread
         rssiThread = null
         rt?.interrupt()
+        synchronized(lock) { stats.clearHistory() }
     }
 
     private fun runRssi(reader: ControllerRssi) {
@@ -91,8 +102,9 @@ class LinkObserver(
                     val rssi = runCatching { reader.read(addr) }.getOrNull()
                     if (rssi != null) synchronized(lock) { stats.feedControllerRssi(monotonicS(), rssi) }
                 }
+                val pollMs = if (isAppObserving()) RSSI_FAST_MS else RSSI_SLOW_MS
                 try {
-                    Thread.sleep(RSSI_POLL_MS)
+                    Thread.sleep(pollMs)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -150,12 +162,13 @@ class LinkObserver(
 
     companion object {
         val REQUEST = File(Paths.STATE_DIR, "observe")
-        const val SAMPLE_MS = 250L
+        const val SAMPLE_MS = 100L
         private const val FARF_DIR = "/data/vendor/audio_dsp"
         private const val DAEMON = "vendor.audioadsprpcd_audiopd"
         private const val LINGER_MS = 12_000L
         private const val RETRY_MS = 30_000L
-        private const val RSSI_POLL_MS = 250L
+        private const val RSSI_FAST_MS = 100L
+        private const val RSSI_SLOW_MS = 1_000L
         private const val RUN_SECONDS = 600
     }
 }

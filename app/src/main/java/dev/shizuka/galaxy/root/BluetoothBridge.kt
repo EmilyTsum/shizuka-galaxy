@@ -56,6 +56,9 @@ class BluetoothBridge private constructor(private val context: Context, val adap
             choices = runCatching { selectable(status).map { c ->
                 CodecChoice(family(c), flags(c, "getSampleRate", SAMPLE_RATES), flags(c, "getBitsPerSample", BITS))
             } }.getOrDefault(emptyList()),
+            playing = runCatching {
+                call(proxy, "isA2dpPlaying", arrayOf(BluetoothDevice::class.java), device) as? Boolean
+            }.getOrNull() ?: false,
         )
     }
 

@@ -14,6 +14,8 @@ data class ActiveCodec(
     val specific1: Long,
     /** What the earbuds offer, as Android lists it (selectable capabilities). */
     val choices: List<CodecChoice> = emptyList(),
+    /** Whether Android reports active A2DP audio playback to this device. */
+    val playing: Boolean = false,
 )
 
 /** One selectable codec: family ("adaptive", "lossless" or the codec's name) and its rates and bit depths. */
