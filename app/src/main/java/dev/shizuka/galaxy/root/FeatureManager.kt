@@ -222,7 +222,12 @@ class FeatureManager(
 
     fun handle(req: JSONObject): JSONObject {
         if (req.optString("op") == "codec") return otherRequest(req) ?: fail("codec selection is not available")
-        if (req.optString("op") == "apply") return applyPending(pendingApply.toList())
+        if (req.optString("op") == "apply") {
+            val ids = pendingApply.toList()
+            val r = applyPending(ids)
+            if (ids.isNotEmpty()) runCatching { AppBridge.applyResult(r.optBoolean("ok"), r.optString("message")) }
+            return r
+        }
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
         return when (req.optString("op")) {
             "enable" -> enable(id, req.optInt("trial_seconds", DEFAULT_TRIAL_S))

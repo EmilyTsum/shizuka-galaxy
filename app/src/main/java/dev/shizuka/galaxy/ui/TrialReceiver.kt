@@ -29,6 +29,7 @@ class TrialReceiver : BroadcastReceiver() {
         const val ACTION_APPLY_AVAILABLE = "$PKG.action.APPLY_AVAILABLE"
         const val ACTION_APPLY_CLEARED = "$PKG.action.APPLY_CLEARED"
         const val ACTION_APPLY = "$PKG.action.APPLY"
+        const val ACTION_APPLY_RESULT = "$PKG.action.APPLY_RESULT"
         const val APPLY_ID = 0x5a17
         val FEATURE = Regex("[a-z_]{1,32}")
         private val FEATURES = Regex("[a-z_]{1,32}(,[a-z_]{1,32}){0,15}")
@@ -42,6 +43,10 @@ class TrialReceiver : BroadcastReceiver() {
                 return
             }
             ACTION_APPLY_CLEARED -> { manager(context).cancel(APPLY_ID); return }
+            ACTION_APPLY_RESULT -> {
+                showApplyResult(context, intent.getBooleanExtra("ok", false), intent.getStringExtra("message").orEmpty())
+                return
+            }
         }
         val feature = intent.getStringExtra("feature")?.takeIf { FEATURE.matches(it) } ?: return
         when (intent.action) {
@@ -96,11 +101,12 @@ class TrialReceiver : BroadcastReceiver() {
             .setContentTitle(context.getString(R.string.apply_working))
             .setOngoing(true)
             .setProgress(0, 0, true)
+            .setTimeoutAfter(180_000) // the helper's result replaces it
             .build())
     }
 
     /**
-     * The outcome of an apply started from the notification, under its own id:
+     * The outcome of an apply (sent by the helper), under its own id:
      * the helper's "nothing left to apply" message cancels the apply one.
      */
     fun showApplyResult(context: Context, ok: Boolean, message: String) {

@@ -11,14 +11,10 @@ class TrialActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == TrialReceiver.ACTION_APPLY) {
             TrialReceiver().showApplying(context)
-            val pending = goAsync()
-            Thread {
-                val answer = runCatching { RootShell.shizukaJson("apply") }
-                val ok = answer.getOrNull()?.optBoolean("ok") == true
-                val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
-                runCatching { TrialReceiver().showApplyResult(context, ok, message) }
-                pending.finish()
-            }.start()
+            // An apply takes 20-30 s, past a receiver's time limit (it was an
+            // ANR). Only start the request; the helper posts the result.
+            runCatching { RootShell.start("apply") }
+                .onFailure { TrialReceiver().showApplyResult(context, false, it.message ?: it.toString()) }
             return
         }
         val feature = intent.getStringExtra("feature")?.takeIf { TrialReceiver.FEATURE.matches(it) } ?: return
@@ -28,11 +24,8 @@ class TrialActionReceiver : BroadcastReceiver() {
             else -> return
         }
         context.getSystemService(NotificationManager::class.java).cancel(feature.hashCode())
-        val pending = goAsync()
-        Thread {
-            // The helper answers with TRIAL_ENDED, which posts the result.
-            runCatching { RootShell.start("trial", op, feature).waitFor() }
-            pending.finish()
-        }.start()
+        // The helper answers with TRIAL_ENDED, which posts the result; waiting
+        // here for the restart would run past the receiver's time limit.
+        runCatching { RootShell.start("trial", op, feature) }
     }
 }

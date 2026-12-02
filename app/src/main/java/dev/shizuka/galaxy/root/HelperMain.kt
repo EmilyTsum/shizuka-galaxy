@@ -81,6 +81,13 @@ object HelperMain {
             return
         }
         log("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir)")
+        // app_process's default handler reports a crash to ActivityManager,
+        // which has no app record for us and files it as a system_server
+        // crash (One UI then shows "Serious software issue"). Log and exit.
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { log("helper crashed in ${t.name}: ${e.stackTraceToString()}") }
+            Runtime.getRuntime().halt(1)
+        }
         Looper.prepareMainLooper()
         handler = Handler(Looper.getMainLooper())
         profile = DeviceProfile.detect(moduleDir) ?: run {

@@ -17,6 +17,7 @@ object AppBridge {
     const val ACTION_ENDED = "$PACKAGE.action.TRIAL_ENDED"
     const val ACTION_APPLY_AVAILABLE = "$PACKAGE.action.APPLY_AVAILABLE"
     const val ACTION_APPLY_CLEARED = "$PACKAGE.action.APPLY_CLEARED"
+    const val ACTION_APPLY_RESULT = "$PACKAGE.action.APPLY_RESULT"
     const val ACTION_STATUS_UPDATE = "$PACKAGE.action.STATUS_UPDATE"
     const val ACTION_STATUS_CLEAR = "$PACKAGE.action.STATUS_CLEAR"
 
@@ -43,6 +44,11 @@ object AppBridge {
 
     fun applyCleared() {
         broadcast(ACTION_APPLY_CLEARED)
+    }
+
+    /** How an apply request ended, for the notification (the app does not wait for it). */
+    fun applyResult(ok: Boolean, message: String) {
+        broadcast(ACTION_APPLY_RESULT, "--ez", "ok", ok.toString(), "--es", "message", message)
     }
 
     fun updateStatusNotification(

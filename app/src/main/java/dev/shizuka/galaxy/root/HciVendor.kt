@@ -36,22 +36,22 @@ object HciVendor {
             "hashCode" -> System.identityHashCode(proxy)
             "equals" -> proxy === a?.get(0)
             "toString" -> "ShizukaHciVendor"
-            "onCommandComplete" -> {
+            // Runs on our executor for Bluetooth: an exception here would kill the helper.
+            "onCommandComplete" -> runCatching {
                 val p = waiting.get()
-                if (p != null && a!![0] as Int == p.ocf) {
-                    p.reply.compareAndSet(null, (a[1] as ByteArray?)?.clone() ?: ByteArray(0))
+                if (p != null && a?.getOrNull(0) as? Int == p.ocf) {
+                    p.reply.compareAndSet(null, (a.getOrNull(1) as? ByteArray)?.clone() ?: ByteArray(0))
                     p.done.countDown()
                 }
-                null
-            }
-            "onCommandStatus" -> {
+            }.let { null }
+            "onCommandStatus" -> runCatching {
                 val p = waiting.get()
-                if (p != null && a!![0] as Int == p.ocf && a[1] as Int != 0) {
-                    p.reply.compareAndSet(null, byteArrayOf((a[1] as Int).toByte()))
+                val status = a?.getOrNull(1) as? Int
+                if (p != null && a?.getOrNull(0) as? Int == p.ocf && status != null && status != 0) {
+                    p.reply.compareAndSet(null, byteArrayOf(status.toByte()))
                     p.done.countDown()
                 }
-                null
-            }
+            }.let { null }
             else -> null
         }
     }
