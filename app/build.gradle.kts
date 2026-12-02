@@ -41,6 +41,7 @@ android {
             it.environment("SHIZUKA_ROOT", rootDir.absolutePath)
             System.getenv("SHIZUKA_STOCK_GSL")?.let { path -> it.environment("SHIZUKA_STOCK_GSL", path) }
             System.getenv("SHIZUKA_STOCK_DIR")?.let { path -> it.environment("SHIZUKA_STOCK_DIR", path) }
+            System.getenv("SHIZUKA_STOCK_NVM")?.let { path -> it.environment("SHIZUKA_STOCK_NVM", path) }
         }
     }
     packaging {

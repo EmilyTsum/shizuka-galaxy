@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.root
 
+import android.bluetooth.BluetoothAdapter
 import android.os.Handler
 import android.os.Looper
 import dev.shizuka.galaxy.BuildConfig
@@ -57,7 +58,10 @@ object HelperMain {
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
         guard = GraphGuard(profile)
-        features = FeatureManager(listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile)), ::log)
+        features = FeatureManager(
+            listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile), QhsFeature(moduleDir, profile, ::adapter)),
+            ::log,
+        )
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()
@@ -111,6 +115,9 @@ object HelperMain {
         }
         handler.postDelayed(::tick, TICK_MS)
     }
+
+    /** The shared Bluetooth connection's adapter, connecting if needed (main looper only). */
+    private fun adapter(): BluetoothAdapter? = (bridge ?: runCatching { BluetoothBridge.connect() }.getOrNull()?.also { bridge = it })?.adapter
 
     private fun reloadSettings() {
         val f = QualityLockSettings.FILE

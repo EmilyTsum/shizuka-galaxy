@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "target": "/vendor/firmware/hmtnv20.b39",
+  "stock_sha256": "16c68fb73417b926ad40c2a42a7e3ff9be78db45aa81fddb31fcb069991fb0a6",
+  "patched_sha256": "4aee484bfa15d22918053caaa13241f3a39463493de26b28779b70e84c7d4028",
+  "edits": [
+    { "offset": 3817, "before": "02", "after": "03" },
+    { "offset": 3953, "before": "00", "after": "01" }
+  ],
+  "firmware": {
+    "path": "/vendor/firmware/hmtbtfw20.tlv",
+    "sha256": "ff39d6a312648e64f81c933f324c2858c6bb1ee93a71d5440604e2230379fb37"
+  },
+  "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "hamilton" },
+  "hal_service": "vendor.bluetooth-aidl-qti",
+  "controller_features": {
+    "ocf": 29,
+    "enabled_hex": "1c7d7ffc31",
+    "disabled_hex": "1c7d7fcc31"
+  },
+  "notes": "Hamilton NVM overlay from the old s25_aptx_adaptive module (qhs-nvm.sh): two bytes turn on the controller's QHS feature bits. The Bluetooth HAL sends the NVM to the controller when the radio powers up, so the radio must power down: BLE scanning off, Bluetooth off, the Bluetooth process stopped (BLE_ON keeps the controller up otherwise), Bluetooth on. Checked with vendor HCI OCF 0x1d: features bytes 5..10 read 1c7d7fcc31 stock and 1c7d7ffc31 patched (byte 8 bits 0x30 = QHS)."
+}

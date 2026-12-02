@@ -96,16 +96,21 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     override fun restart(on: Boolean) {
         val wasOn = Sys.bluetoothState() == "ON"
-        if (!Sys.setBluetooth(false)) throw IOException("Bluetooth did not turn off")
-        if (on) setProperties() else restoreProperties()
-        Sys.restartService(halService)
-        val bt = Sys.bluetoothPid()
-        if (bt != null) {
-            Sys.run("kill", "-TERM", bt.toString())
-            val end = System.currentTimeMillis() + 10_000
-            while (System.currentTimeMillis() < end && File("/proc/$bt").exists()) Thread.sleep(200)
+        try {
+            if (!Sys.setBluetooth(false)) throw IOException("Bluetooth did not turn off")
+            if (on) setProperties() else restoreProperties()
+            Sys.restartService(halService)
+            val bt = Sys.bluetoothPid()
+            if (bt != null) {
+                Sys.run("kill", "-TERM", bt.toString())
+                val end = System.currentTimeMillis() + 10_000
+                while (System.currentTimeMillis() < end && File("/proc/$bt").exists()) Thread.sleep(200)
+            }
+            if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
+        } finally {
+            // A failure part way must not leave Bluetooth off.
+            if (wasOn && Sys.bluetoothState() != "ON") Sys.setBluetooth(true, 35_000)
         }
-        if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
     }
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {

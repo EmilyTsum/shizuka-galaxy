@@ -19,7 +19,7 @@ class TrialActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             // The helper answers with TRIAL_ENDED, which posts the result.
-            runCatching { ProcessBuilder("su", "-c", "shizuka trial $op $feature").start().waitFor() }
+            runCatching { RootShell.start("trial", op, feature).waitFor() }
             pending.finish()
         }.start()
     }

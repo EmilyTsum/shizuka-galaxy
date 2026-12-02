@@ -6,13 +6,28 @@ import java.io.IOException
 
 /** Runs the `shizuka` CLI as root. The app talks to root only through the CLI. */
 object RootShell {
+    /**
+     * The module's CLI script, run by path: /system/bin/shizuka only exists once
+     * the root manager has mounted the module, i.e. after the reboot that
+     * follows an install, and until then the files are in modules_update.
+     */
+    private const val CLI = "S=/data/adb/modules/shizuka_galaxy/system/bin/shizuka; " +
+        "[ -f \$S ] || S=/data/adb/modules_update/shizuka_galaxy/system/bin/shizuka; sh \$S"
+
+    /** Starts `shizuka <args>` as root. Arguments must be plain words. */
+    fun start(vararg args: String): Process {
+        require(args.all { WORD.matches(it) }) { "unsafe argument" }
+        return ProcessBuilder("su", "-c", "$CLI ${args.joinToString(" ")}").redirectErrorStream(false).start()
+    }
+
     fun shizukaJson(vararg args: String): JSONObject {
-        val cmd = (listOf("shizuka", "--json") + args).joinToString(" ")
-        val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(false).start()
+        val proc = start("--json", *args)
         val out = proc.inputStream.bufferedReader().readText()
         val err = proc.errorStream.bufferedReader().readText()
         val code = proc.waitFor()
         if (code != 0) throw IOException("shizuka exited $code: $err")
         return JSONObject(out)
     }
+
+    private val WORD = Regex("[A-Za-z0-9_.-]+")
 }

@@ -14,7 +14,7 @@ import java.lang.reflect.InvocationTargetException
  * the shell package, as the old repo's codec tools do. Several A2DP calls are
  * system APIs, so they go through reflection. Call from the main looper.
  */
-class BluetoothBridge private constructor(private val context: Context, private val adapter: BluetoothAdapter) {
+class BluetoothBridge private constructor(private val context: Context, val adapter: BluetoothAdapter) {
     @Volatile private var a2dp: BluetoothProfile? = null
 
     private val listener = object : BluetoothProfile.ServiceListener {

@@ -12,7 +12,8 @@ import org.json.JSONObject
  */
 enum class FeatureId(val key: String) {
     QUALITY_LOCK("quality_lock"),
-    APTX("aptx");
+    APTX("aptx"),
+    QHS("qhs");
 
     companion object {
         fun parse(s: String) = entries.firstOrNull { it.key == s }

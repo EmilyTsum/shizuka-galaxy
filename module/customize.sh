@@ -26,9 +26,17 @@ if [ -d "$OLD" ] && [ ! -f "$OLD/remove" ]; then
 fi
 
 # A different module already installed under our ID would be replaced
-# silently. Ours always ships the .shizuka-galaxy marker.
+# silently. Ours always ships the .shizuka-galaxy marker. Until the reboot
+# after an install, KernelSU leaves only a placeholder there (module.prop and
+# the update flag); that is the install being replaced, not another module.
 CUR=/data/adb/modules/$MODID
-if [ -d "$CUR" ] && [ ! -f "$CUR/.shizuka-galaxy" ]; then
+placeholder() {
+  for f in "$CUR"/* "$CUR"/.[!.]*; do
+    case "${f##*/}" in module.prop | update | '*' | '.[!.]*') ;; *) return 1 ;; esac
+  done
+  [ -f "$CUR/update" ]
+}
+if [ -d "$CUR" ] && [ ! -f "$CUR/.shizuka-galaxy" ] && ! placeholder; then
   say "! 別のモジュールが同じ ID（$MODID）で入っています" \
       "! A different module is already installed with ID $MODID"
   say "! 上書きを避けるため中止しました" \
