@@ -47,6 +47,7 @@ class TrialReceiver : BroadcastReceiver() {
     private fun label(context: Context, feature: String) = when (feature) {
         "quality_lock" -> context.getString(R.string.feature_quality_lock)
         "aptx" -> context.getString(R.string.feature_aptx)
+        "qhs" -> context.getString(R.string.feature_qhs)
         else -> feature
     }
 
@@ -59,7 +60,7 @@ class TrialReceiver : BroadcastReceiver() {
 
     private fun started(context: Context, feature: String, deadline: Long): Notification {
         val b = Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.trial_title, label(context, feature)))
             .setContentText(context.getString(R.string.trial_text))
             .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.trial_text)))
@@ -78,7 +79,7 @@ class TrialReceiver : BroadcastReceiver() {
 
     private fun ended(context: Context, feature: String, confirmed: Boolean, note: String?): Notification =
         Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(
                 if (confirmed) R.string.trial_confirmed else R.string.trial_rolled_back, label(context, feature)))
             .apply { if (!confirmed && !note.isNullOrEmpty()) setContentText(note) }

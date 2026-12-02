@@ -3,5 +3,7 @@
     <style name="AppTheme" parent="OneUITheme">
         <item name="colorPrimary">#9AB9FF</item>
         <item name="colorAccent">#9AB9FF</item>
+        <item name="android:fontFamily">sec</item>
+        <item name="fontFamily">sec</item>
     </style>
 </resources>
