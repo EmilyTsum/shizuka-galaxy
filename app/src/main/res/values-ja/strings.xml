@@ -5,16 +5,15 @@
     <string name="status_not_installed">未インストール</string>
     <string name="status_old_module">旧版モジュール（s25_aptx_adaptive）が残っています。削除して再起動してください。</string>
 
-    <string name="section_now">現在の状態</string>
+    <string name="section_now">ステータス</string>
     <string name="now_device">Bluetooth オーディオ</string>
     <string name="now_no_device">Bluetooth オーディオ機器なし</string>
     <string name="now_mode">モード</string>
     <string name="mode_hq">aptX Adaptive HQ・%1$s kHz / %2$d bit</string>
-    <string name="mode_ll">aptX Adaptive LL（低遅延）・%1$s kHz / %2$d bit</string>
+    <string name="mode_ll">aptX Adaptive LL・%1$s kHz / %2$d bit</string>
     <string name="mode_lossless">aptX Lossless・%1$s kHz / %2$d bit</string>
     <string name="mode_other">他のコーデック・タップして aptX を選択</string>
     <string name="mode_switching">切り替え中…</string>
-    <string name="now_lock">品質固定</string>
     <string name="now_helper">モジュール</string>
     <string name="helper_running">%1$s・ヘルパー実行中</string>
     <string name="helper_stopped">%1$s・ヘルパー停止中</string>
@@ -69,4 +68,24 @@
     <string name="trial_rollback">今すぐ戻す</string>
     <string name="trial_confirmed">%1$s を有効にしました</string>
     <string name="trial_rolled_back">%1$s を元に戻しました</string>
+    <string name="now_quality">品質</string>
+    <string name="quality_lock_line">品質固定: %1$s</string>
+    <string name="quality_no_device">Bluetooth オーディオ機器なし</string>
+    <string name="quality_reading">エンコーダを読み取り中…</string>
+    <string name="quality_idle">再生していません</string>
+    <string name="quality_level">レベル %1$d</string>
+    <string name="quality_level_lossless">レベル %1$d・Lossless</string>
+    <string name="quality_level_locked">レベル %1$d（固定）</string>
+    <string name="quality_level_unknown">レベル不明</string>
+    <string name="kbps">%1$d kbps</string>
+    <string name="section_link">電波とビットレート</string>
+    <string name="link_now">現在</string>
+    <string name="link_rssi">RSSI %1$d dBm</string>
+    <string name="link_no_rssi_locked">RSSI: 品質固定中はイヤホンからのフィードバックを切っているため取得できません</string>
+    <string name="link_no_rssi">RSSI: イヤホンからの報告なし</string>
+    <string name="link_bitrate">エンコーダ出力 %1$d kbps</string>
+    <string name="link_target">エンコーダ目標 %1$d kbps</string>
+    <string name="link_wifi">2.4 GHz の Wi-Fi が動作中</string>
+    <string name="link_graph_rssi">RSSI（dBm）</string>
+    <string name="link_graph_bitrate">ビットレート（kbps）・破線は目標</string>
 </resources>

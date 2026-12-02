@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// dsplog: reads the aptX Adaptive encoder's FARF logs from the stock DSP log
+// ring, for the app's link view (design #10, #20). Ported from the old
+// repository's dsp_capture.c.
+//
+//   dsplog <seconds>   (5..600)
+//
+// It publishes /data/vendor/audio_dsp/audioadsprpcd.farf (the stock runtime
+// log switch, limited to the encoder's source files), maps the new 256 KiB log
+// ring that audioadsprpcd then allocates read-only, and prints each relevant
+// message as "<CLOCK_MONOTONIC seconds> <text>" with newlines turned into " | ".
+// The FARF file is removed on exit; a watchdog child removes it if this
+// process dies. Nothing is written to the DSP, the ring, the audio route or
+// any property. Exit codes: 0 done, 64 usage, 65 FARF already present,
+// 66-75 setup or ring failures.
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+#define RING_SIZE 262144
+#define CAPACITY (RING_SIZE - 4)
+#define MAX_MESSAGE 8192
+#define DIRECTORY "/data/vendor/audio_dsp"
+#define WATCHED "audioadsprpcd.farf"
+#define AUDIO_UID 1013
+
+static const char farf_config[] =
+    "0x00000004 aptx-adaptive-param-r3.c,aptx-adadptive-ctl-r3.c,capi_aptx_adaptive_enc_utils.cpp,"
+    "capi_aptx_adaptive_encoder.c,capi_aptx_adaptive_encoder_r3.c,capi_aptx_adaptive_encoder_wrappers.c\n";
+
+static volatile sig_atomic_t stopped;
+static void stop(int signal_number) { (void)signal_number; stopped = 1; }
+
+static double monotonic(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void pause_poll(void) {
+    struct timespec t = {.tv_nsec = 20000000};
+    nanosleep(&t, NULL);
+}
+
+static int same_file(const struct stat *a, const struct stat *b) {
+    return S_ISREG(b->st_mode) && a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+/* Removes `name` only if it is still our file. */
+static int unlink_owned(int dir, const char *name, const struct stat *identity) {
+    struct stat actual;
+    if (fstatat(dir, name, &actual, AT_SYMLINK_NOFOLLOW)) return errno == ENOENT ? 0 : -1;
+    if (!same_file(identity, &actual)) { errno = ESTALE; return -1; }
+    return unlinkat(dir, name, 0);
+}
+
+/* Messages the link view uses; everything else stays out of the pipe. */
+static int relevant(const char *text) {
+    static const char *const fields[] = {
+        "Packet- #", "HQ State- ", "INIT DONE", "Final bitrate", "Actual Period selected",
+        "set to desired value", "dispatching ", "br_level =", "quality level received is ",
+        "the raw RSSI is", "Number of BT links is", "Wi-fi 2.4GHz is", "QHS support is",
+        "Sample rate - ",
+    };
+    if (!(strstr(text, "APTX") || strstr(text, "aptx") ||
+          strstr(text, "IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK") ||
+          strstr(text, "IMCL_PARAM_ID_BT_BIT_RATE_LEVEL_ENCODER_FEEDBACK"))) return 0;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+        if (strstr(text, fields[i])) return 1;
+    return 0;
+}
+
+typedef struct { char text[MAX_MESSAGE]; size_t used; int skip; } Decoder;
+
+static void emit(const char *text, double time) {
+    printf("%.3f ", time);
+    for (const char *p = text; *p; ++p) {
+        if (*p == '\n') fputs(" | ", stdout);
+        else if (*p != '\r') putchar(*p);
+    }
+    putchar('\n');
+}
+
+/* Messages are NUL-separated; drop any with non-text bytes or that overflow. */
+static void consume(Decoder *d, unsigned char byte, double time) {
+    if (!byte) {
+        if (d->skip) d->skip = 0;
+        else if (d->used) {
+            d->text[d->used] = 0;
+            if (relevant(d->text)) emit(d->text, time);
+        }
+        d->used = 0;
+    } else if (!d->skip) {
+        if (((byte >= 32 && byte < 127) || byte == '\n' || byte == '\t') && d->used < sizeof(d->text) - 1)
+            d->text[d->used++] = (char)byte;
+        else { d->used = 0; d->skip = 1; }
+    }
+}
+
+static unsigned long long process_start(int pid) {
+    char path[64], text[4096];
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t size = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (size <= 0) return 0;
+    text[size] = 0;
+    char *field = strrchr(text, ')');
+    if (!field || field[1] != ' ') return 0;
+    field += 2;
+    for (int i = 0; i < 19; ++i) {
+        field = strchr(field, ' ');
+        if (!field) return 0;
+        field++;
+    }
+    return strtoull(field, NULL, 10);
+}
+
+static int boot_id(char *out, size_t capacity) {
+    int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t size = read(fd, out, capacity - 1);
+    close(fd);
+    if (size < 36) return -1;
+    out[36] = 0;
+    return 0;
+}
+
+/* Removes the FARF files of earlier runs whose process is gone. */
+static int recover(int dir, const char *boot) {
+    DIR *listing = fdopendir(dup(dir));
+    if (!listing) return -1;
+    int result = 0;
+    struct dirent *entry;
+    while ((entry = readdir(listing))) {
+        int pid; unsigned long long ticks; char previous_boot[37]; char tail;
+        if (sscanf(entry->d_name, ".shizuka-dsplog-%d-%llu-%36[0-9a-f-].tmp%c", &pid, &ticks, previous_boot, &tail) != 3) continue;
+        if (!strcmp(boot, previous_boot) && process_start(pid) == ticks) continue; /* still running */
+        int file = openat(dir, entry->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (file < 0) { result = -1; continue; }
+        struct stat identity;
+        char content[sizeof(farf_config)];
+        int ours = !fstat(file, &identity) && S_ISREG(identity.st_mode) && identity.st_uid == AUDIO_UID &&
+                   identity.st_size == sizeof(farf_config) - 1 &&
+                   read(file, content, sizeof(content)) == sizeof(farf_config) - 1 &&
+                   !memcmp(content, farf_config, sizeof(farf_config) - 1);
+        close(file);
+        if (!ours) { result = -1; continue; }
+        if (unlink_owned(dir, WATCHED, &identity) || unlink_owned(dir, entry->d_name, &identity)) result = -1;
+    }
+    closedir(listing);
+    return result;
+}
+
+static int daemon_pid(void) {
+    static const char expected[] = "/vendor/bin/audioadsprpcd\0audiopd\0adsp";
+    DIR *proc = opendir("/proc");
+    if (!proc) return -1;
+    int found = -1;
+    struct dirent *entry;
+    while ((entry = readdir(proc))) {
+        char *end;
+        long pid = strtol(entry->d_name, &end, 10);
+        if (*end || pid < 2) continue;
+        char path[64], command[128];
+        snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t size = read(fd, command, sizeof(command));
+        close(fd);
+        if (size == (ssize_t)sizeof(expected) && !memcmp(command, expected, sizeof(expected))) {
+            if (found != -1) { found = -1; break; }
+            found = (int)pid;
+        }
+    }
+    closedir(proc);
+    return found;
+}
+
+typedef struct { int number; struct stat identity; } Ring;
+
+/* The daemon's file descriptors that are 256 KiB, i.e. candidate log rings. */
+static size_t rings(int pid, Ring *out, size_t capacity) {
+    char path[128];
+    snprintf(path, sizeof(path), "/proc/%d/fd", pid);
+    DIR *fds = opendir(path);
+    if (!fds) return capacity;
+    size_t count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(fds))) {
+        char *end;
+        long number = strtol(entry->d_name, &end, 10);
+        if (*end || number < 3) continue;
+        struct stat info;
+        snprintf(path, sizeof(path), "/proc/%d/fd/%ld", pid, number);
+        if (stat(path, &info) || info.st_size != RING_SIZE) continue;
+        if (count >= capacity) break;
+        out[count++] = (Ring){.number = (int)number, .identity = info};
+    }
+    closedir(fds);
+    return count;
+}
+
+/* A child that removes the FARF file once this process is gone. */
+static int watchdog(int dir, const char *stage, const struct stat *identity, int seconds) {
+    int self = (int)syscall(SYS_pidfd_open, getpid(), 0), ready[2];
+    if (self < 0 || pipe2(ready, O_CLOEXEC)) { if (self >= 0) close(self); return -1; }
+    pid_t child = fork();
+    if (child < 0) { close(self); close(ready[0]); close(ready[1]); return -1; }
+    if (!child) {
+        close(ready[0]);
+        if (setsid() < 0) _exit(1);
+        int null = open("/dev/null", O_RDWR);
+        if (null < 0) _exit(1);
+        dup2(null, 0); dup2(null, 1); dup2(null, 2);
+        if (null > 2) close(null);
+        if (write(ready[1], "R", 1) != 1) _exit(1);
+        close(ready[1]);
+        struct pollfd parent = {.fd = self, .events = POLLIN};
+        int status;
+        do { status = poll(&parent, 1, (seconds + 5) * 1000); } while (status < 0 && errno == EINTR);
+        if (status == 0) {
+            syscall(SYS_pidfd_send_signal, self, SIGKILL, NULL, 0);
+            do { status = poll(&parent, 1, 1000); } while (status < 0 && errno == EINTR);
+        }
+        if (status > 0) {
+            unlink_owned(dir, WATCHED, identity);
+            unlink_owned(dir, stage, identity);
+        }
+        _exit(0);
+    }
+    close(self); close(ready[1]);
+    struct pollfd wait_ready = {.fd = ready[0], .events = POLLIN};
+    char byte = 0;
+    int ok = poll(&wait_ready, 1, 1000) > 0 && read(ready[0], &byte, 1) == 1 && byte == 'R';
+    close(ready[0]);
+    return ok ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    char *end;
+    long seconds = argc == 2 ? strtol(argv[1], &end, 10) : 0;
+    if (argc != 2 || *end || seconds < 5 || seconds > 600 || getuid() != 0) {
+        fputs("usage: dsplog <seconds 5..600> (as root)\n", stderr);
+        return 64;
+    }
+    signal(SIGTERM, stop);
+    signal(SIGINT, stop);
+    signal(SIGPIPE, stop);
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int dir = open(DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    char boot[64];
+    if (dir < 0 || boot_id(boot, sizeof(boot))) { perror("FARF directory"); return 66; }
+    recover(dir, boot);
+    struct stat existing;
+    if (!fstatat(dir, WATCHED, &existing, AT_SYMLINK_NOFOLLOW)) {
+        fputs("another FARF configuration is present\n", stderr);
+        return 65;
+    }
+    int pid = daemon_pid();
+    int daemon = pid > 1 ? (int)syscall(SYS_pidfd_open, pid, 0) : -1;
+    if (daemon < 0) { fputs("audioadsprpcd not found\n", stderr); return 67; }
+    Ring before[128];
+    size_t count = rings(pid, before, 128);
+    if (count >= 128) return 67;
+
+    char stage[128];
+    unsigned long long ticks = process_start(getpid());
+    snprintf(stage, sizeof(stage), ".shizuka-dsplog-%d-%llu-%s.tmp", (int)getpid(), ticks, boot);
+    int file = openat(dir, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (file < 0) { perror("FARF stage"); return 68; }
+    struct stat identity = {0};
+    int staged = !fstat(file, &identity) &&
+                 write(file, farf_config, sizeof(farf_config) - 1) == sizeof(farf_config) - 1 &&
+                 !fchown(file, AUDIO_UID, AUDIO_UID) && !fsync(file);
+    close(file);
+    if (!staged || watchdog(dir, stage, &identity, (int)seconds)) {
+        fputs("FARF staging or cleanup watchdog failed\n", stderr);
+        unlink_owned(dir, stage, &identity);
+        return 68;
+    }
+
+    int result = 69, fd = -1;
+    unsigned char *mapping = MAP_FAILED, *copy = NULL;
+    double start = monotonic();
+    struct pollfd alive = {.fd = daemon, .events = POLLIN};
+    if (linkat(dir, stage, dir, WATCHED, 0)) { perror("FARF publish"); goto cleanup; }
+
+    /* The daemon allocates a new ring when it picks up the FARF file. */
+    Ring chosen = {0};
+    while (!stopped && monotonic() - start < 5) {
+        Ring after[128];
+        size_t size = rings(pid, after, 128);
+        unsigned matches = 0;
+        if (size >= 128 || poll(&alive, 1, 0) != 0) goto cleanup;
+        for (size_t i = 0; i < size; ++i) {
+            int old = 0;
+            for (size_t j = 0; j < count; ++j)
+                if (after[i].identity.st_dev == before[j].identity.st_dev && after[i].identity.st_ino == before[j].identity.st_ino) old = 1;
+            if (!old && (!matches || chosen.identity.st_ino != after[i].identity.st_ino)) { chosen = after[i]; matches++; }
+        }
+        if (matches > 1) { fputs("new log ring is ambiguous\n", stderr); goto cleanup; }
+        if (matches == 1) break;
+        pause_poll();
+    }
+    if (!chosen.number) { fputs("no new DSP log ring (is the FARF directory watched?)\n", stderr); result = 70; goto cleanup; }
+    fd = (int)syscall(SYS_pidfd_getfd, daemon, chosen.number, 0);
+    struct stat actual;
+    if (fd < 0 || fstat(fd, &actual) || actual.st_size != RING_SIZE || actual.st_ino != chosen.identity.st_ino) {
+        fputs("log ring changed before mapping\n", stderr); result = 71; goto cleanup;
+    }
+    mapping = mmap(NULL, RING_SIZE, PROT_READ, MAP_SHARED, fd, 0);
+    if (mapping == MAP_FAILED || !(copy = malloc(CAPACITY))) { perror("ring mapping"); result = 72; goto cleanup; }
+
+    Decoder decoder = {.skip = 1};
+    uint32_t last = 0;
+    int first = 1;
+    result = 0;
+    while (!stopped && monotonic() - start < seconds) {
+        if (poll(&alive, 1, 0) != 0) { result = 73; break; }
+        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) { perror("DMA sync"); result = 74; break; }
+        uint32_t pos = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
+        memcpy(copy, mapping, CAPACITY);
+        uint32_t next = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) || pos >= CAPACITY) { fputs("bad ring position\n", stderr); result = 74; break; }
+        if (pos != next) { pause_poll(); continue; } /* written while copying: take it again */
+        if (first) { first = 0; last = pos; }
+        else {
+            double now = monotonic();
+            while (last != pos) { consume(&decoder, copy[last], now); last = (last + 1) % CAPACITY; }
+        }
+        if (ferror(stdout)) break;
+        pause_poll();
+    }
+
+cleanup:
+    if (mapping != MAP_FAILED) munmap(mapping, RING_SIZE);
+    free(copy);
+    if (fd >= 0) close(fd);
+    if (unlink_owned(dir, WATCHED, &identity) | unlink_owned(dir, stage, &identity)) {
+        fputs("FARF file was replaced; left untouched\n", stderr);
+        if (!result) result = 75;
+    }
+    close(dir);
+    close(daemon);
+    return result;
+}

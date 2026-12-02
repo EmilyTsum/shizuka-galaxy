@@ -38,6 +38,7 @@ object HelperMain {
     private lateinit var controller: QualityLockController
     private lateinit var guard: GraphGuard
     private lateinit var features: FeatureManager
+    private lateinit var link: LinkObserver
     private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
     private var settingsStamp = -1L
@@ -74,6 +75,7 @@ object HelperMain {
             ::log,
             otherRequest = ::codecRequest,
         )
+        link = LinkObserver(moduleDir, ::log)
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()
@@ -98,6 +100,7 @@ object HelperMain {
         } catch (t: Throwable) {
             log("feature tick failed: $t")
         }
+        runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
         try {
             val now = Sys.elapsedMs()
             val b = bridge ?: if (now - lastConnectAttempt < RECONNECT_MS) null else {
@@ -194,6 +197,7 @@ object HelperMain {
             .put("hal_pid", halPid ?: JSONObject.NULL)
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
             .put("features", features.statusJson())
+            .put("link", link.statusJson() ?: JSONObject.NULL)
         val text = json.toString()
         if (text == lastStatus) return
         lastStatus = text

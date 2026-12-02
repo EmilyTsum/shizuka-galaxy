@@ -7,7 +7,9 @@ import dev.shizuka.galaxy.core.LockMode
 import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.ModuleStatus
 import dev.shizuka.galaxy.core.QualityLockSettings
+import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.root.HelperMain
+import dev.shizuka.galaxy.root.LinkObserver
 import dev.shizuka.galaxy.patch.GslPatcher
 import dev.shizuka.galaxy.patch.GslProfiles
 import dev.shizuka.galaxy.patch.PatchException
@@ -24,7 +26,9 @@ object CliMain {
     private const val USAGE = """usage: shizuka [--json] <command>
 
 commands:
-  status     module, helper and codec state
+  status [--observe]
+             module, helper and codec state; --observe asks the helper to
+             read the encoder's link state (bitrate, level, RSSI) for a while
   codec      show the codec and what the earbuds offer
   codec adaptive hq|ll <rate> <bits> | codec lossless hq 44100 16
              ask Android to use that codec and format for the active device
@@ -52,7 +56,7 @@ developer:
         val json = "--json" in args
         val rest = args.filter { it != "--json" }
         val code = when (rest.firstOrNull()) {
-            "status" -> status(json)
+            "status" -> status(json, "--observe" in rest)
             "version" -> { println(BuildConfig.VERSION_NAME); 0 }
             "dev" -> dev(rest.drop(1))
             "lock" -> lock(rest.drop(1), json)
@@ -68,7 +72,8 @@ developer:
     private fun helperStatus(): JSONObject? =
         HelperMain.STATUS_FILE.takeIf { it.isFile }?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
 
-    private fun status(json: Boolean): Int {
+    private fun status(json: Boolean, observe: Boolean): Int {
+        if (observe) runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
         val s = ModuleStatus.read()
         val h = helperStatus()
         if (json) {
@@ -96,6 +101,14 @@ developer:
         println("hal hook : " + if (hook == null) "not loaded" else
             "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
                 "rate mismatch ${hook.getLong("rate_mismatch")}, failed ${hook.getLong("failed")}")
+        h.optJSONObject("link")?.let { l ->
+            fun v(k: String) = l.opt(k).takeIf { it != null && it != JSONObject.NULL }
+            println("link     : " + if (!l.optBoolean("active")) "not streaming" else
+                "bitrate ${v("bitrate_bps")?.let { "${(it as Number).toLong() / 1000} kbps" } ?: "?"}" +
+                    (v("target_bps")?.let { ", target ${(it as Number).toLong() / 1000} kbps" } ?: "") +
+                    ", level ${v("level") ?: "?"}" + (v("level_source")?.let { " ($it)" } ?: "") +
+                    ", RSSI ${v("rssi_dbm")?.let { "$it dBm" } ?: "n/a"}")
+        }
         h.optJSONObject("features")?.let { printFeatures(it) }
         return 0
     }

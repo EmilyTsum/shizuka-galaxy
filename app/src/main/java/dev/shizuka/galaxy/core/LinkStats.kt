@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The link as the aptX Adaptive encoder sees it, from its DSP log lines
+ * (native/dsplog: "<monotonic seconds> <text>", newlines as " | ").
+ *
+ * - Bitrate: R2 (HQ at 96 kHz, LL): the bytes of the dispatched encoder
+ *   packets over the last [WINDOW_S] seconds. R3 (Lossless, HQ 44.1/48):
+ *   the per-packet summary's frame budget, Size x Channels x 8 / Interval.
+ *   Both are the encoder's output, not over-the-air throughput (offload hides
+ *   that from Android).
+ * - Level: R3 packet state STATE_ENCLEVEL_n, else the earbuds' br_level
+ *   feedback. With the quality lock on, the hook removes the feedback link,
+ *   so R2 shows no feedback level and no RSSI then.
+ * - RSSI: the feedback's raw RSSI in dBm (about ten a second while unlocked).
+ *
+ * Not thread-safe: the caller serialises [feed], [sample] and [toJson].
+ */
+class LinkStats(private val historySize: Int = 120) {
+    data class Sample(val rssiDbm: Int?, val bitrateBps: Long?, val targetBps: Long?)
+
+    private var context: String? = null
+    private val packets = ArrayDeque<Pair<Double, Int>>()
+    private var lastPacketS = Double.NaN
+    private var frameBps: Long? = null
+    private var frameS = Double.NaN
+    var targetBps: Long? = null; private set
+    private var targetS = Double.NaN
+    var level: Int? = null; private set
+    var levelSource: String? = null; private set
+    var lossless: Boolean? = null; private set
+    private var levelS = Double.NaN
+    var rssiDbm: Int? = null; private set
+    private var rssiS = Double.NaN
+    private var wifi24: Boolean? = null
+    private var qhs: Boolean? = null
+    private var btLinks: Int? = null
+    private var lastS = Double.NaN
+    private val history = ArrayDeque<Sample>()
+
+    /** Feeds one reader line. Returns false if it was not understood. */
+    fun feed(line: String): Boolean {
+        val space = line.indexOf(' ')
+        val time = line.substring(0, maxOf(space, 0)).toDoubleOrNull() ?: return false
+        feed(time, line.substring(space + 1))
+        return true
+    }
+
+    fun feed(time: Double, text: String) {
+        lastS = time
+        // "f0a4:02:  ADSP:[AS]: ..." - the first field names the encoder instance.
+        val ctx = CONTEXT.find(text)?.groupValues?.get(1)
+        if (ctx != null && ctx != context) {
+            context = ctx
+            packets.clear(); frameBps = null; targetBps = null; level = null; lossless = null
+        }
+        DISPATCH.find(text)?.let { m ->
+            packets.addLast(time to m.groupValues[1].toInt())
+            lastPacketS = time
+            while (packets.size > 2 && time - packets.first().first > WINDOW_S) packets.removeFirst()
+            return
+        }
+        DESIRED.find(text)?.let { targetBps = it.groupValues[1].toLong(); targetS = time; return }
+        if (text.contains("Packet- #")) {
+            STATE.find(text)?.let { m ->
+                level = m.groupValues[1].toInt(); lossless = m.groupValues[2].isNotEmpty()
+                levelSource = "encoder"; levelS = time
+            }
+            val size = SIZE.find(text)?.groupValues?.get(1)?.toLongOrNull()
+            val ch = CHANNELS.find(text)?.groupValues?.get(1)?.toLongOrNull()
+            val interval = INTERVAL.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+            if (size != null && ch != null && interval != null && interval in 1.0..120.0 && ch in 1..2) {
+                frameBps = (size * ch * 8 * 1000 / interval).toLong(); frameS = time
+            }
+            return
+        }
+        BR_LEVEL.find(text)?.let { m ->
+            // R3 packet states are the encoder's own; feedback only fills in for R2.
+            if (levelSource != "encoder" || time - levelS > FRESH_S) {
+                level = m.groupValues[1].toInt(); lossless = null; levelSource = "feedback"; levelS = time
+            }
+            return
+        }
+        RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toInt(); rssiS = time; return }
+        R3_RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toDouble().toInt(); rssiS = time }
+        R3_QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
+        WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return }
+        QHS.find(text)?.let { qhs = it.groupValues[1] != "0"; return }
+        LINKS.find(text)?.let { btLinks = it.groupValues[1].toInt(); return }
+    }
+
+    /** Encoder output in bit/s, fresh values only. */
+    fun bitrateBps(now: Double = lastS): Long? {
+        if (packets.size >= 2 && now - lastPacketS <= FRESH_S) {
+            val span = packets.last().first - packets.first().first
+            // Bytes after the first packet, over the time they took.
+            if (span >= 0.5) return (packets.drop(1).sumOf { it.second.toLong() } * 8 / span).toLong()
+        }
+        return frameBps.takeIf { now - frameS <= FRESH_S }
+    }
+
+    /** Whether the encoder logged anything recently (i.e. audio is streaming). */
+    fun active(now: Double = lastS) = now - lastPacketS <= FRESH_S || now - frameS <= FRESH_S
+
+    /** Appends one history point (call once a second). */
+    fun sample(now: Double = lastS) {
+        val streaming = active(now)
+        history.addLast(Sample(
+            rssiDbm.takeIf { streaming && now - rssiS <= FRESH_S },
+            bitrateBps(now).takeIf { streaming },
+            targetBps.takeIf { streaming && now - targetS <= FRESH_S },
+        ))
+        while (history.size > historySize) history.removeFirst()
+    }
+
+    fun clearHistory() = history.clear()
+
+    fun toJson(now: Double = lastS): JSONObject {
+        val streaming = active(now)
+        fun <T> fresh(v: T?, at: Double) = if (v != null && streaming && now - at <= FRESH_S) v else JSONObject.NULL
+        return JSONObject()
+            .put("active", streaming)
+            .put("bitrate_bps", bitrateBps(now) ?: JSONObject.NULL)
+            .put("target_bps", fresh(targetBps, targetS))
+            .put("level", fresh(level, levelS))
+            .put("level_source", fresh(levelSource, levelS))
+            .put("lossless", fresh(lossless, levelS))
+            .put("rssi_dbm", fresh(rssiDbm, rssiS))
+            .put("wifi_24ghz", wifi24 ?: JSONObject.NULL)
+            .put("qhs", qhs ?: JSONObject.NULL)
+            .put("bt_links", btLinks ?: JSONObject.NULL)
+            .put("history", JSONObject()
+                .put("rssi_dbm", JSONArray(history.map { it.rssiDbm ?: JSONObject.NULL }))
+                .put("bitrate_kbps", JSONArray(history.map { s -> s.bitrateBps?.let { it / 1000 } ?: JSONObject.NULL }))
+                .put("target_kbps", JSONArray(history.map { s -> s.targetBps?.let { it / 1000 } ?: JSONObject.NULL })))
+    }
+
+    companion object {
+        const val WINDOW_S = 2.0
+        const val FRESH_S = 3.0
+        private val CONTEXT = Regex("^([0-9a-f]{4}):[0-9a-f]{2}:")
+        private val DISPATCH = Regex("dispatching (?:Left|Right) Enc pkt #\\d+ .*actual_data_len = (\\d+)")
+        private val DESIRED = Regex("set to desired value\\s+(\\d+)")
+        private val STATE = Regex("HQ State- STATE_ENCLEVEL_([0-5])(_LOSSLESS)?")
+        private val SIZE = Regex("Size- (\\d+)")
+        private val CHANNELS = Regex("Channels- (\\d+)")
+        private val INTERVAL = Regex("Interval- ([0-9]+(?:\\.[0-9]+)?)")
+        private val BR_LEVEL = Regex("br_level =\\s+(\\d+)")
+        private val RSSI = Regex("the raw RSSI is\\s+(-?\\d+)")
+        private val WIFI = Regex("Wi-fi 2\\.4GHz is (\\d+)")
+        private val QHS = Regex("QHS support is (\\d+)")
+        private val R3_RSSI = Regex("(?:^|\\| )rssi- (-?[0-9]+(?:\\.[0-9]+)?)")
+        private val R3_QHS = Regex("(?:^|\\| )QHS- ([01])")
+        private val LINKS = Regex("Number of BT links is (\\d+)")
+    }
+}

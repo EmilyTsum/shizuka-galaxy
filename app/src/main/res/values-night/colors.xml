@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <color name="graph_rssi">#4FD1C1</color>
+    <color name="graph_bitrate">#86A2FF</color>
+</resources>

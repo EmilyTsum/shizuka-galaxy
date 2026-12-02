@@ -6,16 +6,15 @@
     <string name="status_not_installed">not installed</string>
     <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
 
-    <string name="section_now">Now</string>
+    <string name="section_now">Status</string>
     <string name="now_device">Bluetooth audio</string>
     <string name="now_no_device">No Bluetooth audio device</string>
     <string name="now_mode">Mode</string>
     <string name="mode_hq">aptX Adaptive HQ · %1$s kHz / %2$d bit</string>
-    <string name="mode_ll">aptX Adaptive LL (low latency) · %1$s kHz / %2$d bit</string>
+    <string name="mode_ll">aptX Adaptive LL · %1$s kHz / %2$d bit</string>
     <string name="mode_lossless">aptX Lossless · %1$s kHz / %2$d bit</string>
     <string name="mode_other">Another codec · tap to choose aptX</string>
     <string name="mode_switching">Switching…</string>
-    <string name="now_lock">Quality lock</string>
     <string name="now_helper">Module</string>
     <string name="helper_running">%1$s · helper running</string>
     <string name="helper_stopped">%1$s · helper stopped</string>
@@ -70,4 +69,24 @@
     <string name="trial_rollback">Undo now</string>
     <string name="trial_confirmed">%1$s is on</string>
     <string name="trial_rolled_back">%1$s was undone</string>
+    <string name="now_quality">Quality</string>
+    <string name="quality_lock_line">Quality lock: %1$s</string>
+    <string name="quality_no_device">No Bluetooth audio device</string>
+    <string name="quality_reading">Reading the encoder…</string>
+    <string name="quality_idle">Not streaming</string>
+    <string name="quality_level">Level %1$d</string>
+    <string name="quality_level_lossless">Level %1$d · Lossless</string>
+    <string name="quality_level_locked">Level %1$d (locked)</string>
+    <string name="quality_level_unknown">Level unknown</string>
+    <string name="kbps">%1$d kbps</string>
+    <string name="section_link">Signal and bitrate</string>
+    <string name="link_now">Now</string>
+    <string name="link_rssi">RSSI %1$d dBm</string>
+    <string name="link_no_rssi_locked">RSSI: not available while the quality lock holds (it cuts the earbuds\' feedback)</string>
+    <string name="link_no_rssi">RSSI: no report from the earbuds</string>
+    <string name="link_bitrate">Encoder output %1$d kbps</string>
+    <string name="link_target">Encoder target %1$d kbps</string>
+    <string name="link_wifi">2.4 GHz Wi-Fi is active</string>
+    <string name="link_graph_rssi">RSSI (dBm)</string>
+    <string name="link_graph_bitrate">Bitrate (kbps) · dashed: target</string>
 </resources>

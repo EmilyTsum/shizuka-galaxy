@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Lines as dsplog prints them, taken from SM-S931Z captures. */
+class LinkStatsTest {
+    private val p = "b09d:02:  ADSP:[AS]: "
+
+    private fun dispatch(side: String, n: Int, len: Int) =
+        "${p}CAPI V2 APTX ADAPTIVE ENC:PROCESS()- dispatching $side Enc pkt #$n at cycle 0, " +
+            "output[port]->buf_ptr[0].data_ptr is B1481430, actual_data_len = $len"
+
+    @Test
+    fun r2BitrateFromDispatchedPackets() {
+        val s = LinkStats()
+        // 31.25 packets a second per side, 968 bytes each: 484 kbit/s.
+        for (i in 0 until 64) {
+            val t = 100.0 + i * 0.032
+            s.feed(t, dispatch("Left", i, 968))
+            s.feed(t, dispatch("Right", i, 968))
+        }
+        s.feed(102.1, "${p}CAPI V2 APTX ADAPTIVE ENC:  PROCESS(): aptXEncode_SetBitRate() set to desired value  460000 kbps, System mode is 3, Latency state is 3 ")
+        val bps = s.bitrateBps()!!
+        assertTrue("bitrate $bps", bps in 470_000..500_000)
+        assertEquals(460_000L, s.targetBps)
+        assertTrue(s.active())
+    }
+
+    @Test
+    fun feedbackLevelAndRssi() {
+        val s = LinkStats()
+        s.feed(10.0, dispatch("Left", 1, 968))
+        s.feed(10.0, "${p}IMCL_PARAM_ID_BT_BIT_RATE_LEVEL_ENCODER_FEEDBACK br_level =  3 ")
+        s.feed(10.1, "${p}IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK - COP_SIDEBAND_ID_ENCODER_FEEDBACK_A2DP_LINK_RSSI RSSI value after applying a smoothing filter is -4.400000, the raw RSSI is -44")
+        s.feed(10.2, "${p}IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK - COP_SIDEBAND_ID_ENCODER_FEEDBACK_WIFI_ACTIVITY Wi-fi 2.4GHz is 0 ")
+        assertEquals(3, s.level)
+        assertEquals("feedback", s.levelSource)
+        assertEquals(-44, s.rssiDbm)
+        val json = s.toJson(10.5)
+        assertEquals(-44, json.getInt("rssi_dbm"))
+        assertFalse(json.getBoolean("wifi_24ghz"))
+    }
+
+    @Test
+    fun r3SummaryGivesLevelAndFrameBudget() {
+        val s = LinkStats()
+        val q = "0097:02:  ADSP:[AS]: SPF APTX_ADAPTIVE3_ENC: "
+        s.feed(5.0, "$q | Packet- #191 | HQ State- STATE_ENCLEVEL_5_LOSSLESS | Size- 960 | Channels- 2 | Interval- 15.0 | Split-TX- 1")
+        s.feed(5.0, "$q | Page Scan- 0 | QHS- 1 | Audio bits/sample - 1 | Detected 16 bit - 0 | Sample rate - 44100")
+        assertEquals(5, s.level)
+        assertEquals(true, s.lossless)
+        assertEquals("encoder", s.levelSource)
+        assertEquals(1_024_000L, s.bitrateBps())
+        assertEquals(true, s.toJson().get("qhs"))
+    }
+
+    @Test
+    fun staleValuesAndNewEncoderInstance() {
+        val s = LinkStats()
+        s.feed(1.0, dispatch("Left", 1, 968))
+        s.feed(1.0, "${p}IMCL_PARAM_ID_BT_BIT_RATE_LEVEL_ENCODER_FEEDBACK br_level =  4 ")
+        assertFalse(s.active(10.0))
+        assertNull(s.bitrateBps(10.0))
+        s.sample(10.0)
+        assertTrue(s.toJson(10.0).getJSONObject("history").getJSONArray("bitrate_kbps").isNull(0))
+        // A new instance (after a stream restart) starts clean.
+        s.feed(11.0, "1b0a:02:  ADSP:[AS]: CAPI V2 APTX ADAPTIVE ENC:  PROCESS(): aptXEncode_SetBitRate() set to desired value  340000 kbps, System mode is 3, Latency state is 3 ")
+        assertNull(s.level)
+        assertEquals(340_000L, s.targetBps)
+    }
+
+    @Test
+    fun readerLineFormat() {
+        val s = LinkStats()
+        assertTrue(s.feed("1662.347 ${dispatch("Right", 3618, 968)}"))
+        assertFalse(s.feed("garbage"))
+    }
+}

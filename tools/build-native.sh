@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the quality lock payload (native/qlock) into build/native/qlock.elf.
+# Builds the quality lock payload (native/qlock) into build/native/qlock.elf
+# and the DSP log reader (native/dsplog) into build/native/dsplog.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 
@@ -39,4 +40,8 @@ fi
 LOADS=$("$READELF" -lW "$OUT/qlock.elf" | grep -E '^ *LOAD ' | sed -E 's/.* (R E|RW ) +0x4000$/\1/' | tr '\n' '|')
 [ "$LOADS" = "R E|RW |" ] || { echo "unexpected LOAD segments: $LOADS" >&2; exit 1; }
 
+# The DSP log reader is an ordinary static executable run by the helper.
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror -static -s "$ROOT/native/dsplog/dsplog.c" -o "$OUT/dsplog"
+
 echo "$OUT/qlock.elf"
+echo "$OUT/dsplog"

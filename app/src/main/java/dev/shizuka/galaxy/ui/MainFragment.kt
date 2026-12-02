@@ -27,8 +27,11 @@ class MainFragment : PreferenceFragmentCompat() {
 
     private lateinit var device: Preference
     private lateinit var mode: Preference
-    private lateinit var lock: Preference
+    private lateinit var quality: Preference
     private lateinit var helper: Preference
+    private lateinit var linkCategory: PreferenceCategory
+    private lateinit var linkNow: Preference
+    private lateinit var linkGraph: LinkGraphPreference
     private lateinit var featureCategory: PreferenceCategory
     private lateinit var levelCategory: PreferenceCategory
     private val switches = mutableMapOf<String, SwitchPreferenceCompat>()
@@ -69,8 +72,13 @@ class MainFragment : PreferenceFragmentCompat() {
             isVisible = false
             setOnPreferenceClickListener { pickMode(); true }
         }
-        lock = row(now, R.string.now_lock).apply { setOnPreferenceClickListener { showDetails(); true } }
+        quality = row(now, R.string.now_quality).apply { setOnPreferenceClickListener { showDetails(); true } }
         helper = row(now, R.string.now_helper)
+
+        linkCategory = category(R.string.section_link)
+        linkNow = row(linkCategory, R.string.link_now)
+        linkGraph = LinkGraphPreference(ctx).also { linkCategory.addPreference(it) }
+        linkCategory.isVisible = false
 
         featureCategory = category(R.string.section_features)
         for (f in featureList) {
@@ -148,7 +156,8 @@ class MainFragment : PreferenceFragmentCompat() {
     private fun refresh(withLevels: Boolean = false) {
         main.removeCallbacks(poll)
         io.execute {
-            val status = runCatching { RootShell.shizukaJson("status") }
+            // --observe keeps the helper reading the encoder's link state while we are visible.
+            val status = runCatching { RootShell.shizukaJson("status", "--observe") }
             val settings = if (withLevels || lockSettings.length() == 0) runCatching { RootShell.shizukaJson("lock") }.getOrNull() else null
             main.post {
                 if (!isAdded) return@post
@@ -162,8 +171,9 @@ class MainFragment : PreferenceFragmentCompat() {
     private fun showNoRoot() {
         (activity as? MainActivity)?.setSubtitle(getString(R.string.status_no_root_short))
         device.summary = getString(R.string.status_no_root)
-        lock.summary = null
+        quality.summary = null
         helper.summary = null
+        linkCategory.isVisible = false
         switches.values.forEach { it.isEnabled = false }
         levelCategory.isVisible = false
     }
@@ -188,7 +198,10 @@ class MainFragment : PreferenceFragmentCompat() {
             if (!running) getString(R.string.helper_stopped_short) else codec ?: getString(R.string.now_no_device))
 
         val features = h?.optJSONObject("features")
-        lock.summary = lockText(h, features?.optJSONObject("quality_lock"))
+        val link = h?.optJSONObject("link")
+        quality.summary = qualityText(h, link) + "\n" + getString(R.string.quality_lock_line,
+            lockText(h, features?.optJSONObject("quality_lock")).substringBefore('\n'))
+        showLink(h, link, dev != null && running)
         for (f in featureList) showFeature(f, features?.optJSONObject(f.key), running)
 
         // Levels: for the active earbuds, once the quality lock can be used.
@@ -269,6 +282,57 @@ class MainFragment : PreferenceFragmentCompat() {
         return state + "\n" + getString(R.string.lock_counts,
             hook.optLong("applied"), hook.optLong("rate_mismatch"), q.optInt("restarts"))
     }
+
+    /** The encoder's level and bitrate now, locked or not. */
+    private fun qualityText(h: JSONObject?, link: JSONObject?): String {
+        if (h == null || h.optJSONObject("device") == null) return getString(R.string.quality_no_device)
+        if (link == null) return getString(R.string.quality_reading)
+        if (!link.optBoolean("active")) return getString(R.string.quality_idle)
+        val q = h.optJSONObject("quality_lock")
+        val lockHolds = q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
+        val level = link.optIntOrNull("level")
+        val levelText = when {
+            level != null && link.optBoolean("lossless") -> getString(R.string.quality_level_lossless, level)
+            level != null -> getString(R.string.quality_level, level)
+            lockHolds -> getString(R.string.quality_level_locked, q!!.optInt("level"))
+            else -> getString(R.string.quality_level_unknown)
+        }
+        val kbps = link.optLongOrNull("bitrate_bps")?.let { getString(R.string.kbps, it / 1000) }
+        return listOfNotNull(levelText, kbps).joinToString(" · ")
+    }
+
+    /** RSSI and bitrate now, and their last two minutes as graphs. */
+    private fun showLink(h: JSONObject?, link: JSONObject?, show: Boolean) {
+        linkCategory.isVisible = show
+        if (!show) return
+        if (link == null) { linkNow.summary = getString(R.string.quality_reading); return }
+        val active = link.optBoolean("active")
+        val rssi = link.optIntOrNull("rssi_dbm")
+        val q = h?.optJSONObject("quality_lock")
+        val locked = q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
+        val noRssi = if (locked) getString(R.string.link_no_rssi_locked) else getString(R.string.link_no_rssi)
+        linkNow.summary = if (!active) getString(R.string.quality_idle) else listOfNotNull(
+            rssi?.let { getString(R.string.link_rssi, it) } ?: noRssi,
+            link.optLongOrNull("bitrate_bps")?.let { getString(R.string.link_bitrate, it / 1000) },
+            link.optLongOrNull("target_bps")?.let { getString(R.string.link_target, it / 1000) },
+            link.optBooleanOrNull("wifi_24ghz")?.takeIf { it }?.let { getString(R.string.link_wifi) },
+        ).joinToString("\n")
+        val history = link.optJSONObject("history") ?: JSONObject()
+        fun ints(k: String) = history.optJSONArray(k)?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getInt(it) } }.orEmpty()
+        fun longs(k: String) = history.optJSONArray(k)?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getLong(it) } }.orEmpty()
+        linkGraph.update { g ->
+            g.rssiTitle = getString(R.string.link_graph_rssi)
+            g.bitrateTitle = getString(R.string.link_graph_bitrate)
+            g.rssi = ints("rssi_dbm")
+            g.bitrate = longs("bitrate_kbps")
+            g.target = longs("target_kbps")
+            g.noRssi = noRssi
+        }
+    }
+
+    private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else (opt(k) as? Number)?.toInt()
+    private fun JSONObject.optLongOrNull(k: String) = if (isNull(k)) null else (opt(k) as? Number)?.toLong()
+    private fun JSONObject.optBooleanOrNull(k: String) = if (isNull(k)) null else opt(k) as? Boolean
 
     private fun modeName(mode: String) = getString(when (mode) {
         "hq96" -> R.string.level_hq96
@@ -403,6 +467,6 @@ class MainFragment : PreferenceFragmentCompat() {
     }
 
     companion object {
-        private const val POLL_MS = 3000L
+        private const val POLL_MS = 2000L
     }
 }
