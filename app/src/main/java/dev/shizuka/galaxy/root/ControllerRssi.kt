@@ -2,13 +2,7 @@
 package dev.shizuka.galaxy.root
 
 import android.bluetooth.BluetoothAdapter
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Proxy
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Reads classic BR/EDR raw RSSI (dBm) directly from the Qualcomm Bluetooth
@@ -21,34 +15,6 @@ import java.util.concurrent.atomic.AtomicReference
  * encoder's feedback link.
  */
 class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
-    private val api = Class.forName("android.bluetooth.BluetoothAdapter\$BluetoothHciVendorSpecificCallback")
-    private var executor = newExecutor()
-    private val completion = AtomicReference<CountDownLatch?>()
-    private val reply = AtomicReference<ByteArray?>()
-    private val callback = Proxy.newProxyInstance(api.classLoader, arrayOf(api)) { proxy, method, a ->
-        when (method.name) {
-            "hashCode" -> System.identityHashCode(proxy)
-            "equals" -> proxy === a?.get(0)
-            "toString" -> "ShizukaControllerRssi"
-            "onCommandComplete" -> {
-                if (a!![0] as Int == OCF_RAW_RSSI) {
-                    reply.set((a[1] as ByteArray?)?.clone())
-                    completion.get()?.countDown()
-                }
-                null
-            }
-            "onCommandStatus" -> {
-                if (a!![0] as Int == OCF_RAW_RSSI && a[1] as Int != 0) {
-                    reply.set(byteArrayOf((a[1] as Int).toByte()))
-                    completion.get()?.countDown()
-                }
-                null
-            }
-            else -> null
-        }
-    }
-
-    private var registeredAdapter: BluetoothAdapter? = null
     private var cachedAddress: String? = null
     private var cachedHandle: Int? = null
     private var lastHandleLookupMs = 0L
@@ -62,7 +28,6 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
             return null
         }
         val handle = resolveHandle(address) ?: return null
-        ensureOpen(adapter)
         val first = query(adapter, handle)
         if (first != null) return first.rssi
         // Handle may have changed after a reconnect; refresh once and retry.
@@ -73,31 +38,7 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
 
     @Synchronized
     fun close() {
-        val adapter = registeredAdapter
-        registeredAdapter = null
         invalidateHandle()
-        if (adapter != null) {
-            runCatching {
-                invoke {
-                    BluetoothAdapter::class.java
-                        .getMethod("unregisterBluetoothHciVendorSpecificCallback", api)
-                        .invoke(adapter, callback)
-                }
-            }
-        }
-        executor.shutdownNow()
-        executor = newExecutor()
-    }
-
-    private fun ensureOpen(adapter: BluetoothAdapter) {
-        if (registeredAdapter === adapter) return
-        if (registeredAdapter != null) close()
-        if (executor.isShutdown) executor = newExecutor()
-        val register = BluetoothAdapter::class.java.getMethod(
-            "registerBluetoothHciVendorSpecificCallback", Set::class.java, Executor::class.java, api,
-        )
-        invoke { register.invoke(adapter, emptySet<Int>(), executor, callback) }
-        registeredAdapter = adapter
     }
 
     private data class Reply(val rssi: Int?)
@@ -105,22 +46,7 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
     /** Returns Reply(rssi) on status 0, or null on error/timeout so caller can refresh handle. */
     private fun query(adapter: BluetoothAdapter, handle: Int): Reply? {
         val payload = byteArrayOf(SUBOP_READ_RAW_RSSI, (handle and 0xff).toByte(), ((handle ushr 8) and 0xff).toByte())
-        val latch = CountDownLatch(1)
-        completion.set(latch)
-        reply.set(null)
-        val sent = runCatching {
-            invoke {
-                BluetoothAdapter::class.java
-                    .getMethod("sendBluetoothHciVendorSpecificCommand", Int::class.javaPrimitiveType, ByteArray::class.java)
-                    .invoke(adapter, OCF_RAW_RSSI, payload)
-            }
-        }
-        if (sent.isFailure) {
-            registeredAdapter = null
-            return null
-        }
-        if (!latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)) return null
-        val bytes = reply.get() ?: return null
+        val bytes = runCatching { HciVendor.command(adapter, OCF_RAW_RSSI, payload, TIMEOUT_MS) }.getOrNull() ?: return null
         val rssi = parseRawRssi(bytes, handle) ?: return null
         return Reply(rssi)
     }
@@ -154,10 +80,6 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         private const val TIMEOUT_MS = 1500L
         private const val HANDLE_RETRY_MS = 5000L
 
-        private fun newExecutor() = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "ctrl-rssi").apply { isDaemon = true }
-        }
-
         /**
          * Parses `[status, subop=0x01, handleLo, handleHi, signedRssi]` from an
          * OCF 0x3ff command-complete reply.
@@ -183,12 +105,6 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
                 """shim::acl\s+remote_addr:[^ \[]*${Regex.escape(tail)}\[[^\]]*]\[BT_TRANSPORT_BR_EDR\]\s+handle:0x([0-9a-fA-F]+)""",
             )
             return lineRegex.find(dumpsys)?.groupValues?.get(1)?.toIntOrNull(16)
-        }
-
-        private inline fun <T> invoke(block: () -> T): T = try {
-            block()
-        } catch (e: InvocationTargetException) {
-            throw (e.cause ?: e)
         }
     }
 }

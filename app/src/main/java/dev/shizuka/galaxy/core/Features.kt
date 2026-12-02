@@ -13,7 +13,8 @@ import org.json.JSONObject
 enum class FeatureId(val key: String) {
     QUALITY_LOCK("quality_lock"),
     APTX("aptx"),
-    QHS("qhs");
+    QHS("qhs"),
+    CONTROLLER_FW("controller_fw");
 
     companion object {
         fun parse(s: String) = entries.firstOrNull { it.key == s }

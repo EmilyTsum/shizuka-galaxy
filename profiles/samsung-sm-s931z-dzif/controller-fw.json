@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "source": {
+    "name": "Xiaomi 14 (houji) HyperOS OS3.0.305.0.WNCMIXM, btfm partition (image/)",
+    "dir": "/data/adb/shizuka_galaxy/import/controller_fw"
+  },
+  "firmware": {
+    "target": "/vendor/firmware/hmtbtfw20.tlv",
+    "stock_sha256": "ff39d6a312648e64f81c933f324c2858c6bb1ee93a71d5440604e2230379fb37",
+    "source": "hmtbtfw20.tlv",
+    "source_sha256": "1f4948c6656268edd2ac872b2c00e8197201f90b6f5153709bece5f63f1bace9",
+    "build": "BTFW.HAMILTON.2.0.1-00355"
+  },
+  "nvm": {
+    "target": "/vendor/firmware/hmtnv20.b39",
+    "stock_sha256": "16c68fb73417b926ad40c2a42a7e3ff9be78db45aa81fddb31fcb069991fb0a6",
+    "source": "hmtnv20.b39",
+    "source_sha256": "8304078934009450ef775719d123cdb73456f3fd0b100b3534803f75b13cc4d3",
+    "merged_sha256": "83ab7fa63b0f40a5032e8f459aa3c2be7fb0f3835ded5ba786e675903e9a60b9"
+  },
+  "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "hamilton" },
+  "hal_service": "vendor.bluetooth-aidl-qti",
+  "controller_features": { "ocf": 29, "qhs_byte": 3, "qhs_mask": "30" },
+  "notes": "Same WCN7850 (Hamilton, ROM 2.0) as the S25, but Xiaomi's newer patch (00355 against Samsung's HAMILTON_C 00353). With it, aptX Adaptive over Classic A2DP no longer drops out when the encoder changes level. The NVM is Xiaomi's (QHS already on: tag 161 byte 0 = 03, tag 162 byte 0 = 01) with the stock S25 tags Xiaomi's lacks (6, 45, 179, 247: board-specific) appended. The HAL reads only hmtbtfw20.tlv and hmtnv20.b39 on this board. Xiaomi's files are not redistributed: the user copies them into source.dir."
+}

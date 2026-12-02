@@ -94,7 +94,10 @@ object HelperMain {
         liveLevel = LiveLevelUpdater(moduleDir)
         switcher = CodecSwitch(profile)
         features = FeatureManager(
-            listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile), QhsFeature(moduleDir, profile, ::adapter)),
+            listOf(
+                QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile),
+                QhsFeature(moduleDir, profile, ::adapter), ControllerFwFeature(moduleDir, profile, ::adapter),
+            ),
             ::log,
             otherRequest = ::codecRequest,
         )

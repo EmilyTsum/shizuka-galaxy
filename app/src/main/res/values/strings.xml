@@ -40,6 +40,8 @@
     <string name="feature_quality_lock_summary">Keeps the encoder at a fixed quality level instead of letting it step down</string>
     <string name="feature_aptx">aptX Adaptive</string>
     <string name="feature_aptx_summary">aptX Adaptive up to 96 kHz / 24 bit, and aptX Lossless</string>
+    <string name="feature_controller_fw">Controller firmware</string>
+    <string name="feature_controller_fw_summary">Newer Bluetooth controller firmware from another phone with the same chip: steadier aptX Adaptive when the quality level changes, and QHS on</string>
     <string name="feature_qhs">QHS</string>
     <string name="feature_qhs_summary">High-speed Bluetooth link on the controller, needed for steady Lossless</string>
     <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>

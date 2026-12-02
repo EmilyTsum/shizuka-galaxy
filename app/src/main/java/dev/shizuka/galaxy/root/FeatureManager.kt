@@ -251,6 +251,10 @@ class FeatureManager(
         } catch (e: Exception) {
             return failOff(id, r, "${id.key} could not be patched: ${e.message}")
         }
+        // Two features never mount over the same file (qhs and controller_fw both replace the NVM).
+        records.entries.firstOrNull { (other, o) ->
+            other != id && o.phase != Phase.OFF && o.mounts.any { om -> mounts.any { it.target == om.target } }
+        }?.let { (other, _) -> return failOff(id, r, "${id.key} cannot be applied while ${other.key} is on: turn ${other.key} off first") }
         try {
             if (!alreadyMounted) mountAll(mounts)
             spec.restart(true)

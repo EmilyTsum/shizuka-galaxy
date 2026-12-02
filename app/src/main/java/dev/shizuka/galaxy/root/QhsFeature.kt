@@ -5,7 +5,6 @@ import android.bluetooth.BluetoothAdapter
 import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
-import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.QhsProfile
 import java.io.File
@@ -35,16 +34,13 @@ class QhsFeature(
 
     private val profileFile = File(moduleDir, "profiles/${profile.id}/qhs.json")
     private val qhs: QhsProfile? = runCatching { QhsProfile.parse(profileFile.readText()) }.getOrNull()
-    private val scanFile = File(Paths.STATE_DIR, "qhs-scan")
-
-    init {
-        // A helper that died in the middle of a radio cycle left the BLE scan setting off.
-        if (scanFile.isFile) runCatching { restoreScan() }
-    }
+    private val radio = RadioCycle(adapter)
 
     override fun unsupportedReason(): String? {
         val q = qhs ?: return if (profileFile.isFile) "qhs.json is unreadable" else "no QHS profile for this device"
         if (RootFiles.systemProperty(q.socProperty) != q.socValue) return "not a ${q.socValue} Bluetooth controller"
+        // controller_fw swaps in firmware and an NVM that already has QHS on.
+        if (Sys.mountedInInit(q.firmwarePath)) return "already on with controller_fw (its NVM turns QHS on)"
         val fw = Sys.initView(q.firmwarePath)
         if (!fw.isFile || Sys.sha256(fw) != q.firmwareSha256) return "${q.firmwarePath} is not the profiled controller firmware"
         val nvm = Sys.initView(q.target)
@@ -74,34 +70,7 @@ class QhsFeature(
         return listOf(FeatureMount(q.target, q.stockSha256, out.path, q.patchedSha256, label))
     }
 
-    override fun restart(on: Boolean) {
-        val wasOn = Sys.bluetoothState() == "ON"
-        val scan = Sys.run("settings", "get", "global", SCAN).text.trim()
-        RootFiles.writeAtomic(scanFile, "$scan\n", 0b110_000_000)
-        try {
-            Sys.check("settings", "put", "global", SCAN, "0")
-            if (!Sys.setBluetooth(false)) throw IOException("Bluetooth did not turn off")
-            // Other BLE users can keep the stack in BLE_ON with the controller
-            // powered; stopping the Bluetooth process closes the HAL either way.
-            Sys.bluetoothPid()?.let { bt ->
-                Sys.run("kill", "-TERM", bt.toString())
-                val end = System.currentTimeMillis() + 10_000
-                while (System.currentTimeMillis() < end && File("/proc/$bt").exists()) Thread.sleep(200)
-            }
-            if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
-        } finally {
-            restoreScan()
-            // A failure part way must not leave Bluetooth off.
-            if (wasOn && Sys.bluetoothState() != "ON") Sys.setBluetooth(true, 35_000)
-        }
-    }
-
-    private fun restoreScan() {
-        val v = scanFile.readText().trim()
-        if (v == "0" || v == "1") Sys.check("settings", "put", "global", SCAN, v)
-        else Sys.run("settings", "delete", "global", SCAN)
-        scanFile.delete()
-    }
+    override fun restart(on: Boolean) = radio.run()
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val q = qhs ?: return false
@@ -112,24 +81,9 @@ class QhsFeature(
         return true
     }
 
-    /** The controller's feature bits, retried while Bluetooth settles; null if never read. */
+    /** The controller's feature bits, retried while Bluetooth settles. */
     fun controllerFeatures(): String? {
         val q = qhs ?: return null
-        var last: Throwable? = null
-        repeat(10) {
-            val a = adapter()
-            if (a != null && a.isEnabled) {
-                val f = runCatching { q.features(ControllerFeatures.read(a, q.ocf)) }
-                    .onFailure { last = it }.getOrNull()
-                if (f?.hex != null) return f.hex
-                if (f != null) last = IOException("controller status ${f.status}")
-            }
-            Thread.sleep(1000)
-        }
-        throw IOException("controller features unreadable: ${last?.message ?: "Bluetooth is not on"}")
-    }
-
-    companion object {
-        private const val SCAN = "ble_scan_always_enabled"
+        return radio.readController(q.ocf) { q.features(it).hex }
     }
 }

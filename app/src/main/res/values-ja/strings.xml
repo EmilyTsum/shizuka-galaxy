@@ -39,6 +39,8 @@
     <string name="feature_quality_lock_summary">エンコーダの品質レベルを固定し、下がらないようにします</string>
     <string name="feature_aptx">aptX Adaptive</string>
     <string name="feature_aptx_summary">aptX Adaptive（最大 96 kHz / 24 bit）と aptX Lossless を使えるようにします</string>
+    <string name="feature_controller_fw">コントローラのファームウェア</string>
+    <string name="feature_controller_fw_summary">同じチップの他機種の新しい Bluetooth ファームウェアに差し替えます。品質レベルが変わるときの途切れを抑え、QHS も有効になります</string>
     <string name="feature_qhs">QHS</string>
     <string name="feature_qhs_summary">コントローラの高速リンクを有効にします。Lossless の安定に必要です</string>
     <string name="feature_working">適用中…Bluetooth オーディオが数秒止まります</string>

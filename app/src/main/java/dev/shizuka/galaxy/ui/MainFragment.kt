@@ -58,6 +58,7 @@ class MainFragment : PreferenceFragmentCompat() {
     private val featureList = listOf(
         Feature("quality_lock", R.string.feature_quality_lock, R.string.feature_quality_lock_summary),
         Feature("aptx", R.string.feature_aptx, R.string.feature_aptx_summary),
+        Feature("controller_fw", R.string.feature_controller_fw, R.string.feature_controller_fw_summary),
         Feature("qhs", R.string.feature_qhs, R.string.feature_qhs_summary),
     )
     private val modes = listOf(
