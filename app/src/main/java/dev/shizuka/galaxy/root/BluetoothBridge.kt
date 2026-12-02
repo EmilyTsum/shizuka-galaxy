@@ -9,30 +9,88 @@ import android.content.Context
 import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.CodecChoice
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * A2DP access for a root app_process (no app Context): a system context with
- * the shell package, as the old repo's codec tools do. Several A2DP calls are
+ * A2DP and LE Audio access for a root app_process (no app Context): a system context
+ * with the shell package, as the old repo's codec tools do. Several calls are
  * system APIs, so they go through reflection. Call from the main looper.
  */
 class BluetoothBridge private constructor(private val context: Context, val adapter: BluetoothAdapter) {
-    @Volatile private var a2dp: BluetoothProfile? = null
+    private val proxies = ConcurrentHashMap<Int, BluetoothProfile>()
+    private val a2dp: BluetoothProfile? get() = proxies[BluetoothProfile.A2DP]
+    private val leAudio: BluetoothProfile? get() = proxies[PROFILE_LE_AUDIO]
 
     private val listener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-            if (profile == BluetoothProfile.A2DP) a2dp = proxy
+            proxies[profile] = proxy
         }
 
         override fun onServiceDisconnected(profile: Int) {
-            if (profile == BluetoothProfile.A2DP) a2dp = null
+            proxies.remove(profile)
         }
     }
 
-    /** Asks for the A2DP proxy if we do not hold one. Returns whether it is ready now. */
+    /** Asks for the A2DP and LE Audio proxies if we do not hold them. Returns whether A2DP is ready now. */
     fun ensureProxy(): Boolean {
-        if (a2dp != null) return true
-        if (adapter.isEnabled) runCatching { adapter.getProfileProxy(context, listener, BluetoothProfile.A2DP) }
-        return false
+        if (adapter.isEnabled) {
+            for (p in MANAGED_PROFILES) {
+                if (!proxies.containsKey(p)) runCatching { adapter.getProfileProxy(context, listener, p) }
+            }
+        }
+        return a2dp != null
+    }
+
+    /** Currently connected/active LE Audio device (address to name), or null. */
+    fun activeLeAudioDevice(): Pair<String, String?>? {
+        val proxy = leAudio ?: return null
+        if (!adapter.isEnabled) return null
+        val active = runCatching {
+            (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), PROFILE_LE_AUDIO)
+                as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()
+        }.getOrNull().orEmpty()
+        val connected = runCatching { proxy.connectedDevices }.getOrNull().orEmpty()
+        val dev = active.firstOrNull { it in connected } ?: connected.firstOrNull() ?: return null
+        return dev.address to runCatching { dev.name }.getOrNull()
+    }
+
+    /**
+     * Switches a Dual Mode device between LE Audio preference (LE_AUDIO/VCP/BASS=100,
+     * A2DP/HFP=0) and A2DP preference (A2DP/HFP=100, LE_AUDIO/VCP/BASS=0).
+     */
+    fun setTransportPolicy(address: String, preferLeAudio: Boolean): String {
+        if (!adapter.isEnabled) throw IllegalStateException("Bluetooth is not on")
+        val device = adapter.getRemoteDevice(address.uppercase())
+        val intType = Int::class.javaPrimitiveType!!
+        val lePolicy = if (preferLeAudio) POLICY_ALLOWED else POLICY_FORBIDDEN
+        val brPolicy = if (preferLeAudio) POLICY_FORBIDDEN else POLICY_ALLOWED
+        val targets = listOf(
+            BluetoothProfile.A2DP to brPolicy,
+            BluetoothProfile.HEADSET to brPolicy,
+            PROFILE_LE_AUDIO to lePolicy,
+            PROFILE_VOLUME_CONTROL to lePolicy,
+            PROFILE_BASS to lePolicy,
+        )
+        var updated = 0
+        for ((profId, pol) in targets) {
+            val p = proxies[profId] ?: continue
+            runCatching {
+                call(p, "setConnectionPolicy", arrayOf(BluetoothDevice::class.java, intType), device, pol)
+                updated++
+            }
+        }
+        if (updated == 0) throw IllegalStateException("Bluetooth profile proxies are not ready yet")
+        // Trigger reconnect on the preferred transport.
+        if (preferLeAudio) {
+            proxies[BluetoothProfile.A2DP]?.let { runCatching { call(it, "disconnect", arrayOf(BluetoothDevice::class.java), device) } }
+            proxies[BluetoothProfile.HEADSET]?.let { runCatching { call(it, "disconnect", arrayOf(BluetoothDevice::class.java), device) } }
+            proxies[PROFILE_LE_AUDIO]?.let { runCatching { call(it, "connect", arrayOf(BluetoothDevice::class.java), device) } }
+        } else {
+            proxies[PROFILE_LE_AUDIO]?.let { runCatching { call(it, "disconnect", arrayOf(BluetoothDevice::class.java), device) } }
+            proxies[BluetoothProfile.A2DP]?.let { runCatching { call(it, "connect", arrayOf(BluetoothDevice::class.java), device) } }
+        }
+        val mode = if (preferLeAudio) "LE Audio" else "A2DP"
+        return "${device.address}: switched policy to $mode ($updated profiles)"
     }
 
     /** The single active A2DP device's current codec, or null (none, several, BT off, no proxy). */
@@ -127,13 +185,27 @@ class BluetoothBridge private constructor(private val context: Context, val adap
     }
 
     fun close() {
-        a2dp?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.A2DP, it) } }
-        a2dp = null
+        for ((id, p) in proxies.toMap()) {
+            runCatching { adapter.closeProfileProxy(id, p) }
+        }
+        proxies.clear()
     }
 
     companion object {
         const val ADAPTIVE_HQ = 4096L
         const val ADAPTIVE_LL = 8192L
+        private const val PROFILE_LE_AUDIO = 22
+        private const val PROFILE_VOLUME_CONTROL = 23
+        private const val PROFILE_BASS = 29
+        private const val POLICY_FORBIDDEN = 0
+        private const val POLICY_ALLOWED = 100
+        private val MANAGED_PROFILES = listOf(
+            BluetoothProfile.A2DP,
+            BluetoothProfile.HEADSET,
+            PROFILE_LE_AUDIO,
+            PROFILE_VOLUME_CONTROL,
+            PROFILE_BASS,
+        )
 
         private fun selectable(status: Any): List<Any> =
             (call(status, "getCodecsSelectableCapabilities", emptyArray()) as? Iterable<*>)?.filterNotNull() ?: emptyList()

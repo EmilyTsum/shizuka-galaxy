@@ -38,6 +38,11 @@ class MainFragment : PreferenceFragmentCompat() {
     private lateinit var featureCategory: PreferenceCategory
     private lateinit var applyRow: Preference
     private var applyBusy = false
+    private lateinit var qleaCategory: PreferenceCategory
+    private lateinit var qleaPriorityRow: Preference
+    private lateinit var qleaQhsRow: Preference
+    private lateinit var qleaTransportRow: Preference
+    private var qleaBusy = false
     private lateinit var levelCategory: PreferenceCategory
     private val switches = mutableMapOf<String, SwitchPreferenceCompat>()
     private val trialRows = mutableMapOf<String, Preference>()
@@ -50,6 +55,9 @@ class MainFragment : PreferenceFragmentCompat() {
     private var lockSettings = JSONObject()
     private var lastHelperStatus: JSONObject? = null
     private var lastDevice: JSONObject? = null
+    private var lastLeDevice: JSONObject? = null
+    private var lastQleaPriority: String = "48k"
+    private var lastQleaQhs: String = "qhs5"
     private var reportedSwitch = 0L
 
     /** A codec and format the picker offers; [family]/[codecMode] are the CLI's words. */
@@ -61,6 +69,7 @@ class MainFragment : PreferenceFragmentCompat() {
         Feature("quality_lock", R.string.feature_quality_lock, R.string.feature_quality_lock_summary),
         Feature("aptx", R.string.feature_aptx, R.string.feature_aptx_summary),
         Feature("controller_fw", R.string.feature_controller_fw, R.string.feature_controller_fw_summary),
+        Feature("qlea", R.string.feature_qlea, R.string.feature_qlea_summary),
         Feature("qhs", R.string.feature_qhs, R.string.feature_qhs_summary),
     )
     private val modes = listOf(
@@ -127,6 +136,18 @@ class MainFragment : PreferenceFragmentCompat() {
             featureCategory.addPreference(trial)
             trialRows[f.key] = trial
         }
+
+        qleaCategory = category(R.string.section_qlea)
+        qleaPriorityRow = row(qleaCategory, R.string.qlea_priority_title).apply {
+            setOnPreferenceClickListener { pickQleaPriority(); true }
+        }
+        qleaQhsRow = row(qleaCategory, R.string.qlea_qhs_title).apply {
+            setOnPreferenceClickListener { pickQleaQhs(); true }
+        }
+        qleaTransportRow = row(qleaCategory, R.string.qlea_transport_title).apply {
+            setOnPreferenceClickListener { pickQleaTransport(); true }
+        }
+        qleaCategory.isVisible = false
 
         levelCategory = category(R.string.section_levels)
         for ((mode, title) in modes) {
@@ -256,6 +277,7 @@ class MainFragment : PreferenceFragmentCompat() {
         notifySwitch.isEnabled = false
         helper.summary = null
         linkCategory.isVisible = false
+        qleaCategory.isVisible = false
         switches.values.forEach { it.isEnabled = false }
         levelCategory.isVisible = false
     }
@@ -269,16 +291,22 @@ class MainFragment : PreferenceFragmentCompat() {
             if (s.optBoolean("old_module_present")) "\n" + getString(R.string.status_old_module) else ""
 
         val dev = h?.optJSONObject("device")
+        val qleaObj = h?.optJSONObject("qlea")
+        val leDev = qleaObj?.optJSONObject("le_device")
+        lastLeDevice = leDev
         val codec = dev?.let { codecText(it) }
-        device.title = dev?.optString("name")?.ifEmpty { null } ?: getString(R.string.now_device)
-        device.summary = codec ?: getString(R.string.now_no_device)
+        val leSummary = leDev?.let { getString(R.string.now_le_audio, qleaPriorityShort(qleaObj.optString("priority", "48k"))) }
+        device.title = dev?.optString("name")?.ifEmpty { null }
+            ?: leDev?.optString("name")?.ifEmpty { null }
+            ?: getString(R.string.now_device)
+        device.summary = codec ?: leSummary ?: getString(R.string.now_no_device)
         lastDevice = dev
         val choices = dev?.let { choices(it) }.orEmpty()
         mode.isVisible = choices.isNotEmpty() && running
         mode.summary = choices.firstOrNull { isCurrent(it, dev!!) }?.label ?: getString(R.string.mode_other)
         showSwitch(h?.optJSONObject("codec_switch"), choices)
         (activity as? MainActivity)?.setSubtitle(
-            if (!running) getString(R.string.helper_stopped_short) else codec ?: getString(R.string.now_no_device))
+            if (!running) getString(R.string.helper_stopped_short) else codec ?: leSummary ?: getString(R.string.now_no_device))
 
         val features = h?.optJSONObject("features")
         val link = h?.optJSONObject("link")
@@ -293,6 +321,24 @@ class MainFragment : PreferenceFragmentCompat() {
         applyRow.isEnabled = !applyBusy
         applyRow.summary = if (applyBusy) getString(R.string.feature_working)
             else getString(R.string.apply_row_summary, waiting.joinToString(" / ") { getString(it.title) })
+
+        val qleaFeat = features?.optJSONObject("qlea")
+        val qleaVisible = running && (qleaFeat?.optBoolean("available") == true || qleaFeat?.optString("phase", "off") != "off")
+        qleaCategory.isVisible = qleaVisible
+        if (qleaVisible) {
+            lastQleaPriority = qleaObj?.optString("priority", "48k") ?: "48k"
+            lastQleaQhs = qleaObj?.optString("qhs", "qhs5") ?: "qhs5"
+            qleaPriorityRow.isEnabled = !qleaBusy
+            qleaQhsRow.isEnabled = !qleaBusy
+            qleaTransportRow.isEnabled = !qleaBusy && (leDev != null || dev != null)
+            qleaPriorityRow.summary = if (qleaBusy) getString(R.string.feature_working) else qleaPriorityLabel(lastQleaPriority)
+            qleaQhsRow.summary = qleaQhsLabel(lastQleaQhs)
+            qleaTransportRow.summary = when {
+                leDev != null -> getString(R.string.qlea_transport_summary_le, leDev.optString("name").ifEmpty { leDev.optString("address") })
+                dev != null -> getString(R.string.qlea_transport_summary_a2dp, dev.optString("name").ifEmpty { dev.optString("address") })
+                else -> getString(R.string.qlea_transport_none)
+            }
+        }
 
         // Levels: for the active earbuds, once the quality lock can be used.
         val address = dev?.optString("address")?.ifEmpty { null }
@@ -595,6 +641,91 @@ class MainFragment : PreferenceFragmentCompat() {
                 if (!isAdded) return@post
                 val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
                 if (message.isNotEmpty()) Toasts.show(requireContext(), message)
+                refresh()
+            }
+        }
+    }
+
+    private fun qleaPriorityLabel(key: String) = getString(when (key) {
+        "96k" -> R.string.qlea_priority_96k
+        "lc3" -> R.string.qlea_priority_lc3
+        else -> R.string.qlea_priority_48k
+    })
+
+    private fun qleaPriorityShort(key: String) = when (key) {
+        "96k" -> "QLEA 96 kHz HQ"
+        "lc3" -> "LC3"
+        else -> "QLEA 48 kHz Lossless"
+    }
+
+    private fun qleaQhsLabel(key: String) = getString(when (key) {
+        "qhs6_adaptive" -> R.string.qlea_qhs_6_adaptive
+        "qhs4" -> R.string.qlea_qhs_4
+        "qhs3" -> R.string.qlea_qhs_3
+        else -> R.string.qlea_qhs_5
+    })
+
+    private fun pickQleaPriority() {
+        val keys = listOf("48k", "96k", "lc3")
+        val labels = keys.map { qleaPriorityLabel(it) }.toTypedArray()
+        val current = keys.indexOf(lastQleaPriority).coerceAtLeast(0)
+        var dialog: AlertDialog? = null
+        dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.qlea_priority_title)
+            .setSingleChoiceItems(labels, current) { _, which ->
+                dialog?.dismiss()
+                if (which == current) return@setSingleChoiceItems
+                runQleaCmd("qlea", "priority", keys[which])
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun pickQleaQhs() {
+        val keys = listOf("qhs5", "qhs6_adaptive", "qhs4", "qhs3")
+        val labels = keys.map { qleaQhsLabel(it) }.toTypedArray()
+        val current = keys.indexOf(lastQleaQhs).coerceAtLeast(0)
+        var dialog: AlertDialog? = null
+        dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.qlea_qhs_title)
+            .setSingleChoiceItems(labels, current) { _, which ->
+                dialog?.dismiss()
+                if (which == current) return@setSingleChoiceItems
+                runQleaCmd("qlea", "qhs", keys[which])
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun pickQleaTransport() {
+        val addr = lastLeDevice?.optString("address")?.ifEmpty { null }
+            ?: lastDevice?.optString("address")?.ifEmpty { null }
+            ?: return
+        val items = arrayOf(
+            getString(R.string.qlea_transport_prefer_le),
+            getString(R.string.qlea_transport_prefer_a2dp),
+        )
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.qlea_transport_title)
+            .setItems(items) { _, which ->
+                runQleaCmd("qlea", "transport", if (which == 0) "le" else "a2dp", addr)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun runQleaCmd(vararg args: String) {
+        qleaBusy = true
+        qleaPriorityRow.isEnabled = false
+        qleaQhsRow.isEnabled = false
+        qleaTransportRow.isEnabled = false
+        io.execute {
+            val answer = runCatching { RootShell.shizukaJson(*args) }
+            main.post {
+                qleaBusy = false
+                if (!isAdded) return@post
+                val msg = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
+                if (msg.isNotEmpty()) Toasts.show(requireContext(), msg)
                 refresh()
             }
         }

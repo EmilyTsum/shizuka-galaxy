@@ -14,7 +14,8 @@ enum class FeatureId(val key: String) {
     QUALITY_LOCK("quality_lock"),
     APTX("aptx"),
     QHS("qhs"),
-    CONTROLLER_FW("controller_fw");
+    CONTROLLER_FW("controller_fw"),
+    QLEA("qlea");
 
     companion object {
         fun parse(s: String) = entries.firstOrNull { it.key == s }
@@ -29,6 +30,11 @@ enum class Phase { OFF, TRIAL, ON }
  * "init" (init and the services it starts; a restarted zygote copies it) and
  * "zygote" (the running zygote64, for files under /apex, whose mounts do not
  * propagate from init).
+ *
+ * When a target is shared between features (e.g. libbluetooth_jni.so patched by
+ * both aptx and qlea), [payload] and [payloadSha256] refer to the composed file
+ * currently mounted, while [ownSha256] identifies this feature's own layer so
+ * co-activating another feature does not invalidate this feature's confirmation.
  */
 data class FeatureMount(
     val target: String,
@@ -37,10 +43,12 @@ data class FeatureMount(
     val payloadSha256: String,
     val label: String,
     val namespaces: List<String> = listOf(INIT),
+    val ownSha256: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().put("target", target).put("stock_sha256", stockSha256)
         .put("payload", payload).put("payload_sha256", payloadSha256).put("label", label)
         .put("namespaces", JSONArray(namespaces))
+        .apply { if (ownSha256 != null) put("own_sha256", ownSha256) }
 
     companion object {
         const val INIT = "init"
@@ -50,6 +58,7 @@ data class FeatureMount(
             j.getString("target"), j.getString("stock_sha256"), j.getString("payload"),
             j.getString("payload_sha256"), j.getString("label"),
             j.optJSONArray("namespaces")?.let { a -> List(a.length()) { a.getString(it) } } ?: listOf(INIT),
+            j.optString("own_sha256").takeIf { it.isNotEmpty() && !j.isNull("own_sha256") },
         )
     }
 }
@@ -75,7 +84,7 @@ data class FeatureRecord(
 
     companion object {
         fun digestOf(mounts: List<FeatureMount>) =
-            mounts.sortedBy { it.target }.joinToString("+") { it.payloadSha256 }
+            mounts.sortedBy { it.target }.joinToString("+") { it.ownSha256 ?: it.payloadSha256 }
 
         fun parse(j: JSONObject) = FeatureRecord(
             phase = Phase.valueOf(j.getString("phase").uppercase()),

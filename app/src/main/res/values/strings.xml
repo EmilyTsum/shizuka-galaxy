@@ -42,6 +42,8 @@
     <string name="feature_aptx_summary">aptX Adaptive up to 96 kHz / 24 bit, and aptX Lossless</string>
     <string name="feature_controller_fw">Controller firmware</string>
     <string name="feature_controller_fw_summary">Newer Bluetooth controller firmware from another phone with the same chip: steadier aptX Adaptive when the quality level changes, and QHS on</string>
+    <string name="feature_qlea">aptX Adaptive LE (QLEA)</string>
+    <string name="feature_qlea_summary">48 kHz Lossless 24-bit and 96 kHz HQ over LE Audio with hardware IMCL feedback (requires controller firmware)</string>
     <string name="feature_qhs">QHS</string>
     <string name="feature_qhs_summary">High-speed Bluetooth link on the controller, needed for steady Lossless</string>
     <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>
@@ -104,4 +106,22 @@
     <string name="apply_working">Applying… Bluetooth audio restarts for a few seconds</string>
     <string name="apply_done">Applied</string>
     <string name="apply_failed">Some features could not be applied</string>
+
+    <string name="section_qlea">aptX Adaptive LE (QLEA)</string>
+    <string name="qlea_priority_title">LE Audio codec priority</string>
+    <string name="qlea_priority_48k">48 kHz Lossless first (48k → 96k → LC3)</string>
+    <string name="qlea_priority_96k">96 kHz HQ first (96k → 48k → LC3)</string>
+    <string name="qlea_priority_lc3">LC3 first (stock comparison)</string>
+    <string name="qlea_qhs_title">QHS link ceiling</string>
+    <string name="qlea_qhs_5">QHS 5 stable (recommended · 1,740 kbps)</string>
+    <string name="qlea_qhs_6_adaptive">QHS 6 adaptive (up to 2.1 Mbps via IMCL)</string>
+    <string name="qlea_qhs_4">QHS 4 cap (1,390 kbps)</string>
+    <string name="qlea_qhs_3">QHS 3 cap (1,032 kbps)</string>
+    <string name="qlea_transport_title">Switch LE Audio / A2DP policy</string>
+    <string name="qlea_transport_summary_le">%1$s · connected over LE Audio (tap to switch or repair)</string>
+    <string name="qlea_transport_summary_a2dp">%1$s · connected over A2DP (tap to switch to LE Audio)</string>
+    <string name="qlea_transport_none">No connected Bluetooth audio device</string>
+    <string name="qlea_transport_prefer_le">Prefer LE Audio (repair policy)</string>
+    <string name="qlea_transport_prefer_a2dp">Prefer A2DP (Classic)</string>
+    <string name="now_le_audio">LE Audio (%1$s)</string>
 </resources>

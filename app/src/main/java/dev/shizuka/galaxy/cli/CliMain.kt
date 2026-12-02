@@ -5,6 +5,8 @@ import android.system.Os
 import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.LockMode
+import dev.shizuka.galaxy.core.QleaPriority
+import dev.shizuka.galaxy.core.QleaQhsMode
 import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.ModuleStatus
 import dev.shizuka.galaxy.core.QualityLockSettings
@@ -42,6 +44,13 @@ commands:
   feature    list features and their state
   feature <name> on|off
              apply (first time: as a trial) or remove a feature; restarts audio
+  qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
+  qlea priority <48k|96k|lc3>
+             set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
+  qlea qhs <qhs5|qhs6_adaptive|qhs4|qhs3>
+             set QHS rate limit in aptxble-config.cfg (no Bluetooth restart)
+  qlea transport <le|a2dp> [address]
+             switch Dual Mode earbuds between LE Audio and A2DP connection policy
   apply      apply the features that are on but not applied since the phone
              started, together (one Bluetooth/audio restart)
   trial      show running trials
@@ -68,6 +77,7 @@ developer:
             "lock" -> lock(rest.drop(1), json)
             "notify" -> notifySetting(rest.drop(1), json)
             "feature" -> feature(rest.drop(1), json)
+            "qlea" -> qlea(rest.drop(1), json)
             "trial" -> trial(rest.drop(1), json)
             "apply" -> request(JSONObject().put("op", "apply"), json)
             "codec" -> codec(rest.drop(1), json)
@@ -99,9 +109,17 @@ developer:
         if (s.oldModulePresent) println("warning  : old module s25_aptx_adaptive is still installed")
         if (h == null) return 0
         val dev = h.optJSONObject("device")
-        println("device   : " + if (dev == null) "no active A2DP device" else
-            "${dev.optString("name")} ${dev.getString("address")}  type ${dev.getInt("codec_type")}, " +
-                "${dev.getInt("sample_rate_hz")} Hz / ${dev.getInt("bits_per_sample")} bit")
+        val qleaObj = h.optJSONObject("qlea")
+        val leDev = qleaObj?.optJSONObject("le_device")
+        println("device   : " + when {
+            dev != null -> "${dev.optString("name")} ${dev.getString("address")}  type ${dev.getInt("codec_type")}, " +
+                "${dev.getInt("sample_rate_hz")} Hz / ${dev.getInt("bits_per_sample")} bit"
+            leDev != null -> "${leDev.optString("name")} ${leDev.optString("address")}  LE Audio"
+            else -> "no active Bluetooth audio device"
+        })
+        if (qleaObj != null) {
+            println("qlea     : priority ${qleaObj.optString("priority")}, qhs ${qleaObj.optString("qhs")}")
+        }
         val q = h.getJSONObject("quality_lock")
         val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
         val live = q.optInt("live_updates")
@@ -270,6 +288,45 @@ developer:
         if (!valid || rate == null || bits == null) { System.err.println(usage); return 64 }
         return request(JSONObject().put("op", "codec").put("family", family).put("mode", mode)
             .put("sample_rate_hz", rate).put("bits_per_sample", bits), json)
+    }
+
+    private fun qlea(args: List<String>, json: Boolean): Int {
+        val usage = "usage: shizuka qlea [priority <48k|96k|lc3> | qhs <qhs5|qhs6_adaptive|qhs4|qhs3> | transport <le|a2dp> [address]]"
+        if (args.isEmpty()) {
+            val s = QualityLockSettings.load().qlea
+            val leDev = helperStatus()?.optJSONObject("qlea")?.optJSONObject("le_device")
+            if (json) {
+                println(s.toJson().put("le_device", leDev ?: JSONObject.NULL).toString())
+            } else {
+                println("priority : ${s.priority.key}")
+                println("qhs      : ${s.qhs.key} (max_qhs=${s.qhs.maxQhs}${s.qhs.forceQhs?.let { ", force_qhs=$it" } ?: ", adaptive"})")
+                println("le device: " + (leDev?.let { "${it.optString("name")} ${it.optString("address")}" } ?: "none"))
+            }
+            return 0
+        }
+        return when (args[0]) {
+            "priority" -> {
+                if (args.size != 2 || QleaPriority.parse(args[1]) == null) {
+                    System.err.println(usage); return 64
+                }
+                request(JSONObject().put("op", "qlea_config").put("priority", args[1]), json)
+            }
+            "qhs" -> {
+                if (args.size != 2 || QleaQhsMode.parse(args[1]) == null) {
+                    System.err.println(usage); return 64
+                }
+                request(JSONObject().put("op", "qlea_config").put("qhs", args[1]), json)
+            }
+            "transport" -> {
+                if (args.size !in 2..3 || args[1].lowercase() !in setOf("le", "a2dp")) {
+                    System.err.println(usage); return 64
+                }
+                val req = JSONObject().put("op", "transport_policy").put("mode", args[1].lowercase())
+                if (args.size == 3) req.put("address", args[2])
+                request(req, json)
+            }
+            else -> { System.err.println(usage); 64 }
+        }
     }
 
     private fun notifySetting(args: List<String>, json: Boolean): Int {

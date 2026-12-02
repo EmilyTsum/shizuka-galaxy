@@ -56,6 +56,12 @@ interface FeatureSpec {
     /** Patches the stock files into [outDir]. Targets must not be mounted. Throws [Unsupported]. */
     fun build(outDir: File): List<FeatureMount>
 
+    /**
+     * Rebuilds exclusive payloads for an active feature whose settings changed.
+     * When [plan] does not restart services, init-mounted targets can be kept from [current].
+     */
+    fun rebuild(outDir: File, current: List<FeatureMount>, plan: RestartPlan): List<FeatureMount> = build(outDir)
+
     /** What must restart to load the files after they were mounted or unmounted (see [Restarts]). */
     val restartPlan: RestartPlan
 
@@ -69,11 +75,36 @@ interface FeatureSpec {
     fun isLive(mounts: List<FeatureMount>): Boolean
 }
 
+/**
+ * Implemented by features that can share a target file (e.g. libbluetooth_jni.so)
+ * by layering their patches on top of the stock image in [layerOrder] order.
+ *
+ * Exclusive targets are built by [FeatureSpec.build] as usual; targets listed in
+ * [sharedTargets] are composed and mounted by [FeatureManager] across all active
+ * contributors so features can be toggled independently.
+ */
+interface SharedTargetSpec {
+    val sharedTargets: Set<String>
+    /** Lower runs first on the stock bytes (in-place byte edits before AppendPatcher). */
+    fun layerOrder(target: String): Int
+    fun sharedStockSha256(target: String): String
+    fun sharedNamespaces(target: String): List<String>
+    /** Whether this feature currently wants to apply its layer onto [target]. */
+    fun wantsSharedPatch(target: String): Boolean = true
+    /** Deterministic digest representing this feature's own layer for confirmation tracking. */
+    fun ownContributionSha256(target: String): String
+    /** Applies this feature's patch layer onto [bytes] (stock or already layered). */
+    fun applySharedLayer(target: String, bytes: ByteArray): ByteArray
+}
+
 /** Writes a payload next to the others with the stock file's owner, mode and SELinux label. */
 internal fun writePayload(outDir: File, name: String, bytes: ByteArray, label: String): File {
     outDir.mkdirs()
     Os.chmod(outDir.path, 0b111_101_101)
     val out = File(outDir, name)
+    if (out.isFile && runCatching { Sys.sha256(out) == Sys.sha256(bytes) && Sys.label(out) == label }.getOrDefault(false)) {
+        return out
+    }
     val tmp = File(outDir, ".$name.tmp")
     tmp.writeBytes(bytes)
     Os.chown(tmp.path, 0, 0)

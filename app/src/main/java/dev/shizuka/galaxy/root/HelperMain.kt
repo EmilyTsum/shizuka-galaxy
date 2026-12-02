@@ -9,7 +9,10 @@ import dev.shizuka.galaxy.core.AcceptorRecovery
 import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.CodecSwitch
 import dev.shizuka.galaxy.core.DeviceProfile
+import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.Paths
+import dev.shizuka.galaxy.core.QleaPriority
+import dev.shizuka.galaxy.core.QleaQhsMode
 import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
@@ -45,6 +48,7 @@ object HelperMain {
     private lateinit var liveLevel: LiveLevelUpdater
     private lateinit var switcher: CodecSwitch
     private lateinit var features: FeatureManager
+    private lateinit var qleaFeature: QleaFeature
     private lateinit var link: LinkObserver
     private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
@@ -56,7 +60,9 @@ object HelperMain {
     private var pendingDecision: QualityLockController.Decision? = null
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
+    private var lastQhsHciBtPid: Int? = null
     @Volatile private var lastCodec: ActiveCodec? = null
+    @Volatile private var lastLeDevice: Pair<String, String?>? = null
     @Volatile private var lastDecision = QualityLockController.Decision(null, 0, 0)
     @Volatile private var lastHalPid: Int? = null
     @Volatile private var lastHook: QlockState? = null
@@ -100,13 +106,21 @@ object HelperMain {
         guard = GraphGuard(profile)
         liveLevel = LiveLevelUpdater(moduleDir)
         switcher = CodecSwitch(profile)
+        reloadSettings()
+        qleaFeature = QleaFeature(
+            moduleDir, profile, ::adapter,
+            settingsProvider = { reloadSettings(); settings.qlea },
+            controllerFwEnabled = { features.isFeatureEnabled(FeatureId.CONTROLLER_FW) },
+            log = ::log,
+        )
         features = FeatureManager(
             listOf(
                 QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile),
                 QhsFeature(moduleDir, profile, ::adapter), ControllerFwFeature(moduleDir, profile, ::adapter),
+                qleaFeature,
             ),
             ::log,
-            otherRequest = ::codecRequest,
+            otherRequest = ::handleOtherRequest,
         )
         link = LinkObserver(moduleDir, ::log, ControllerRssi(::adapter))
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
@@ -149,13 +163,15 @@ object HelperMain {
                     .getOrNull()?.also { bridge = it }
             }
             if (b == null) {
-                lastCodec = null; lastDecision = QualityLockController.Decision(null, 0, 0); lastHalPid = null; lastHook = null
+                lastCodec = null; lastLeDevice = null; lastDecision = QualityLockController.Decision(null, 0, 0); lastHalPid = null; lastHook = null
                 updateStatusNotification(now, null, lastDecision, null)
                 writeStatus(null, lastDecision, null, null)
                 handler.postDelayed(::tick, TICK_MS)
                 return
             }
             b.ensureProxy()
+            maybeSendQhsHci(b.adapter)
+            lastLeDevice = runCatching { b.activeLeAudioDevice() }.getOrNull()
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
             if (switcher.state != CodecSwitch.State.PENDING && A2dpRestart.phoneState() == 0 && acceptorRecovery.step(codec, now)) {
                 log("codec: selectable codecs missing SBC on ${codec?.address}; refreshing optional codecs")
@@ -278,6 +294,92 @@ object HelperMain {
         }
     }
 
+    /** Sends BTM_ConfigQHS (fc51 01 00/01/02 03) once per com.android.bluetooth lifetime when QLEA is active. */
+    private fun maybeSendQhsHci(btAdapter: BluetoothAdapter) {
+        val btPid = Sys.bluetoothPid()
+        if (btPid == null || !btAdapter.isEnabled) {
+            lastQhsHciBtPid = null
+            return
+        }
+        if (!features.isFeatureActive(FeatureId.QLEA)) return
+        if (btPid == lastQhsHciBtPid) return
+        lastQhsHciBtPid = btPid
+        runCatching { qleaFeature.sendQhsEnableHci(btAdapter) }
+            .onFailure { log("qlea: QHS HCI enable failed: ${it.message}") }
+    }
+
+    private fun handleOtherRequest(req: JSONObject): JSONObject = when (req.optString("op")) {
+        "codec" -> codecRequest(req)
+        "qlea_config" -> qleaConfigRequest(req)
+        "transport_policy" -> transportPolicyRequest(req)
+        else -> JSONObject().put("ok", false).put("message", "unknown request '${req.optString("op")}'")
+    }
+
+    private fun qleaConfigRequest(req: JSONObject): JSONObject {
+        reloadSettings()
+        val cur = settings.qlea
+        val newPriority = if (req.has("priority") && !req.isNull("priority")) {
+            QleaPriority.parse(req.optString("priority"))
+                ?: return JSONObject().put("ok", false).put("message", "invalid QLEA priority '${req.optString("priority")}'")
+        } else cur.priority
+        val newQhs = if (req.has("qhs") && !req.isNull("qhs")) {
+            QleaQhsMode.parse(req.optString("qhs"))
+                ?: return JSONObject().put("ok", false).put("message", "invalid QLEA QHS mode '${req.optString("qhs")}'")
+        } else cur.qhs
+        val next = cur.copy(priority = newPriority, qhs = newQhs)
+        val priorityChanged = next.priority != cur.priority
+        val qhsChanged = next.qhs != cur.qhs
+        settings = settings.withQlea(next)
+        QualityLockSettings.save(settings)
+        settingsStamp = QualityLockSettings.FILE.let { if (it.isFile) it.lastModified() xor it.length() else 0L }
+        if (!features.isFeatureActive(FeatureId.QLEA)) {
+            return JSONObject().put("ok", true).put("message", "QLEA settings saved (priority=${next.priority.key}, qhs=${next.qhs.key})")
+        }
+        if (qhsChanged) {
+            runCatching { qleaFeature.writeDspConfig(next.qhs) }
+                .onFailure { return JSONObject().put("ok", false).put("message", "could not write aptxble-config.cfg: ${it.message}") }
+            log("qlea: updated aptxble-config.cfg (${next.qhs.key})")
+        }
+        if (priorityChanged) {
+            val res = features.reconfigure(FeatureId.QLEA, RestartPlan(bluetooth = true))
+            if (!res.optBoolean("ok")) {
+                settings = settings.withQlea(cur)
+                QualityLockSettings.save(settings)
+                settingsStamp = QualityLockSettings.FILE.let { if (it.isFile) it.lastModified() xor it.length() else 0L }
+                return res
+            }
+            return JSONObject().put("ok", true).put("message", "QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
+        }
+        return JSONObject().put("ok", true).put("message", "QLEA QHS set to ${next.qhs.key} (applies on next stream)")
+    }
+
+    private fun transportPolicyRequest(req: JSONObject): JSONObject {
+        val b = bridge ?: return JSONObject().put("ok", false).put("message", "Bluetooth is not connected yet")
+        b.ensureProxy()
+        val mode = req.optString("mode").lowercase()
+        val preferLe = when (mode) {
+            "le", "le_audio", "qlea" -> true
+            "a2dp", "classic" -> false
+            else -> return JSONObject().put("ok", false).put("message", "transport mode must be 'le' or 'a2dp'")
+        }
+        val address = req.optString("address").takeIf { it.isNotEmpty() }
+            ?: lastLeDevice?.first
+            ?: lastCodec?.address
+            ?: return JSONObject().put("ok", false).put("message", "no connected Bluetooth audio device")
+        if (preferLe && features.isFeatureActive(FeatureId.QLEA)) {
+            runCatching { qleaFeature.sendQhsEnableHci(b.adapter) }
+        }
+        return runCatching { b.setTransportPolicy(address, preferLe) }.fold(
+            { msg ->
+                log("transport: $msg")
+                JSONObject().put("ok", true).put("message", msg)
+            },
+            { e ->
+                JSONObject().put("ok", false).put("message", "transport switch failed: ${e.message}")
+            },
+        )
+    }
+
     /** "codec": select aptX Adaptive HQ/LL or Lossless at a rate and bit depth for the active device. */
     private fun codecRequest(req: JSONObject): JSONObject {
         val family = req.optString("family")
@@ -355,6 +457,12 @@ object HelperMain {
             .put("hal_pid", halPid ?: JSONObject.NULL)
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
             .put("features", features.statusJson())
+            .put("qlea", JSONObject()
+                .put("priority", settings.qlea.priority.key)
+                .put("qhs", settings.qlea.qhs.key)
+                .put("le_device", lastLeDevice?.let { (addr, name) ->
+                    JSONObject().put("address", addr).put("name", name ?: JSONObject.NULL)
+                } ?: JSONObject.NULL))
             .put("link", link.statusJson() ?: JSONObject.NULL)
             .put("status_notification", settings.statusNotification)
             .put("codec_switch", switcher.toJson() ?: JSONObject.NULL)

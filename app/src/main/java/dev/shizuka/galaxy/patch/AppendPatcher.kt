@@ -47,9 +47,17 @@ object AppendPatcher {
     fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    fun patch(stock: ByteArray, payload: ByteArray, target: AppendTarget, metadataVa: Long): Result {
-        val stockSha = sha256(stock)
-        require(stockSha == target.stockSha256) { "${target.path}: ${stockSha.take(16)}… is not the profiled build" }
+    fun patch(
+        stock: ByteArray,
+        payload: ByteArray,
+        target: AppendTarget,
+        metadataVa: Long,
+        checkStockSha: Boolean = true,
+    ): Result {
+        if (checkStockSha) {
+            val stockSha = sha256(stock)
+            require(stockSha == target.stockSha256) { "${target.path}: ${stockSha.take(16)}… is not the profiled build" }
+        }
         val payloadSha = sha256(payload)
         require(payloadSha == target.payloadSha256) { "${target.payload}: payload ${payloadSha.take(16)}… does not match aptx.json" }
         val old = Elf64(stock)

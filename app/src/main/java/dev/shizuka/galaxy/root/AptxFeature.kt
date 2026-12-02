@@ -28,7 +28,7 @@ import org.json.JSONObject
  * process (it is forked again from zygote64 with the mounts), Bluetooth on.
  * Like every feature, after a reboot it waits until the user applies it.
  */
-class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec {
+class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.APTX
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
@@ -36,6 +36,30 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     private val aptxFile = File(moduleDir, "native/aptx.json")
     private val aptx: AptxProfile? = runCatching { AptxProfile.parse(aptxFile.readText()) }.getOrNull()
     private val propsFile = File(Paths.STATE_DIR, "aptx-properties.json")
+
+    private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
+
+    override val sharedTargets: Set<String> get() = jniTarget?.let { setOf(it.path) } ?: emptySet()
+
+    override fun layerOrder(target: String): Int = 20
+
+    override fun sharedStockSha256(target: String): String =
+        jniTarget?.takeIf { it.path == target }?.stockSha256 ?: throw Unsupported("not a shared target: $target")
+
+    override fun sharedNamespaces(target: String): List<String> =
+        jniTarget?.takeIf { it.path == target }?.namespaces ?: throw Unsupported("not a shared target: $target")
+
+    override fun ownContributionSha256(target: String): String {
+        val t = jniTarget?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
+        return t.testedPatchedSha256 ?: t.payloadSha256
+    }
+
+    override fun applySharedLayer(target: String, bytes: ByteArray): ByteArray {
+        val a = aptx ?: throw Unsupported("no aptX patch for this device")
+        val t = jniTarget?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
+        val payload = File(moduleDir, "native/${t.payload}").readBytes()
+        return AppendPatcher.patch(bytes, payload, t, a.metadataVa, checkStockSha = false).bytes
+    }
 
     override fun unsupportedReason(): String? {
         val a = aptx ?: return if (aptxFile.isFile) "native/aptx.json is unreadable" else "no aptX patch for this device"
@@ -78,6 +102,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
             return bytes
         }
         for (t in a.targets) {
+            if (t.path in sharedTargets) continue
             val result = AppendPatcher.patch(
                 stock(t.path, t.stockSha256, t.namespaces),
                 File(moduleDir, "native/${t.payload}").readBytes(), t, a.metadataVa,

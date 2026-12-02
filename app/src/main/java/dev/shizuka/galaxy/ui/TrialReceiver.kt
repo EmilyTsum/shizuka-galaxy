@@ -75,6 +75,7 @@ class TrialReceiver : BroadcastReceiver() {
         "aptx" -> context.getString(R.string.feature_aptx)
         "qhs" -> context.getString(R.string.feature_qhs)
         "controller_fw" -> context.getString(R.string.feature_controller_fw)
+        "qlea" -> context.getString(R.string.feature_qlea)
         else -> feature
     }
 

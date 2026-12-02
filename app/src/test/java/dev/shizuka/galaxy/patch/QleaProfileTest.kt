@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.patch
+
+import dev.shizuka.galaxy.core.FeatureMount
+import dev.shizuka.galaxy.core.FeatureRecord
+import dev.shizuka.galaxy.core.QleaPriority
+import dev.shizuka.galaxy.core.QleaQhsMode
+import dev.shizuka.galaxy.core.QleaSettings
+import dev.shizuka.galaxy.core.QualityLockSettings
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class QleaProfileTest {
+    private val root = File(System.getenv("SHIZUKA_ROOT") ?: "..")
+    private val profileFile = File(root, "profiles/samsung-sm-s931z-dzif/qlea.json")
+
+    @Test
+    fun parsesDeviceProfile() {
+        val p = QleaProfile.parse(profileFile.readText())
+        assertEquals("/apex/com.android.bt/lib64/libbluetooth_jni.so", p.jni.path)
+        assertEquals("/vendor/lib64/btaudio_offload_if.so", p.btao.path)
+        assertEquals(15, p.jni.edits.size)
+        assertEquals(5, p.btao.edits.size)
+        assertEquals(0x51, p.qhsHciOcf)
+        assertEquals(3, p.qhsHciCommands.size)
+    }
+
+    @Test
+    fun patchesUsecaseKvManagerSingleLine() {
+        val p = QleaProfile.parse(profileFile.readText())
+        val xml = """
+            <device id="PAL_DEVICE_IN_BLUETOOTH_BLE">
+                <keys_and_values CodecFormat="CODEC_TYPE_LC3" Hostless="TRUE">
+                    <graph_kv key="0xB5000000" value="0xB5000005"/>
+                </keys_and_values>
+                <keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE">
+                    <!-- DEVICETX - BT_TX -->
+                    <graph_kv key="0xA3000000" value="0xA3000002"/>
+                    <!-- BT_PROFILE - BLE -->
+                    <graph_kv key="0xB4000000" value="0xB4000003"/>
+                    <!-- BT_FORMAT - APTX_AD_QLEA -->
+                    <graph_kv key="0xB5000000" value="0xB5000007"/>
+                </keys_and_values>
+                <keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_R4" Hostless="TRUE">
+                    <graph_kv key="0xA3000000" value="0xA3000002"/>
+                </keys_and_values>
+            </device>
+        """.trimIndent() + "\n"
+        val patched = p.patchUsecaseKvManager(xml)
+        assertFalse(patched.contains("0xB5000007"))
+        assertTrue(patched.contains("0xB5000005"))
+        assertTrue(patched.contains("0xB4000003"))
+        try {
+            p.patchUsecaseKvManager(patched)
+            fail("expected failure when line already removed")
+        } catch (_: PatchException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun patchesAudioSetConfigurationsAndScenarios() {
+        val p = QleaProfile.parse(profileFile.readText())
+        val cfgStock = JSONObject()
+            .put("codec_configurations", JSONArray().put(JSONObject().put("name", "LC3_48")))
+            .put("qos_configurations", JSONArray().put(JSONObject().put("name", "QoS_LC3")))
+            .put("configurations", JSONArray().put(JSONObject().put("name", "Set_LC3")))
+            .toString()
+        val cfgPatched = JSONObject(p.patchAudioSetConfigurations(cfgStock))
+        assertEquals(QleaProfile.CODEC_48, cfgPatched.getJSONArray("codec_configurations").getJSONObject(0).getString("name"))
+        assertEquals(QleaProfile.CODEC_96, cfgPatched.getJSONArray("codec_configurations").getJSONObject(1).getString("name"))
+        assertEquals(QleaProfile.QOS_R10_L74, cfgPatched.getJSONArray("qos_configurations").getJSONObject(0).getString("name"))
+        assertEquals(QleaProfile.CFG_48, cfgPatched.getJSONArray("configurations").getJSONObject(0).getString("name"))
+        assertEquals(QleaProfile.CFG_96, cfgPatched.getJSONArray("configurations").getJSONObject(1).getString("name"))
+
+        val scnStock = JSONObject().put("scenarios", JSONArray().put(
+            JSONObject().put("name", "Media").put("configurations", JSONArray().put("LC3_Media_1")),
+        )).toString()
+
+        fun mediaList(pri: QleaPriority): List<String> {
+            val a = JSONObject(p.patchAudioSetScenarios(scnStock, pri))
+                .getJSONArray("scenarios").getJSONObject(0).getJSONArray("configurations")
+            return List(a.length()) { a.getString(it) }
+        }
+        assertEquals(listOf(QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"), mediaList(QleaPriority.LOSSLESS_48))
+        assertEquals(listOf(QleaProfile.CFG_96, QleaProfile.CFG_48, "LC3_Media_1"), mediaList(QleaPriority.HQ_96))
+        assertEquals(listOf("LC3_Media_1"), mediaList(QleaPriority.LC3))
+    }
+
+    @Test
+    fun settingsAndOwnDigestRoundTrip() {
+        val s = QualityLockSettings(emptyMap(), statusNotification = true,
+            qlea = QleaSettings(QleaPriority.HQ_96, QleaQhsMode.QHS6_ADAPTIVE))
+        val parsed = QualityLockSettings.parse(s.toJson().toString())
+        assertEquals(QleaPriority.HQ_96, parsed.qlea.priority)
+        assertEquals(QleaQhsMode.QHS6_ADAPTIVE, parsed.qlea.qhs)
+        assertTrue(QleaQhsMode.QHS5_STABLE.configText().contains("force_qhs = 5"))
+        assertFalse(QleaQhsMode.QHS6_ADAPTIVE.configText().contains("force_qhs"))
+
+        val m1 = FeatureMount("/a", "s", "/p1", "composed_sha_1", "lbl", listOf("zygote"), ownSha256 = "own_sha")
+        val m2 = FeatureMount("/a", "s", "/p2", "composed_sha_2", "lbl", listOf("zygote"), ownSha256 = "own_sha")
+        assertEquals(FeatureRecord.digestOf(listOf(m1)), FeatureRecord.digestOf(listOf(m2)))
+        assertEquals("own_sha", FeatureMount.parse(m1.toJson()).ownSha256)
+    }
+
+    @Test
+    fun reproducesRealElfsAndComposesWithAptx() {
+        val dir = System.getenv("SHIZUKA_QLEA_STOCK_DIR")?.let(::File)
+        assumeTrue("SHIZUKA_QLEA_STOCK_DIR not set", dir?.isDirectory == true)
+        val p = QleaProfile.parse(profileFile.readText())
+        val stockJni = File(dir!!, "s25_libbluetooth_jni.so").readBytes()
+        val stockBtao = File(dir, "s25_btaudio_offload_if.so").readBytes()
+
+        val qleaJni = p.patchElf(p.jni, stockJni, checkStockSha = true)
+        assertEquals(p.jni.testedPatchedSha256, AppendPatcher.sha256(qleaJni))
+        val qleaBtao = p.patchElf(p.btao, stockBtao, checkStockSha = true)
+        assertEquals(p.btao.testedPatchedSha256, AppendPatcher.sha256(qleaBtao))
+
+        // Compose QLEA (layer 10) + AptxFeature (layer 20) on libbluetooth_jni.so!
+        val nativeDir = File(root, "build/native")
+        val aptxJson = File(nativeDir, "aptx.json")
+        assumeTrue("run tools/build-aptx.sh first", aptxJson.isFile)
+        val aptx = AptxProfile.parse(aptxJson.readText())
+        val jniTarget = aptx.targets.first { it.key == "jni" }
+        val payload = File(nativeDir, jniTarget.payload).readBytes()
+        val composed = AppendPatcher.patch(qleaJni, payload, jniTarget, aptx.metadataVa, checkStockSha = false)
+
+        // Verify moved program header table preserved QLEA's extended phdr[2] (filesz=memsz=0xb1e000)!
+        val elf = Elf64(composed.bytes)
+        val rxLoad = elf.phdrs.first { it.type == Elf64.PT_LOAD && it.vaddr == 0x348000L }
+        assertEquals(0xb1e000L, rxLoad.filesz)
+        assertEquals(0xb1e000L, rxLoad.memsz)
+        // Verify QLEA cave bytes are intact at 0xe65200
+        assertEquals(qleaJni.copyOfRange(0xe65200, 0xe65520).toList(), composed.bytes.copyOfRange(0xe65200, 0xe65520).toList())
+    }
+}

@@ -41,9 +41,19 @@ class FeatureManager(
         private const val ON_CRASH_WINDOW_MS = 120_000L
         private const val BOOT_STABLE_MS = 60_000L
         private val PAYLOAD_DIR = File(Paths.STATE_DIR, "payload")
+        private val SHARED_DIR = File(PAYLOAD_DIR, "shared")
         /** Left by older versions' boot-time mounting. */
         private val OLD_BOOT_FILES = listOf("boot-guard", "boot-skipped").map { File(Paths.STATE_DIR, it) }
     }
+
+    private class ComposedTarget(
+        val target: String,
+        val stockSha256: String,
+        val namespaces: List<String>,
+        val payload: String,
+        val payloadSha256: String,
+        val mountsByFeature: Map<FeatureId, FeatureMount>,
+    )
 
     private class Watched(val watch: Watch, var pid: Int, var crashes: Int?)
 
@@ -82,8 +92,11 @@ class FeatureManager(
                 if (r.phase == Phase.ON && specs[id] != null) toVerify += id
                 continue
             }
-            val partial = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
-            unmountAll(r.mounts)
+            val sharedByOther = records.entries.filter { (oid, or) -> oid != id && or.phase != Phase.OFF && or.mounts.all { isMountedPayload(it) } }
+                .flatMap { it.value.mounts }.map { it.target }.toSet()
+            val ownMounts = r.mounts.filter { it.target !in sharedByOther }
+            val partial = ownMounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
+            unmountAll(ownMounts)
             if (partial) specs[id]?.let { s -> runCatching { restart(listOf(s), false) } }
             // After a reboot (or a soft reboot that dropped the zygote mounts): wait for "apply".
             if (r.phase == Phase.ON && specs[id] != null) {
@@ -134,6 +147,95 @@ class FeatureManager(
             runCatching { Sys.unmountIn(pid, m.target) }.onFailure { errors?.add("${it.message}") }
         }
     }
+
+    private fun sharedSpec(id: FeatureId): SharedTargetSpec? = specs[id] as? SharedTargetSpec
+
+    private fun sharedTargetsOf(id: FeatureId): Set<String> = sharedSpec(id)?.sharedTargets ?: emptySet()
+
+    private fun activeMountedIds(excluding: Set<FeatureId> = emptySet()): Set<FeatureId> =
+        records.entries.filter { (id, r) -> id !in excluding && r.phase != Phase.OFF && id !in pendingApply }
+            .map { it.key }.toSet()
+
+    /**
+     * Composes [target] across all features in [activeIds] that implement [SharedTargetSpec]
+     * and currently want to patch [target], layered by ascending [SharedTargetSpec.layerOrder].
+     * Returns null when no contributor wants to patch [target].
+     */
+    private fun buildSharedTarget(target: String, activeIds: Set<FeatureId>): ComposedTarget? {
+        val contributors = activeIds.mapNotNull { id ->
+            val s = sharedSpec(id) ?: return@mapNotNull null
+            if (target !in s.sharedTargets || !s.wantsSharedPatch(target)) return@mapNotNull null
+            id to s
+        }.sortedBy { (_, s) -> s.layerOrder(target) }
+        if (contributors.isEmpty()) return null
+        val stockSha = contributors.first().second.sharedStockSha256(target)
+        require(contributors.all { it.second.sharedStockSha256(target) == stockSha }) {
+            "$target: contributors disagree on stock SHA-256"
+        }
+        val namespaces = contributors.flatMap { it.second.sharedNamespaces(target) }.distinct()
+        val stockFile = Sys.initView(target)
+        if (!stockFile.isFile) throw Unsupported("$target not found")
+        if (FeatureMount.INIT in namespaces && Sys.mountedInInit(target)) {
+            throw Unsupported("$target cannot be shared while mounted in init")
+        }
+        val stockBytes = stockFile.readBytes()
+        val actualSha = Sys.sha256(stockBytes)
+        if (actualSha != stockSha) throw Unsupported("$target ${actualSha.take(16)}… is not the profiled build")
+        var cur = stockBytes
+        for ((_, s) in contributors) cur = s.applySharedLayer(target, cur)
+        val label = Sys.label(stockFile)
+        val finalSha = Sys.sha256(cur)
+        val base = target.substringAfterLast('/')
+        val dot = base.lastIndexOf('.')
+        val fileName = if (dot > 0) "${base.substring(0, dot)}.${finalSha.take(16)}${base.substring(dot)}"
+            else "$base.${finalSha.take(16)}"
+        val out = File(SHARED_DIR, fileName)
+        if (!out.isFile || runCatching { Sys.sha256(out) }.getOrNull() != finalSha) {
+            writePayload(SHARED_DIR, fileName, cur, label)
+        }
+        val mountsByFeature = contributors.associate { (id, s) ->
+            id to FeatureMount(target, stockSha, out.path, finalSha, label, namespaces, ownSha256 = s.ownContributionSha256(target))
+        }
+        return ComposedTarget(target, stockSha, namespaces, out.path, finalSha, mountsByFeature)
+    }
+
+    /** Atomically swaps a bind mount over [target] in [namespaces], or unmounts when [payload] is null. */
+    private fun swapMount(target: String, namespaces: List<String>, payload: String?, payloadSha: String?) {
+        for (ns in namespaces) {
+            val pid = Sys.namespacePid(ns)
+            if (payload == null || payloadSha == null) {
+                Sys.unmountIn(pid, target)
+                continue
+            }
+            val alreadyRight = Sys.mountedIn(pid, target) &&
+                runCatching { Sys.sha256(Sys.view(pid, target)) }.getOrNull() == payloadSha
+            if (!alreadyRight) {
+                if (Sys.mountedIn(pid, target)) Sys.unmountIn(pid, target)
+                Sys.bindIn(pid, payload, target)
+            }
+        }
+    }
+
+    private fun replaceTargetMount(mounts: List<FeatureMount>, target: String, replacement: FeatureMount?): List<FeatureMount> {
+        val kept = mounts.filter { it.target != target }
+        return if (replacement != null) kept + replacement else kept
+    }
+
+    private fun gcSharedPayloads() {
+        if (!SHARED_DIR.isDirectory) return
+        val referenced = records.values.flatMap { it.mounts }.map { it.payload }.toSet()
+        SHARED_DIR.listFiles()?.forEach { f ->
+            if (f.isFile && f.path !in referenced) runCatching { f.delete() }
+        }
+    }
+
+    fun isFeatureActive(id: FeatureId): Boolean {
+        val r = record(id)
+        return r.phase != Phase.OFF && id !in pendingApply
+    }
+
+    /** True when [id] is ON or TRIAL (including pending post-reboot apply). */
+    fun isFeatureEnabled(id: FeatureId): Boolean = record(id).phase != Phase.OFF
 
     private fun watchAll(spec: FeatureSpec) {
         for (w in spec.watches) {
@@ -221,15 +323,18 @@ class FeatureManager(
     }
 
     fun handle(req: JSONObject): JSONObject {
-        if (req.optString("op") == "codec") return otherRequest(req) ?: fail("codec selection is not available")
-        if (req.optString("op") == "apply") {
+        val op = req.optString("op")
+        if (op == "codec" || op == "qlea_config" || op == "transport_policy") {
+            return otherRequest(req) ?: fail("$op is not available")
+        }
+        if (op == "apply") {
             val ids = pendingApply.toList()
             val r = applyPending(ids)
             if (ids.isNotEmpty()) runCatching { AppBridge.applyResult(r.optBoolean("ok"), r.optString("message")) }
             return r
         }
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
-        return when (req.optString("op")) {
+        return when (op) {
             "enable" -> enable(id, req.optInt("trial_seconds", DEFAULT_TRIAL_S))
             "disable" -> {
                 if (record(id).phase == Phase.OFF) ok("${id.key} is already off")
@@ -240,7 +345,7 @@ class FeatureManager(
                 if (record(id).phase != Phase.TRIAL) fail("${id.key} is not in a trial")
                 else disable(id, "rolled back by the user")
             }
-            else -> fail("unknown operation '${req.optString("op")}'")
+            else -> fail("unknown operation '$op'")
         }
     }
 
@@ -257,40 +362,77 @@ class FeatureManager(
     }
 
     /** Payloads from an earlier apply that still fit the current stock files and mount namespaces. */
-    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>): Boolean = mounts.isNotEmpty() && mounts.all { m ->
-        val f = File(m.payload)
-        f.isFile && (spec.namespacesOf(m.target)?.let { it == m.namespaces } ?: true) && runCatching {
-            Sys.sha256(f) == m.payloadSha256 && (payloadIn(1, m) || Sys.sha256(Sys.initView(m.target)) == m.stockSha256)
-        }.getOrDefault(false)
+    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>): Boolean {
+        val shared = (spec as? SharedTargetSpec)?.sharedTargets ?: emptySet()
+        val exclusive = mounts.filter { it.target !in shared }
+        return exclusive.isNotEmpty() && exclusive.all { m ->
+            val f = File(m.payload)
+            f.isFile && (spec.namespacesOf(m.target)?.let { it == m.namespaces } ?: true) && runCatching {
+                Sys.sha256(f) == m.payloadSha256 && (payloadIn(1, m) || Sys.sha256(Sys.initView(m.target)) == m.stockSha256)
+            }.getOrDefault(false)
+        }
     }
 
     private fun apply(id: FeatureId, spec: FeatureSpec, r: FeatureRecord, trialSeconds: Int, reuse: List<FeatureMount>): JSONObject {
         spec.unsupportedReason()?.let { return failOff(id, r, "${id.key} is not supported: $it") }
         spec.notReadyReason()?.let { return failOff(id, r, "${id.key} cannot be applied now: $it") }
-        // Payloads still mounted from before the helper started: only the restart is left.
-        val alreadyMounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
-        val mounts = try {
-            if (alreadyMounted || reusable(spec, reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
+        val sharedTargets = sharedTargetsOf(id)
+        val exclusiveReuse = reuse.filter { it.target !in sharedTargets }
+        val exclusiveAlready = exclusiveReuse.isNotEmpty() && exclusiveReuse.all { isMountedPayload(it) }
+        val activeBefore = activeMountedIds(excluding = setOf(id))
+        val activeAfter = activeBefore + id
+        val exclusiveMounts: List<FeatureMount>
+        val composedTargets: Map<String, ComposedTarget?>
+        try {
+            exclusiveMounts = if (exclusiveAlready || reusable(spec, exclusiveReuse)) exclusiveReuse else spec.build(File(PAYLOAD_DIR, id.key))
+            composedTargets = sharedTargets.associateWith { t -> buildSharedTarget(t, activeAfter) }
         } catch (e: Unsupported) {
             return failOff(id, r, "${id.key} is not supported: ${e.message}")
         } catch (e: Exception) {
             return failOff(id, r, "${id.key} could not be patched: ${e.message}")
         }
-        // Two features never mount over the same file (qhs and controller_fw both replace the NVM).
+        val mounts = exclusiveMounts + composedTargets.values.mapNotNull { it?.mountsByFeature?.get(id) }
+        // Two features never mount over the same exclusive file (qhs and controller_fw both replace the NVM).
         records.entries.firstOrNull { (other, o) ->
-            other != id && o.phase != Phase.OFF && o.mounts.any { om -> mounts.any { it.target == om.target } }
+            other != id && o.phase != Phase.OFF && o.mounts.any { om ->
+                exclusiveMounts.any { it.target == om.target }
+            }
         }?.let { (other, _) -> return failOff(id, r, "${id.key} cannot be applied while ${other.key} is on: turn ${other.key} off first") }
+        // Track co-active features whose shared mounts are updated so we can verify & restore cleanly.
+        val coAffected = mutableMapOf<FeatureId, List<FeatureMount>>()
+        for ((t, c) in composedTargets) {
+            if (c == null) continue
+            for ((otherId, otherMount) in c.mountsByFeature) {
+                if (otherId == id) continue
+                val base = coAffected[otherId] ?: record(otherId).mounts
+                coAffected[otherId] = replaceTargetMount(base, t, otherMount)
+            }
+        }
         try {
-            if (!alreadyMounted) mountAll(mounts)
+            if (!exclusiveAlready) mountAll(exclusiveMounts)
+            for ((t, c) in composedTargets) {
+                val ns = c?.namespaces ?: sharedSpec(id)!!.sharedNamespaces(t)
+                swapMount(t, ns, c?.payload, c?.payloadSha256)
+            }
             restart(listOf(spec), true)
             if (!spec.isLive(mounts)) throw IllegalStateException("the restarted processes did not load the patched files")
+            for ((otherId, otherMounts) in coAffected) {
+                val otherSpec = specs[otherId] ?: continue
+                if (!otherSpec.isLive(otherMounts)) throw IllegalStateException("${otherId.key} did not load the shared patched file")
+            }
             watchAll(spec)
         } catch (e: Exception) {
-            unmountAll(mounts)
+            unmountAll(exclusiveMounts)
+            for (t in sharedTargets) {
+                val restored = runCatching { buildSharedTarget(t, activeBefore) }.getOrNull()
+                val ns = restored?.namespaces ?: sharedSpec(id)!!.sharedNamespaces(t)
+                runCatching { swapMount(t, ns, restored?.payload, restored?.payloadSha256) }
+            }
             runCatching { restart(listOf(spec), false) }
             runCatching { watchAll(spec) }
             records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: ${e.message}")
             FeatureStore.save(records)
+            gcSharedPayloads()
             log("${id.key}: failed to apply: ${e.message}")
             return fail("${id.key} could not be applied and was reverted: ${e.message}")
         }
@@ -301,13 +443,81 @@ class FeatureManager(
             phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline,
             note = if (trial) "trial: confirm within $trialSeconds s or it is rolled back" else null,
         )
+        for ((otherId, otherMounts) in coAffected) {
+            records[otherId] = record(otherId).copy(mounts = otherMounts)
+        }
         trialCrashes.remove(id)
         FeatureStore.save(records)
+        gcSharedPayloads()
         refreshSupport()
         log("${id.key}: applied (${if (trial) "trial ${trialSeconds}s" else "confirmed before"}), payload ${digest.take(16)}")
         if (trial) runCatching { AppBridge.trialStarted(id.key, deadline) }
         return ok(if (trial) "${id.key} applied as a trial; confirm within $trialSeconds s (shizuka trial confirm)"
                   else "${id.key} applied")
+    }
+
+    /**
+     * Rebuilds and swaps mounts for an already-active feature whose runtime settings changed
+     * (e.g. QLEA codec priority 48k / 96k / LC3), keeping its phase without triggering a new trial.
+     */
+    fun reconfigure(id: FeatureId, planOverride: RestartPlan? = null): JSONObject {
+        val r = record(id)
+        if (r.phase == Phase.OFF || id in pendingApply) return ok("${id.key} settings saved (will apply when enabled)")
+        val spec = specs[id] ?: return fail("${id.key} is not available on this device")
+        spec.notReadyReason()?.let { return fail("${id.key} cannot be reconfigured now: $it") }
+        val plan = planOverride ?: spec.restartPlan
+        val sharedTargets = sharedTargetsOf(id)
+        val oldExclusive = r.mounts.filter { it.target !in sharedTargets }
+        val activeIds = activeMountedIds()
+        val newExclusive: List<FeatureMount>
+        val composedTargets: Map<String, ComposedTarget?>
+        try {
+            val initOld = if (plan.services.isNotEmpty()) oldExclusive.filter { FeatureMount.INIT in it.namespaces } else emptyList()
+            unmountAll(initOld)
+            newExclusive = spec.rebuild(File(PAYLOAD_DIR, id.key), oldExclusive, plan)
+            composedTargets = sharedTargets.associateWith { t -> buildSharedTarget(t, activeIds) }
+        } catch (e: Exception) {
+            runCatching { mountAll(oldExclusive) }
+            return fail("${id.key} reconfigure failed: ${e.message}")
+        }
+        val newMounts = newExclusive + composedTargets.values.mapNotNull { it?.mountsByFeature?.get(id) }
+        val coAffected = mutableMapOf<FeatureId, List<FeatureMount>>()
+        for ((t, c) in composedTargets) {
+            for (otherId in activeIds) {
+                if (otherId == id) continue
+                if (t !in sharedTargetsOf(otherId)) continue
+                val base = coAffected[otherId] ?: record(otherId).mounts
+                coAffected[otherId] = replaceTargetMount(base, t, c?.mountsByFeature?.get(otherId))
+            }
+        }
+        try {
+            for (old in oldExclusive) {
+                if (newExclusive.none { it.target == old.target }) unmountAll(listOf(old))
+            }
+            for (m in newExclusive) {
+                swapMount(m.target, m.namespaces, m.payload, m.payloadSha256)
+            }
+            for ((t, c) in composedTargets) {
+                val ns = c?.namespaces ?: sharedSpec(id)!!.sharedNamespaces(t)
+                swapMount(t, ns, c?.payload, c?.payloadSha256)
+            }
+            Restarts.run(plan) { spec.whileBluetoothOff(true) }
+            if (!spec.isLive(newMounts)) throw IllegalStateException("the restarted processes did not load the updated files")
+            watchAll(spec)
+        } catch (e: Exception) {
+            log("${id.key}: reconfigure failed: ${e.message}")
+            return fail("${id.key} reconfigure failed: ${e.message}")
+        }
+        val newDigest = FeatureRecord.digestOf(newMounts)
+        val confirmed = if (r.phase == Phase.ON) r.confirmed + newDigest else r.confirmed
+        records[id] = r.copy(mounts = newMounts, confirmed = confirmed)
+        for ((otherId, otherMounts) in coAffected) {
+            records[otherId] = record(otherId).copy(mounts = otherMounts)
+        }
+        FeatureStore.save(records)
+        gcSharedPayloads()
+        log("${id.key}: reconfigured, payload ${newDigest.take(16)}")
+        return ok("${id.key} updated")
     }
 
     /**
@@ -318,7 +528,7 @@ class FeatureManager(
     fun applyPending(ids: List<FeatureId>): JSONObject {
         if (ids.isEmpty()) return ok("nothing to apply")
         val failed = mutableListOf<String>()
-        val mounted = mutableListOf<Pair<FeatureId, List<FeatureMount>>>()
+        val exclusiveBuilt = mutableListOf<Pair<FeatureId, List<FeatureMount>>>()
         for (id in ids.sortedBy { it.key }) {
             val spec = specs[id] ?: continue
             val r = record(id)
@@ -330,24 +540,62 @@ class FeatureManager(
                 continue
             }
             try {
-                val reuse = r.mounts
+                val shared = sharedTargetsOf(id)
+                val reuse = r.mounts.filter { it.target !in shared }
                 val already = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
                 val mounts = if (already || reusable(spec, reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
-                if (FeatureRecord.digestOf(mounts) !in r.confirmed) throw Unsupported("the patched files changed since they were confirmed; turn it off and on again")
-                if (!already) mountAll(mounts)
-                mounted += id to mounts
+                exclusiveBuilt += id to mounts
             } catch (e: Exception) {
-                runCatching { unmountAll(r.mounts) }
                 pendingApply.remove(id)
                 failOff(id, r, "${id.key} could not be applied: ${e.message}")
                 failed += "${id.key} (${e.message})"
             }
         }
-        val specsNow = mounted.mapNotNull { specs[it.first] }
+        val activeBefore = activeMountedIds()
+        val candidateIds = activeBefore + exclusiveBuilt.map { it.first }
+        val touchedShared = exclusiveBuilt.flatMap { sharedTargetsOf(it.first) }.toSet()
+        val composedMap = mutableMapOf<String, ComposedTarget?>()
+        for (t in touchedShared) {
+            runCatching { buildSharedTarget(t, candidateIds) }
+                .onSuccess { composedMap[t] = it }
+                .onFailure { log("shared target $t build failed: ${it.message}") }
+        }
+        val mounted = mutableListOf<Pair<FeatureId, List<FeatureMount>>>()
+        for ((id, exMounts) in exclusiveBuilt) {
+            val r = record(id)
+            val sharedForId = sharedTargetsOf(id).mapNotNull { t -> composedMap[t]?.mountsByFeature?.get(id) }
+            val fullMounts = exMounts + sharedForId
+            try {
+                if (FeatureRecord.digestOf(fullMounts) !in r.confirmed) {
+                    throw Unsupported("the patched files changed since they were confirmed; turn it off and on again")
+                }
+                mountAll(exMounts)
+                mounted += id to fullMounts
+            } catch (e: Exception) {
+                runCatching { unmountAll(exMounts) }
+                pendingApply.remove(id)
+                failOff(id, r, "${id.key} could not be applied: ${e.message}")
+                failed += "${id.key} (${e.message})"
+            }
+        }
+        // Recompose shared targets for the exact set of features that passed confirmation & mount.
+        val finalActive = activeBefore + mounted.map { it.first }
+        val finalComposed = touchedShared.associateWith { t -> runCatching { buildSharedTarget(t, finalActive) }.getOrNull() }
+        for ((t, c) in finalComposed) {
+            val ns = c?.namespaces ?: specs.values.filterIsInstance<SharedTargetSpec>()
+                .firstOrNull { t in it.sharedTargets }?.sharedNamespaces(t) ?: continue
+            runCatching { swapMount(t, ns, c?.payload, c?.payloadSha256) }
+        }
+        val finalMounted = mounted.map { (id, m) ->
+            val shared = sharedTargetsOf(id)
+            id to (m.filter { it.target !in shared } + shared.mapNotNull { t -> finalComposed[t]?.mountsByFeature?.get(id) })
+        }
+        val specsNow = finalMounted.mapNotNull { specs[it.first] }
         val restartError = runCatching { restart(specsNow, true) }.exceptionOrNull()
         val applied = mutableListOf<String>()
         val revert = mutableListOf<FeatureSpec>()
-        for ((id, mounts) in mounted) {
+        val failedIds = mutableSetOf<FeatureId>()
+        for ((id, mounts) in finalMounted) {
             val spec = specs.getValue(id)
             val live = restartError == null && runCatching { spec.isLive(mounts) }.getOrDefault(false)
             pendingApply.remove(id)
@@ -355,16 +603,41 @@ class FeatureManager(
                 records[id] = record(id).copy(phase = Phase.ON, mounts = mounts, note = null)
                 applied += id.key
             } else {
-                unmountAll(mounts)
+                val shared = sharedTargetsOf(id)
+                unmountAll(mounts.filter { it.target !in shared })
                 revert += spec
+                failedIds += id
                 val why = restartError?.message ?: "the restarted processes did not load the patched files"
                 records[id] = record(id).copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: $why")
                 failed += "${id.key} ($why)"
             }
         }
+        if (failedIds.isNotEmpty() && touchedShared.isNotEmpty()) {
+            val surviving = activeMountedIds()
+            for (t in touchedShared) {
+                val c = runCatching { buildSharedTarget(t, surviving) }.getOrNull()
+                val ns = c?.namespaces ?: specs.values.filterIsInstance<SharedTargetSpec>()
+                    .firstOrNull { t in it.sharedTargets }?.sharedNamespaces(t) ?: continue
+                runCatching { swapMount(t, ns, c?.payload, c?.payloadSha256) }
+                for (sid in surviving) {
+                    if (t in sharedTargetsOf(sid)) {
+                        records[sid] = record(sid).copy(mounts = replaceTargetMount(record(sid).mounts, t, c?.mountsByFeature?.get(sid)))
+                    }
+                }
+            }
+        } else {
+            for ((t, c) in finalComposed) {
+                for (oid in activeBefore) {
+                    if (t in sharedTargetsOf(oid)) {
+                        records[oid] = record(oid).copy(mounts = replaceTargetMount(record(oid).mounts, t, c?.mountsByFeature?.get(oid)))
+                    }
+                }
+            }
+        }
         runCatching { restart(revert, false) }
         specsNow.forEach { runCatching { watchAll(it) } }
         FeatureStore.save(records)
+        gcSharedPayloads()
         refreshSupport()
         val message = buildString {
             if (applied.isNotEmpty()) append("applied: ${applied.joinToString()}")
@@ -396,26 +669,53 @@ class FeatureManager(
     fun disable(id: FeatureId, note: String): JSONObject {
         val r = record(id)
         val spec = specs[id]
+        val sharedTargets = sharedTargetsOf(id)
+        val exclusiveMounts = r.mounts.filter { it.target !in sharedTargets }
+        val sharedMounts = r.mounts.filter { it.target in sharedTargets }
         val mounted = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
         pendingApply.remove(id)
         toVerify.remove(id)
         val errors = mutableListOf<String>()
-        unmountAll(r.mounts, errors)
+        unmountAll(exclusiveMounts, errors)
+        val remaining = activeMountedIds(excluding = setOf(id))
+        val recomposed = mutableMapOf<String, ComposedTarget?>()
+        for (m in sharedMounts) {
+            val c = runCatching { buildSharedTarget(m.target, remaining) }
+                .onFailure { errors += "${m.target}: ${it.message}" }
+                .getOrNull()
+            recomposed[m.target] = c
+            runCatching { swapMount(m.target, m.namespaces, c?.payload, c?.payloadSha256) }
+                .onFailure { errors += "${it.message}" }
+            for (otherId in remaining) {
+                if (m.target in sharedTargetsOf(otherId)) {
+                    records[otherId] = record(otherId).copy(
+                        mounts = replaceTargetMount(record(otherId).mounts, m.target, c?.mountsByFeature?.get(otherId))
+                    )
+                }
+            }
+        }
         // Not mounted (waiting to be applied): nothing to restart.
         if (spec != null && mounted) {
             runCatching { restart(listOf(spec), false) }.onFailure { errors += "${it.message}" }
             runCatching { watchAll(spec) }
         }
-        for (m in r.mounts) for (ns in m.namespaces) {
+        for (m in exclusiveMounts) for (ns in m.namespaces) {
             val pid = nsPid(ns) ?: continue
             val sha = runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull()
             if (sha != m.stockSha256) errors += "${m.target} is not back to stock in $ns (${sha?.take(16)})"
+        }
+        for (m in sharedMounts) for (ns in m.namespaces) {
+            val pid = nsPid(ns) ?: continue
+            val expected = recomposed[m.target]?.payloadSha256 ?: m.stockSha256
+            val sha = runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull()
+            if (sha != expected) errors += "${m.target} has unexpected hash in $ns (${sha?.take(16)})"
         }
         val wasTrial = r.phase == Phase.TRIAL
         val finalNote = if (errors.isEmpty()) note else "$note; problems: ${errors.joinToString("; ")}"
         records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = finalNote)
         trialCrashes.remove(id)
         FeatureStore.save(records)
+        gcSharedPayloads()
         refreshSupport()
         log("${id.key}: $finalNote")
         if (wasTrial) runCatching { AppBridge.trialEnded(id.key, "rolled_back", finalNote) }
