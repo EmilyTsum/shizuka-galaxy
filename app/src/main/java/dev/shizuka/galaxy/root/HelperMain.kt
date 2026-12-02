@@ -52,6 +52,12 @@ object HelperMain {
     private var pendingDecision: QualityLockController.Decision? = null
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
+    private var lastCodec: ActiveCodec? = null
+    private var lastDecision = QualityLockController.Decision(null, 0, 0)
+    private var lastHalPid: Int? = null
+    private var lastHook: QlockState? = null
+    private var fastLinkRunning = false
+    private val fastLinkRunnable: Runnable = Runnable { fastLinkTick() }
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -108,6 +114,10 @@ object HelperMain {
             log("feature tick failed: $t")
         }
         runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
+        if (link.isObserving() && !fastLinkRunning) {
+            fastLinkRunning = true
+            handler.postDelayed(fastLinkRunnable, LinkObserver.SAMPLE_MS)
+        }
         try {
             val now = Sys.elapsedMs()
             val b = bridge ?: if (now - lastConnectAttempt < RECONNECT_MS) null else {
@@ -117,7 +127,8 @@ object HelperMain {
                     .getOrNull()?.also { bridge = it }
             }
             if (b == null) {
-                writeStatus(null, QualityLockController.Decision(null, 0, 0), null, null)
+                lastCodec = null; lastDecision = QualityLockController.Decision(null, 0, 0); lastHalPid = null; lastHook = null
+                writeStatus(null, lastDecision, null, null)
                 handler.postDelayed(::tick, TICK_MS)
                 return
             }
@@ -169,11 +180,24 @@ object HelperMain {
                     GraphGuard.Action.NONE -> {}
                 }
             }
+            lastCodec = codec; lastDecision = decision; lastHalPid = halPid; lastHook = hook
             writeStatus(codec, decision, halPid, hook)
         } catch (t: Throwable) {
             log("tick failed: $t")
         }
         handler.postDelayed(::tick, TICK_MS)
+    }
+
+    /** Samples the link graph and flushes status.json at 4 Hz while the app is open. */
+    private fun fastLinkTick() {
+        if (!link.isObserving()) {
+            fastLinkRunning = false
+            return
+        }
+        if (runCatching { link.sampleNow() }.getOrDefault(false)) {
+            runCatching { writeStatus(lastCodec, lastDecision, lastHalPid, lastHook) }
+        }
+        handler.postDelayed(fastLinkRunnable, LinkObserver.SAMPLE_MS)
     }
 
     /** "codec": select aptX Adaptive HQ/LL or Lossless at a rate and bit depth for the active device. */

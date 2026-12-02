@@ -56,7 +56,7 @@ developer:
         val json = "--json" in args
         val rest = args.filter { it != "--json" }
         val code = when (rest.firstOrNull()) {
-            "status" -> status(json, "--observe" in rest)
+            "status" -> status(json, "--observe" in rest, "--watch" in rest)
             "version" -> { println(BuildConfig.VERSION_NAME); 0 }
             "dev" -> dev(rest.drop(1))
             "lock" -> lock(rest.drop(1), json)
@@ -72,7 +72,8 @@ developer:
     private fun helperStatus(): JSONObject? =
         HelperMain.STATUS_FILE.takeIf { it.isFile }?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
 
-    private fun status(json: Boolean, observe: Boolean): Int {
+    private fun status(json: Boolean, observe: Boolean, watch: Boolean = false): Int {
+        if (watch && json) return watchStatus(observe)
         if (observe) runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
         val s = ModuleStatus.read()
         val h = helperStatus()
@@ -111,6 +112,44 @@ developer:
         }
         h.optJSONObject("features")?.let { printFeatures(it) }
         return 0
+    }
+
+    /** Streams status JSON lines whenever status.json changes, keeping one root process alive. */
+    private fun watchStatus(observe: Boolean): Int {
+        var lastTouch = 0L
+        var lastModuleCheck = 0L
+        var lastStamp = -1L
+        var lastLine: String? = null
+        var mod = ModuleStatus.read()
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (observe && now - lastTouch >= 2_000L) {
+                runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
+                lastTouch = now
+            }
+            val moduleTick = now - lastModuleCheck >= 1_000L
+            if (moduleTick) {
+                mod = ModuleStatus.read()
+                lastModuleCheck = now
+            }
+            val f = HelperMain.STATUS_FILE
+            val stamp = if (f.isFile) (f.lastModified() shl 20) xor f.length() else 0L
+            if (stamp != lastStamp || moduleTick || lastLine == null) {
+                lastStamp = stamp
+                val line = mod.toJson().put("helper_status", helperStatus() ?: JSONObject.NULL).toString()
+                if (line != lastLine) {
+                    lastLine = line
+                    println(line)
+                    System.out.flush()
+                    if (System.out.checkError()) return 0
+                }
+            }
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                return 0
+            }
+        }
     }
 
     private fun printFeatures(f: JSONObject) {

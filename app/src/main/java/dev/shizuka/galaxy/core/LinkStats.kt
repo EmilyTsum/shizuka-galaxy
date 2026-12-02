@@ -114,7 +114,7 @@ class LinkStats(private val historySize: Int = 120) {
         if (packets.size >= 2 && now - lastPacketS <= FRESH_S) {
             val span = packets.last().first - packets.first().first
             // Bytes after the first packet, over the time they took.
-            if (span >= 0.5) return (packets.drop(1).sumOf { it.second.toLong() } * 8 / span).toLong()
+            if (span >= 0.3) return (packets.drop(1).sumOf { it.second.toLong() } * 8 / span).toLong()
         }
         frameBps.takeIf { now - frameS <= FRESH_S }?.let { return it }
         // Non-split R2 (e.g. HQ 48 kHz, LL 48/44.1 kHz) does not log Left/Right
@@ -174,7 +174,7 @@ class LinkStats(private val historySize: Int = 120) {
     }
 
     companion object {
-        const val WINDOW_S = 2.0
+        const val WINDOW_S = 1.0
         const val FRESH_S = 3.0
         private val CONTEXT = Regex("^([0-9a-f]{4}):[0-9a-f]{2}:")
         private val DISPATCH = Regex("dispatching (?:Left|Right) Enc pkt #\\d+ .*actual_data_len = (\\d+)")

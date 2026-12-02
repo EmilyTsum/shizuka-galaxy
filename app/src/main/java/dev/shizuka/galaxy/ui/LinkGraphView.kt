@@ -13,9 +13,9 @@ import android.view.View
 import dev.shizuka.galaxy.R
 
 /**
- * Two stacked line charts over the last [points] seconds: RSSI (dBm) and the
- * encoder bitrate (kbps, with the encoder's target dashed). Gaps (no value)
- * break the line. Newest on the right.
+ * Two stacked line charts over the last [points] samples (250 ms each = 30 s):
+ * RSSI (dBm) and the encoder bitrate (kbps, with the encoder's target dashed).
+ * Gaps (no value) break the line. Newest on the right.
  */
 class LinkGraphView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     var rssi: List<Int?> = emptyList()

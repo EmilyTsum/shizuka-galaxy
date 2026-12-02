@@ -33,18 +33,27 @@ class LinkObserver(
     private var retryAt = 0L
     private var lastSample = 0L
 
+    /** Whether the app recently requested live link observation. */
+    fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
+        now - REQUEST.lastModified() < LINGER_MS
+
     /** Call from the helper's tick (main looper). */
     fun tick() {
         val now = System.currentTimeMillis()
-        val wanted = now - REQUEST.lastModified() < LINGER_MS
+        val wanted = isObserving(now)
         val running = thread?.isAlive == true
         if (wanted && !running && now >= retryAt) start()
         if (wanted && controllerRssi != null && rssiThread?.isAlive != true) startRssi()
         if (!wanted && (running || rssiThread != null)) stop()
-        if (wanted && now - lastSample >= 1000) {
-            lastSample = now
-            synchronized(lock) { stats.sample(monotonicS()) }
-        }
+        if (wanted) sampleNow(now)
+    }
+
+    /** Appends a history sample when [SAMPLE_MS] has elapsed. Returns true if sampled. */
+    fun sampleNow(now: Long = System.currentTimeMillis()): Boolean {
+        if (!isObserving(now) || now - lastSample < SAMPLE_MS) return false
+        lastSample = now
+        synchronized(lock) { stats.sample(monotonicS()) }
+        return true
     }
 
     /** Whether the quality lock has cut the encoder's feedback link (its RSSI is then the hook's). */
@@ -145,11 +154,12 @@ class LinkObserver(
 
     companion object {
         val REQUEST = File(Paths.STATE_DIR, "observe")
+        const val SAMPLE_MS = 250L
         private const val FARF_DIR = "/data/vendor/audio_dsp"
         private const val DAEMON = "vendor.audioadsprpcd_audiopd"
         private const val LINGER_MS = 12_000L
         private const val RETRY_MS = 30_000L
-        private const val RSSI_POLL_MS = 1_000L
+        private const val RSSI_POLL_MS = 250L
         private const val RUN_SECONDS = 600
     }
 }

@@ -23,7 +23,9 @@ import org.json.JSONObject
 class MainFragment : PreferenceFragmentCompat() {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val poll = Runnable { refresh() }
+    private val retryWatch = Runnable { if (isResumed) startWatch() }
+    @Volatile private var watchProcess: Process? = null
+    @Volatile private var watchThread: Thread? = null
 
     private lateinit var device: Preference
     private lateinit var mode: Preference
@@ -141,30 +143,85 @@ class MainFragment : PreferenceFragmentCompat() {
 
     override fun onResume() {
         super.onResume()
-        refresh(withLevels = true)
+        loadLevels()
+        startWatch()
     }
 
     override fun onPause() {
         super.onPause()
-        main.removeCallbacks(poll)
+        stopWatch()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        stopWatch()
         io.shutdownNow()
     }
 
-    private fun refresh(withLevels: Boolean = false) {
-        main.removeCallbacks(poll)
+    private fun loadLevels() {
         io.execute {
-            // --observe keeps the helper reading the encoder's link state while we are visible.
-            val status = runCatching { RootShell.shizukaJson("status", "--observe") }
-            val settings = if (withLevels || lockSettings.length() == 0) runCatching { RootShell.shizukaJson("lock") }.getOrNull() else null
+            val settings = runCatching { RootShell.shizukaJson("lock") }.getOrNull() ?: return@execute
             main.post {
                 if (!isAdded) return@post
-                settings?.let { lockSettings = it.optJSONObject("quality_lock") ?: JSONObject() }
+                lockSettings = settings.optJSONObject("quality_lock") ?: JSONObject()
+                lockAddress = null // re-apply slider positions on next status frame
+            }
+        }
+    }
+
+    private fun startWatch() {
+        main.removeCallbacks(retryWatch)
+        if (watchThread?.isAlive == true) return
+        val t = Thread({
+            var gotFrame = false
+            var p: Process? = null
+            try {
+                p = RootShell.start("--json", "status", "--observe", "--watch")
+                watchProcess = p
+                p.outputStream.close()
+                p.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        if (watchThread !== Thread.currentThread()) break
+                        val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                        gotFrame = true
+                        main.post { if (isAdded) show(obj) }
+                    }
+                }
+                p.waitFor()
+            } catch (_: Throwable) {
+                // Handled below if still active.
+            } finally {
+                p?.destroy()
+                if (watchProcess === p) watchProcess = null
+                if (watchThread === Thread.currentThread()) {
+                    watchThread = null
+                    main.post {
+                        if (!isAdded) return@post
+                        if (!gotFrame) showNoRoot()
+                        if (isResumed) main.postDelayed(retryWatch, POLL_MS)
+                    }
+                }
+            }
+        }, "status-watch").apply { isDaemon = true }
+        watchThread = t
+        t.start()
+    }
+
+    private fun stopWatch() {
+        main.removeCallbacks(retryWatch)
+        val p = watchProcess
+        watchProcess = null
+        watchThread = null
+        p?.destroy()
+    }
+
+    private fun refresh(withLevels: Boolean = false) {
+        if (withLevels) loadLevels()
+        io.execute {
+            val status = runCatching { RootShell.shizukaJson("status", "--observe") }
+            main.post {
+                if (!isAdded) return@post
                 status.fold(::show, { showNoRoot() })
-                if (isResumed) main.postDelayed(poll, POLL_MS)
             }
         }
     }
