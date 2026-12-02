@@ -35,6 +35,11 @@ class LinkStats(private val historySize: Int = 120) {
     var lossless: Boolean? = null; private set
     private var levelS = Double.NaN
     var rssiDbm: Int? = null; private set
+    /**
+     * Set while the quality lock holds: the hook has cut the feedback link and
+     * sends the encoder a fixed RSSI (-35 dBm) of its own, so RSSI means nothing.
+     */
+    var feedbackCut = false
     private var rssiS = Double.NaN
     private var wifi24: Boolean? = null
     private var qhs: Boolean? = null
@@ -86,8 +91,10 @@ class LinkStats(private val historySize: Int = 120) {
             return
         }
         RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toInt(); rssiS = time; return }
-        R3_RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toDouble().toInt(); rssiS = time }
+        // R3 summary: "raw rssi- N" in dBm ("rssi-" is the smoothed value / 10); 0 = none received.
+        R3_RSSI.find(text)?.let { m -> m.groupValues[1].toInt().takeIf { it != 0 }?.let { rssiDbm = it; rssiS = time } }
         R3_QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
+        R3_WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
         WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return }
         QHS.find(text)?.let { qhs = it.groupValues[1] != "0"; return }
         LINKS.find(text)?.let { btLinks = it.groupValues[1].toInt(); return }
@@ -110,7 +117,7 @@ class LinkStats(private val historySize: Int = 120) {
     fun sample(now: Double = lastS) {
         val streaming = active(now)
         history.addLast(Sample(
-            rssiDbm.takeIf { streaming && now - rssiS <= FRESH_S },
+            rssiDbm.takeIf { streaming && !feedbackCut && now - rssiS <= FRESH_S },
             bitrateBps(now).takeIf { streaming },
             targetBps.takeIf { streaming && now - targetS <= FRESH_S },
         ))
@@ -129,7 +136,8 @@ class LinkStats(private val historySize: Int = 120) {
             .put("level", fresh(level, levelS))
             .put("level_source", fresh(levelSource, levelS))
             .put("lossless", fresh(lossless, levelS))
-            .put("rssi_dbm", fresh(rssiDbm, rssiS))
+            .put("rssi_dbm", if (feedbackCut) JSONObject.NULL else fresh(rssiDbm, rssiS))
+            .put("feedback_cut", feedbackCut)
             .put("wifi_24ghz", wifi24 ?: JSONObject.NULL)
             .put("qhs", qhs ?: JSONObject.NULL)
             .put("bt_links", btLinks ?: JSONObject.NULL)
@@ -153,7 +161,8 @@ class LinkStats(private val historySize: Int = 120) {
         private val RSSI = Regex("the raw RSSI is\\s+(-?\\d+)")
         private val WIFI = Regex("Wi-fi 2\\.4GHz is (\\d+)")
         private val QHS = Regex("QHS support is (\\d+)")
-        private val R3_RSSI = Regex("(?:^|\\| )rssi- (-?[0-9]+(?:\\.[0-9]+)?)")
+        private val R3_WIFI = Regex("Wifi 2\\.4 GHz- (\\d+)")
+        private val R3_RSSI = Regex("raw rssi- (-?\\d+)")
         private val R3_QHS = Regex("(?:^|\\| )QHS- ([01])")
         private val LINKS = Regex("Number of BT links is (\\d+)")
     }

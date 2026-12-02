@@ -52,6 +52,13 @@ class LinkStatsTest {
         val q = "0097:02:  ADSP:[AS]: SPF APTX_ADAPTIVE3_ENC: "
         s.feed(5.0, "$q | Packet- #191 | HQ State- STATE_ENCLEVEL_5_LOSSLESS | Size- 960 | Channels- 2 | Interval- 15.0 | Split-TX- 1")
         s.feed(5.0, "$q | Page Scan- 0 | QHS- 1 | Audio bits/sample - 1 | Detected 16 bit - 0 | Sample rate - 44100")
+        // Locked: no feedback received (raw 0), the smoothed value is the hook's.
+        s.feed(5.0, "$q | qlevel- 5 | raw rssi- 0 | rssi- -3.50 | BT Links- 1 | BLE Links- 0 | Wifi 2.4 GHz- 0 | BLE Scan- 0")
+        assertNull(s.rssiDbm)
+        s.feed(5.1, "$q | qlevel- 4 | raw rssi- -47 | rssi- -4.60 | BT Links- 1 | BLE Links- 0 | Wifi 2.4 GHz- 0 | BLE Scan- 0")
+        assertEquals(-47, s.rssiDbm)
+        s.feedbackCut = true
+        assertTrue(s.toJson().isNull("rssi_dbm"))
         assertEquals(5, s.level)
         assertEquals(true, s.lossless)
         assertEquals("encoder", s.levelSource)

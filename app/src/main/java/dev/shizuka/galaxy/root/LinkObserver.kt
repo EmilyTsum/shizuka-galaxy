@@ -40,6 +40,9 @@ class LinkObserver(moduleDir: File, private val log: (String) -> Unit) {
         }
     }
 
+    /** Whether the quality lock has cut the encoder's feedback link (its RSSI is then the hook's). */
+    fun setFeedbackCut(cut: Boolean) = synchronized(lock) { stats.feedbackCut = cut }
+
     /** The link for status.json, or null when not observing. */
     fun statusJson(): JSONObject? {
         if (thread?.isAlive != true) return null

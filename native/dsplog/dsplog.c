@@ -76,7 +76,7 @@ static int relevant(const char *text) {
         "Packet- #", "HQ State- ", "INIT DONE", "Final bitrate", "Actual Period selected",
         "set to desired value", "dispatching ", "br_level =", "quality level received is ",
         "the raw RSSI is", "Number of BT links is", "Wi-fi 2.4GHz is", "QHS support is",
-        "Sample rate - ",
+        "Sample rate - ", "raw rssi- ",
     };
     if (!(strstr(text, "APTX") || strstr(text, "aptx") ||
           strstr(text, "IMCL_PARAM_ID_BT_SIDEBAND_ENCODER_FEEDBACK") ||

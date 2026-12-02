@@ -118,6 +118,7 @@ object HelperMain {
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
             reloadSettings()
             val decision = controller.decide(codec, settings)
+            link.setFeedbackCut(decision.level > 0)
             if (controller.apply(decision)) log("control ${decision.line} (${decision.mode?.key ?: "none"}, ${codec?.address ?: "no device"})")
             val halPid = RootFiles.systemProperty("init.svc_debug_pid.${profile.audioHalService}").toIntOrNull()
             val hook = halPid?.let { readHook(it) }
