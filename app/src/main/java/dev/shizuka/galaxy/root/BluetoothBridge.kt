@@ -98,6 +98,31 @@ class BluetoothBridge private constructor(private val context: Context, val adap
         if (accepted == false) throw IllegalStateException("Android rejected the codec preference")
     }
 
+    /** Calls disableOptionalCodecs or enableOptionalCodecs on the single active A2DP device. */
+    fun setOptionalCodecs(enabled: Boolean): Boolean {
+        val proxy = a2dp ?: return false
+        val device = (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), BluetoothProfile.A2DP)
+            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()?.singleOrNull()
+            ?.takeIf { it in proxy.connectedDevices } ?: return false
+        val method = if (enabled) "enableOptionalCodecs" else "disableOptionalCodecs"
+        call(proxy, method, arrayOf(BluetoothDevice::class.java), device)
+        return true
+    }
+
+    /**
+     * Nudges Samsung's A2DP stack to re-report selectable codecs when an
+     * earbud-initiated reconnect left mCodecsSelectableCapabilities without
+     * SBC (the mandatory codec), which makes setCodecConfigPreference refuse
+     * every switch. Calling disableOptionalCodecs -> enableOptionalCodecs
+     * bypasses that guard and forces native bta_av_co to re-evaluate all SEPs
+     * and call ReportSourceCodecState without disconnecting A2DP.
+     */
+    fun refreshSelectableCodecs(holdMs: Long = 1000L): Boolean {
+        if (!setOptionalCodecs(false)) return false
+        Thread.sleep(holdMs)
+        return setOptionalCodecs(true)
+    }
+
     fun close() {
         a2dp?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.A2DP, it) } }
         a2dp = null

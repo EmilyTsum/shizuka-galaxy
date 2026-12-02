@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.os.Handler
 import android.os.Looper
 import dev.shizuka.galaxy.BuildConfig
+import dev.shizuka.galaxy.core.AcceptorRecovery
 import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.CodecSwitch
 import dev.shizuka.galaxy.core.DeviceProfile
@@ -49,6 +50,8 @@ object HelperMain {
     private var hookAddress: Long? = null
     private var lastConnectAttempt = Long.MIN_VALUE / 2
     private var pendingDecision: QualityLockController.Decision? = null
+    private val acceptorRecovery = AcceptorRecovery()
+    private var recoveringUntilMs = 0L
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -120,6 +123,16 @@ object HelperMain {
             }
             b.ensureProxy()
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
+            if (switcher.state != CodecSwitch.State.PENDING && A2dpRestart.phoneState() == 0 && acceptorRecovery.step(codec, now)) {
+                log("codec: selectable codecs missing SBC on ${codec?.address}; refreshing optional codecs")
+                recoveringUntilMs = now + 2_500L
+                if (runCatching { b.setOptionalCodecs(false) }.getOrDefault(false)) {
+                    handler.postDelayed({
+                        runCatching { bridge?.setOptionalCodecs(true) }
+                            .onFailure { log("codec: enableOptionalCodecs failed: ${it.message}") }
+                    }, 800L)
+                }
+            }
             switcher.observe(codec, now)?.let {
                 pendingDecision = null
                 log("codec: switch to ${switcher.target} ${it.name.lowercase()}")
@@ -138,7 +151,7 @@ object HelperMain {
             val hook = halPid?.let { readHook(it) }
             link.setDeviceAddress(codec?.address)
             link.setFeedbackCut(decision.level > 0 && hook?.initArmed == true)
-            if (switcher.state != CodecSwitch.State.PENDING) {
+            if (switcher.state != CodecSwitch.State.PENDING && now >= recoveringUntilMs) {
                 when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
                     GraphGuard.Action.RESTART -> {
                         // Rewrite even if unchanged: the file may have been replaced behind our back.

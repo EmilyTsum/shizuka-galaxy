@@ -269,6 +269,26 @@ developer:
             println(state.toJson().toString())
             return 0
         }
+        if (args.firstOrNull() == "refresh-codecs" && args.size == 1) {
+            android.os.Looper.prepareMainLooper()
+            val bridge = dev.shizuka.galaxy.root.BluetoothBridge.connect()
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            fun step(tries: Int) {
+                if (bridge.ensureProxy()) {
+                    println("refreshSelectableCodecs -> ${bridge.refreshSelectableCodecs()}")
+                    bridge.close()
+                    android.os.Looper.getMainLooper().quit()
+                } else if (tries > 20) {
+                    println("A2DP proxy timeout")
+                    android.os.Looper.getMainLooper().quit()
+                } else {
+                    handler.postDelayed({ step(tries + 1) }, 150)
+                }
+            }
+            handler.post { step(0) }
+            android.os.Looper.loop()
+            return 0
+        }
         if (args.firstOrNull() == "rssi" && args.size == 2) {
             android.os.Looper.prepareMainLooper()
             val bridge = dev.shizuka.galaxy.root.BluetoothBridge.connect()
