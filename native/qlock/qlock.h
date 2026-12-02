@@ -26,13 +26,14 @@ struct gpr_alloc {
 #define SHZ_PROFILE_MAGIC "SHZQLP1"
 struct shz_profile {
     char magic[8];
-    uint32_t version;              /* 1 */
+    uint32_t version;              /* 2 */
     uint32_t self_rva;             /* RVA of this struct in the patched library */
     uint32_t spf_fill_return_rva;  /* return address of the SPF-fill acdb_ioctl call */
     uint32_t got_alloc_rva;        /* GOT slot of __gpr_cmd_alloc_ext */
     uint32_t got_free_rva;         /* GOT slot of __gpr_cmd_free */
     uint32_t encoder_sg;           /* subgraph that holds the encoder IMCL link */
-    uint32_t reserved[8];
+    uint32_t graph_port_offset;    /* graph object -> its GPR source port (x28 at the fill call) */
+    uint32_t reserved[7];
 };
 
 /* Status record the root helper reads from the HAL process memory.
@@ -40,7 +41,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 1 */
+    uint32_t abi;                  /* 2 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -48,7 +49,7 @@ struct shz_state {
     uint32_t fill_level;           /* level read from the control file */
     uint32_t fill_expected_rate;   /* rate code read from the control file */
     uint32_t fill_stripped;        /* links removed at the last fill */
-    /* Last encoder INIT that followed a strip. */
+    /* Last encoder INIT (any graph). */
     uint32_t init_rate;
     uint32_t init_mode;
     uint32_t init_r3;
@@ -62,6 +63,16 @@ struct shz_state {
     uint32_t rate_mismatch;        /* INIT rate differed from the expected rate */
     uint32_t last_result;          /* see SHZ_RESULT_* */
     uint64_t last_change_ns;       /* CLOCK_MONOTONIC */
+    /* abi 2: graph association. A fill arms the graph's source port; only an
+     * INIT sent from that port is configured. */
+    uint32_t fill_port;            /* source port of the graph at the last fill */
+    uint32_t inits;                /* encoder INITs seen, armed or not */
+    uint32_t init_port;            /* source port of the last INIT */
+    uint32_t init_ok;              /* last INIT returned 0 with ACK status 0 */
+    uint32_t init_armed;           /* last INIT's graph had its link removed */
+    uint32_t init_level;           /* br_level configured for the last INIT (0 = none) */
+    uint32_t unarmed_inits;        /* INITs while some other port was armed */
+    uint32_t reserved;
 };
 
 #define SHZ_RESULT_NONE 0u

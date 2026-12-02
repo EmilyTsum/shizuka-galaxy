@@ -4,10 +4,12 @@
  * libar-gsl.so PLT entries:
  *
  *  acdb_ioctl                          after the graph's SPF data is filled,
- *                                      remove the encoder's IMCL link
- *  gsl_send_spf_cmd_wait_for_basic_rsp after the encoder INIT is acknowledged,
- *                                      send one SET_CFG with fixed sidebands
- *                                      and the requested br_level
+ *                                      remove the encoder's IMCL link and arm
+ *                                      that graph's GPR source port
+ *  gsl_send_spf_cmd_wait_for_basic_rsp after an encoder INIT from an armed port
+ *                                      is acknowledged, send one SET_CFG with
+ *                                      fixed sidebands and the requested
+ *                                      br_level on the same port
  *  __gpr_cmd_async_send, gsl_signal_set
  *                                      match the ACK to our own wait
  *
@@ -21,6 +23,8 @@
 #include <asm/unistd.h>
 #include "qlock.h"
 #include "control_ack.h"
+
+#define MAX_ARMED 4u
 
 typedef int32_t (*acdb_fn)(uint32_t, const void *, uint32_t, void *, uint32_t);
 typedef int32_t (*basic_fn)(struct gpr_packet **, void *);
@@ -50,10 +54,10 @@ typedef uint32_t (*free_fn)(struct gpr_packet *);
 #define CFG_BODY_BYTES 1832u
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 1u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 2u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
-struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 1u};
+struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
 
 struct wait {
     uint32_t tid;
@@ -63,8 +67,14 @@ struct wait {
 static struct wait waits[MAX_WAITS];
 static uint32_t waits_active;
 static uint32_t lock_word;
-/* Armed by a fill that removed the link; consumed by the next encoder INIT. */
-static uint32_t pending_armed, pending_level, pending_rate;
+/* Graphs whose link was removed, keyed by their GPR source port. Set at the
+ * fill, consumed by the INIT sent from the same port. A refill of the same
+ * port replaces its slot; the oldest slot is reused when all are taken. */
+struct armed {
+    uint32_t port, level, rate, age;
+};
+static struct armed armed[MAX_ARMED];
+static uint32_t armed_count, armed_clock;
 
 /* ---- freestanding helpers ---------------------------------------------- */
 
@@ -140,8 +150,9 @@ static int profile_ok(void)
     for (unsigned i = 0; i < 8; ++i)
         if (shz_profile.magic[i] != magic[i])
             return 0;
-    return shz_profile.version == 1u && shz_profile.self_rva && shz_profile.spf_fill_return_rva &&
-           shz_profile.got_alloc_rva && shz_profile.got_free_rva && shz_profile.encoder_sg;
+    return shz_profile.version == 2u && shz_profile.self_rva && shz_profile.spf_fill_return_rva &&
+           shz_profile.got_alloc_rva && shz_profile.got_free_rva && shz_profile.encoder_sg &&
+           shz_profile.graph_port_offset && shz_profile.graph_port_offset < 0x1000u;
 }
 
 static uintptr_t lib_base(void) { return (uintptr_t)&shz_profile - shz_profile.self_rva; }
@@ -341,6 +352,56 @@ static void expect_from(struct wait *w, void *signal, uint32_t opcode, uint32_t 
     w->expect.destination_domain = dst_domain;
 }
 
+/* ---- armed graphs (caller holds lock) ----------------------------------- */
+
+static void arm(uint32_t port, uint32_t level, uint32_t rate)
+{
+    struct armed *slot = 0;
+    for (unsigned i = 0; i < MAX_ARMED; ++i)
+        if (armed[i].port == port) {
+            slot = &armed[i];
+            break;
+        }
+    if (!slot)
+        for (unsigned i = 0; i < MAX_ARMED; ++i)
+            if (!armed[i].port) {
+                slot = &armed[i];
+                ++armed_count;
+                break;
+            }
+    if (!slot) {
+        slot = &armed[0];
+        for (unsigned i = 1; i < MAX_ARMED; ++i)
+            if (armed[i].age < slot->age)
+                slot = &armed[i];
+    }
+    slot->port = port;
+    slot->level = level;
+    slot->rate = rate;
+    slot->age = ++armed_clock;
+}
+
+static void disarm(uint32_t port)
+{
+    for (unsigned i = 0; i < MAX_ARMED; ++i)
+        if (armed[i].port == port) {
+            zero_bytes(&armed[i], sizeof(armed[i]));
+            --armed_count;
+        }
+}
+
+static int take_armed(uint32_t port, struct armed *out)
+{
+    for (unsigned i = 0; i < MAX_ARMED; ++i)
+        if (armed[i].port == port) {
+            *out = armed[i];
+            zero_bytes(&armed[i], sizeof(armed[i]));
+            --armed_count;
+            return 1;
+        }
+    return 0;
+}
+
 /* ---- SET_CFG ------------------------------------------------------------ */
 
 static uint8_t *put_sideband(uint8_t *p, uint8_t id, uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2)
@@ -362,7 +423,7 @@ static uint8_t *put_sideband(uint8_t *p, uint8_t id, uint8_t len, uint8_t b0, ui
 
 /* Sends the fixed link-quality sidebands and br_level to the encoder through
  * the same owner wait GSL uses, on the INIT's own source port. */
-static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level)
+static int send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level)
 {
     alloc_fn alloc = (alloc_fn)got_entry(shz_profile.got_alloc_rva);
     free_fn release = (free_fn)got_entry(shz_profile.got_free_rva);
@@ -422,12 +483,14 @@ static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, u
         ++shz_state.failed;
     shz_state.last_result = clean ? SHZ_RESULT_APPLIED : SHZ_RESULT_CFG_FAILED;
     state_end(seq);
+    return clean;
 }
 
 /* ---- hook entry points (called from gateways.S) ------------------------ */
 
+/* graph: x28 at the profiled call site, the GSL graph object being opened. */
 int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, void *response,
-                 uint32_t response_size, uintptr_t caller, acdb_fn original)
+                 uint32_t response_size, uintptr_t caller, acdb_fn original, uintptr_t graph)
 {
     int32_t rc = original(opcode, command, command_size, response, response_size);
     if (rc || opcode != ACDB_CMD_GET_SPF_DATA || !response || response_size != SPF_RESPONSE_BYTES ||
@@ -436,21 +499,25 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     uintptr_t base = lib_base();
     if (caller < base || caller - base != shz_profile.spf_fill_return_rva)
         return rc;
+    uint32_t port = graph ? *(volatile uint32_t *)(graph + shz_profile.graph_port_offset) : 0u;
     uint32_t level = 0, rate = 0, stripped = 0;
     int have = read_control(&level, &rate);
-    if (have && level) {
+    /* Without the graph's port the INIT cannot be matched: leave it stock. */
+    if (have && level && port) {
         uint32_t actual = get32((const uint8_t *)response + 16);
         uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
         if (spf && actual <= MAX_SPF_BYTES)
             stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg);
     }
     lock();
-    pending_armed = stripped ? 1u : 0u;
-    pending_level = level;
-    pending_rate = rate;
+    if (stripped)
+        arm(port, level, rate);
+    else if (port)
+        disarm(port);
     unlock();
     uint32_t seq = state_begin();
     ++shz_state.fills;
+    shz_state.fill_port = port;
     shz_state.fill_level = have ? level : 0u;
     shz_state.fill_expected_rate = have ? rate : 0u;
     shz_state.fill_stripped = stripped;
@@ -460,7 +527,7 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
 
 int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
 {
-    if (!packet || !*packet || !__atomic_load_n(&pending_armed, __ATOMIC_ACQUIRE))
+    if (!packet || !*packet || (*packet)->opcode != APM_CMD_SET_CFG)
         return original(packet, signal);
     struct init_info info = {0, 0, 0, 0};
     parse_init(*packet, &info);
@@ -471,33 +538,44 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     struct wait w;
     expect_from(&w, signal, pk->opcode, pk->src_port, pk->dst_port, pk->src_domain, pk->dst_domain);
     int slot = wait_add(&w);
-    if (slot < 0)
-        return original(packet, signal);
     int32_t rc = original(packet, signal);
-    w = wait_take(slot);
+    if (slot >= 0)
+        w = wait_take(slot);
+    int init_ok = slot >= 0 && !rc && w.expect.ack == 1u && !w.expect.ack_status;
 
+    struct armed a = {0, 0, 0, 0};
     lock();
-    uint32_t armed = pending_armed, level = pending_level, expected = pending_rate;
-    pending_armed = 0;
+    int matched = take_armed(source, &a);
+    uint32_t others = armed_count;
     unlock();
-    if (!armed)
-        return rc;
+    int send = matched && init_ok && info.rate == a.rate && a.level >= 1u && a.level <= 5u;
 
     uint32_t seq = state_begin();
+    ++shz_state.inits;
+    shz_state.init_port = source;
     shz_state.init_rate = info.rate;
     shz_state.init_mode = info.mode;
     shz_state.init_r3 = info.r3;
-    int init_ok = !rc && w.expect.ack == 1u && !w.expect.ack_status;
-    if (!init_ok)
-        shz_state.last_result = SHZ_RESULT_INIT_FAILED;
-    else if (info.rate != expected) {
-        ++shz_state.rate_mismatch;
-        shz_state.last_result = SHZ_RESULT_RATE_MISMATCH;
+    shz_state.init_ok = (uint32_t)init_ok;
+    shz_state.init_armed = (uint32_t)matched;
+    shz_state.init_level = 0;
+    if (!matched && others)
+        ++shz_state.unarmed_inits;
+    if (matched) {
+        if (!init_ok)
+            shz_state.last_result = SHZ_RESULT_INIT_FAILED;
+        else if (info.rate != a.rate) {
+            ++shz_state.rate_mismatch;
+            shz_state.last_result = SHZ_RESULT_RATE_MISMATCH;
+        }
     }
     state_end(seq);
 
-    if (init_ok && info.rate == expected && level >= 1u && level <= 5u)
-        send_quality_cfg(source, signal, original, level);
+    if (send && send_quality_cfg(source, signal, original, a.level)) {
+        seq = state_begin();
+        shz_state.init_level = a.level;
+        state_end(seq);
+    }
     return rc;
 }
 

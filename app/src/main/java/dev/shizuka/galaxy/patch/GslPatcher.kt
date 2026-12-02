@@ -13,6 +13,8 @@ data class GslProfile(
     val spfFillReturnRva: Long,
     /** Subgraph that holds the encoder IMCL link. */
     val encoderSg: Long,
+    /** Offset of the GPR source port in the graph object that is in x28 at the fill call. */
+    val graphPortOffset: Long,
 )
 
 /**
@@ -178,10 +180,10 @@ object GslPatcher {
         // Fill the payload's profile block.
         val profileSym = psym("shz_profile")
         val profileOff = (segOffsets[1] + profileSym - segs[1].vaddr).toInt()
-        require(profileSym >= segs[1].vaddr && profileSym + 32 <= segs[1].vaddr + segs[1].filesz) {
+        require(profileSym >= segs[1].vaddr && profileSym + 36 <= segs[1].vaddr + segs[1].filesz) {
             "shz_profile is not initialized data"
         }
-        require(String(raw, profileOff, 8, Charsets.US_ASCII) == "SHZQLP1\u0000" && w.getInt(profileOff + 8) == 1) {
+        require(String(raw, profileOff, 8, Charsets.US_ASCII) == "SHZQLP1\u0000" && w.getInt(profileOff + 8) == 2) {
             "payload profile block magic/version"
         }
         w.putInt(profileOff + 12, (profileSym + delta).toInt())
@@ -189,6 +191,7 @@ object GslPatcher {
         w.putInt(profileOff + 20, gotAlloc.toInt())
         w.putInt(profileOff + 24, gotFree.toInt())
         w.putInt(profileOff + 28, profile.encoderSg.toInt())
+        w.putInt(profileOff + 32, profile.graphPortOffset.toInt())
 
         validate(stock, raw, old, edits)
         return Result(raw, Report(

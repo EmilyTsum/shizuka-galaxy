@@ -24,6 +24,7 @@ class GslPatcherTest {
         stockSha256 = "4d7219f3d1e167c29548aebac62d827c17ef88e5f46be4831d9dd1c003caf6bc",
         spfFillReturnRva = 0x24e20,
         encoderSg = 0xb00000abL,
+        graphPortOffset = 0xa4,
     )
 
     @Before
@@ -63,6 +64,7 @@ class GslPatcherTest {
         assertEquals(0x3c570, b.getInt(off + 20))
         assertEquals(0x3c568, b.getInt(off + 24))
         assertEquals(0xb00000ab.toInt(), b.getInt(off + 28))
+        assertEquals(0xa4, b.getInt(off + 32))
         assertEquals("SHZQL01", String(result.bytes, out.fileOffset(r.stateRva, 8), 7, Charsets.US_ASCII))
 
         // Deterministic, so a verified-hash list can describe the result.

@@ -31,6 +31,9 @@ data class DeviceProfile(
         else -> null
     }
 
+    /** Codecs whose INIT the hook sees (encoder 0x43fb): aptX Adaptive (HQ and LL) and Lossless. */
+    fun hookSees(c: ActiveCodec): Boolean = c.type == adaptiveType || c.type == losslessType
+
     companion object {
         fun parse(text: String): DeviceProfile {
             val j = JSONObject(text)

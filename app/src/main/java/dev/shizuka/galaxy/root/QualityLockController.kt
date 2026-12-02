@@ -27,10 +27,10 @@ class QualityLockController(
     fun decide(codec: ActiveCodec?, settings: QualityLockSettings): Decision =
         decide(profile, codec, settings)
 
-    /** Writes the control file when the line changes. Returns true if it wrote. */
-    fun apply(decision: Decision): Boolean {
+    /** Writes the control file when the line changes (or always with [force]). Returns true if it wrote. */
+    fun apply(decision: Decision, force: Boolean = false): Boolean {
         val text = decision.line + "\n"
-        if (text == written && controlFile.isFile) return false
+        if (!force && text == written && controlFile.isFile) return false
         RootFiles.ensureDir(controlFile.parentFile!!, 0b111_101_000, RootFiles.AUDIO_GID, RootFiles.AUDIO_DATA_LABEL)
         RootFiles.writeAtomic(controlFile, text, 0b110_100_000, RootFiles.AUDIO_GID, RootFiles.AUDIO_DATA_LABEL)
         written = text

@@ -29,6 +29,13 @@ data class QlockState(
     val rateMismatch: Long,
     val lastResult: Long,
     val lastChangeNs: Long,
+    val fillPort: Long,
+    val inits: Long,
+    val initPort: Long,
+    val initOk: Boolean,
+    val initArmed: Boolean,
+    val initLevel: Long,
+    val unarmedInits: Long,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
@@ -38,11 +45,15 @@ data class QlockState(
         .put("ack_status", "0x" + ackStatus.toString(16)).put("applied", applied).put("failed", failed)
         .put("rate_mismatch", rateMismatch).put("last_result", RESULTS.getOrElse(lastResult.toInt()) { "$lastResult" })
         .put("last_change_ns", lastChangeNs)
+        .put("fill_port", "0x" + fillPort.toString(16)).put("inits", inits)
+        .put("init_port", "0x" + initPort.toString(16)).put("init_ok", initOk).put("init_armed", initArmed)
+        .put("init_level", initLevel).put("unarmed_inits", unarmedInits)
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val BYTES = 88
+        private const val ABI = 2
+        private const val BYTES = 120
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -72,6 +83,8 @@ data class QlockState(
                     val b = ByteArray(BYTES)
                     mem.seek(address)
                     if (mem.read(b) != BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return null
+                    val head = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+                    if (head.getInt(8) != ABI || head.getInt(12) != BYTES) return null
                     val s = parse(b)
                     if (s.sequence and 1L == 0L) return s
                     Thread.sleep(5)
@@ -89,6 +102,8 @@ data class QlockState(
                 allocRc = u(48), sendRc = w.getInt(52), ack = u(56), ackStatus = u(60),
                 applied = u(64), failed = u(68), rateMismatch = u(72), lastResult = u(76),
                 lastChangeNs = w.getLong(80),
+                fillPort = u(88), inits = u(92), initPort = u(96), initOk = u(100) != 0L,
+                initArmed = u(104) != 0L, initLevel = u(108), unarmedInits = u(112),
             )
         }
     }

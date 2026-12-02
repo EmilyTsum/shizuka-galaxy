@@ -18,10 +18,11 @@ import org.json.JSONObject
  *
  * Every second: read the active A2DP device's codec, pick its quality-lock
  * level from the settings (design #8, #9), write the HAL control file when it
- * changes, and record the hook's SHZQL01 state (design #20) in status.json.
+ * changes, restart the A2DP stream when the open graph missed the setting
+ * (#21, [GraphGuard]), and record the hook's SHZQL01 state (design #20) in
+ * status.json.
  *
- * Not yet: applying features (on-device patching, mounts, trial; #5-#7, #18)
- * and re-selecting the codec after a rate mismatch (#21).
+ * Not yet: applying features (on-device patching, mounts, trial; #5-#7, #18).
  */
 object HelperMain {
     private const val TICK_MS = 1000L
@@ -31,6 +32,7 @@ object HelperMain {
     private lateinit var handler: Handler
     private lateinit var profile: DeviceProfile
     private lateinit var controller: QualityLockController
+    private lateinit var guard: GraphGuard
     private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
     private var settingsStamp = -1L
@@ -51,6 +53,7 @@ object HelperMain {
         }
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
+        guard = GraphGuard(profile)
         handler.post(::tick)
         Looper.loop()
     }
@@ -69,7 +72,25 @@ object HelperMain {
             reloadSettings()
             val decision = controller.decide(codec, settings)
             if (controller.apply(decision)) log("control ${decision.line} (${decision.mode?.key ?: "none"}, ${codec?.address ?: "no device"})")
-            writeStatus(codec, decision)
+            val halPid = RootFiles.systemProperty("init.svc_debug_pid.${profile.audioHalService}").toIntOrNull()
+            val hook = halPid?.let { readHook(it) }
+            when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
+                GraphGuard.Action.RESTART -> {
+                    // Rewrite even if unchanged: the file may have been replaced behind our back.
+                    controller.apply(decision, force = true)
+                    val why = "armed=${hook?.initArmed} level=${hook?.initLevel} rate=${hook?.initRate}"
+                    if (A2dpRestart.phoneState() != 0) {
+                        log("graph missed control ${decision.line} ($why); in a call, not restarting")
+                    } else {
+                        val r = runCatching { A2dpRestart.restart() }
+                        log("graph missed control ${decision.line} ($why); stream restart " +
+                            r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
+                    }
+                }
+                GraphGuard.Action.GIVE_UP -> log("graph still misses control ${decision.line}; not re-selecting again")
+                GraphGuard.Action.NONE -> {}
+            }
+            writeStatus(codec, decision, halPid, hook)
         } catch (t: Throwable) {
             log("tick failed: $t")
         }
@@ -87,9 +108,7 @@ object HelperMain {
         settingsStamp = stamp
     }
 
-    private fun writeStatus(codec: ActiveCodec?, decision: QualityLockController.Decision) {
-        val halPid = RootFiles.systemProperty("init.svc_debug_pid.${profile.audioHalService}").toIntOrNull()
-        val hal = halPid?.let { pid -> readHook(pid) }
+    private fun writeStatus(codec: ActiveCodec?, decision: QualityLockController.Decision, halPid: Int?, hal: QlockState?) {
         val json = JSONObject()
             .put("schema", 1)
             .put("profile", profile.id)
@@ -101,7 +120,9 @@ object HelperMain {
             .put("quality_lock", JSONObject()
                 .put("mode", decision.mode?.key ?: JSONObject.NULL)
                 .put("level", decision.level)
-                .put("rate_code", decision.rateCode))
+                .put("rate_code", decision.rateCode)
+                .put("graph", guard.lastCheck.name.lowercase())
+                .put("restarts", guard.restarts))
             .put("hal_pid", halPid ?: JSONObject.NULL)
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
         val text = json.toString()

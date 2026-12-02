@@ -35,7 +35,9 @@ developer:
   dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so>
              build a quality-lock libar-gsl.so (does not install it)
   dev qlock-state <pid>
-             read the quality lock record from the audio HAL process"""
+             read the quality lock record from the audio HAL process
+  dev a2dp-restart [hold-ms]
+             suspend and resume A2DP so the HAL reopens the stream"""
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -81,7 +83,8 @@ developer:
                 "${dev.getInt("sample_rate_hz")} Hz / ${dev.getInt("bits_per_sample")} bit")
         val q = h.getJSONObject("quality_lock")
         val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
-        println("lock     : $mode, level ${q.getInt("level")}" + if (q.getInt("level") == 0) " (off)" else "")
+        println("lock     : $mode, level ${q.getInt("level")}" + (if (q.getInt("level") == 0) " (off)" else "") +
+            ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}")
         val hook = h.optJSONObject("hal_hook")
         println("hal hook : " + if (hook == null) "not loaded" else
             "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
@@ -137,6 +140,11 @@ developer:
             }
             println(state.toJson().toString())
             return 0
+        }
+        if (args.firstOrNull() == "a2dp-restart" && args.size <= 2) {
+            val (s, r) = dev.shizuka.galaxy.root.A2dpRestart.restart(args.getOrNull(1)?.toLong() ?: 300)
+            println("suspend $s resume $r phone_state ${dev.shizuka.galaxy.root.A2dpRestart.phoneState()}")
+            return if (s == 0 && r == 0) 0 else 1
         }
         if (args.firstOrNull() != "patch-gsl" || args.size != 5) {
             System.err.println("usage: shizuka dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so>")
