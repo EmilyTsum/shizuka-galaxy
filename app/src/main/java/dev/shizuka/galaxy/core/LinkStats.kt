@@ -8,15 +8,13 @@ import org.json.JSONObject
  * The link as the aptX Adaptive encoder sees it, from its DSP log lines
  * (native/dsplog: "<monotonic seconds> <text>", newlines as " | ").
  *
- * - Bitrate: R2 (HQ at 96 kHz, LL): the bytes of the dispatched encoder
- *   packets over the last [WINDOW_S] seconds. R3 (Lossless, HQ 44.1/48):
- *   the per-packet summary's frame budget, Size x Channels x 8 / Interval.
- *   Both are the encoder's output, not over-the-air throughput (offload hides
- *   that from Android).
- * - Level: R3 packet state STATE_ENCLEVEL_n, else the earbuds' br_level
- *   feedback. With the quality lock on, the hook removes the feedback link,
- *   so R2 shows no feedback level and no RSSI then.
- * - RSSI: the feedback's raw RSSI in dBm (about ten a second while unlocked).
+ * - Bitrate: R2 split-TX (HQ 96 kHz): bytes of dispatched encoder packets over
+ *   the last [WINDOW_S] seconds. R3 (Lossless): frame budget Size x Channels x
+ *   8 / Interval. Non-split R2 (HQ 48/44.1 kHz, LL): falls back to the live
+ *   SetBitRate target. All are encoder output, not over-the-air throughput.
+ * - Level: R3 packet state STATE_ENCLEVEL_n, else br_level feedback.
+ * - RSSI: DSP feedback raw RSSI while unlocked; controller raw RSSI (Qualcomm
+ *   HCI OCF 0x3ff) fills in while the quality lock cuts the feedback link.
  *
  * Not thread-safe: the caller serialises [feed], [sample] and [toJson].
  */

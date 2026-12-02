@@ -36,6 +36,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private val rssiLine = line(context.getColor(R.color.graph_rssi))
     private val bitrateLine = line(context.getColor(R.color.graph_bitrate))
     private val targetLine = line(text).apply { alpha = 140; strokeWidth = dp(1.5f); pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f) }
+    private val drawPath = Path()
 
     private fun line(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = c; style = Paint.Style.STROKE; strokeWidth = dp(2f); strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
@@ -93,16 +94,16 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         fun path(series: List<Double?>, p: Paint) {
             val n = points.coerceAtLeast(2)
             val offset = n - series.size
-            val path = Path()
+            drawPath.reset()
             var open = false
             series.forEachIndexed { i, v ->
                 if (v == null) { open = false; return@forEachIndexed }
                 val x = left + (plotRight - left) * (offset + i) / (n - 1)
                 val y = (chartBottom - (chartBottom - chartTop) * ((v - lo) / (hi - lo))).toFloat()
-                if (open) path.lineTo(x, y) else path.moveTo(x, y)
+                if (open) drawPath.lineTo(x, y) else drawPath.moveTo(x, y)
                 open = true
             }
-            c.drawPath(path, p)
+            c.drawPath(drawPath, p)
         }
         dashed?.let { path(it, targetLine) }
         path(values, paint)

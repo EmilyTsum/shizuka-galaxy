@@ -53,17 +53,8 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         val bitrateKbps = intent.getLongExtra("bitrate_kbps", -1L)
         val rssiDbm = intent.getIntExtra("rssi_dbm", Int.MIN_VALUE)
 
-        val codecName = when (codecType) {
-            0 -> "SBC"; 1 -> "AAC"; 2 -> "aptX"; 3 -> "aptX HD"; 4 -> "LDAC"; 5 -> "LC3"; 6 -> "Opus"
-            7 -> when (spec1) {
-                4096L -> "aptX Adaptive HQ"
-                8192L -> "aptX Adaptive LL"
-                else -> "aptX Adaptive"
-            }
-            12 -> "aptX Lossless"; 13 -> "aptX LL"
-            else -> context.getString(R.string.codec_unknown, codecType)
-        }
-        val khz = if (rateHz <= 0) "" else if (rateHz % 1000 == 0) " ${rateHz / 1000} kHz" else " %.1f kHz".format(rateHz / 1000.0)
+        val codecName = CodecLabels.name(context, codecType, spec1)
+        val khz = if (rateHz <= 0) "" else " ${CodecLabels.khz(rateHz)} kHz"
         val levelText = when {
             level >= 0 && lossless -> context.getString(R.string.quality_level_lossless, level)
             level >= 0 && locked -> context.getString(R.string.quality_level_locked, level)

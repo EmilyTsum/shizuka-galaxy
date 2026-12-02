@@ -139,7 +139,7 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         val dump = runCatching {
             val p = ProcessBuilder("/system/bin/dumpsys", "bluetooth_manager").redirectErrorStream(true).start()
             val text = p.inputStream.bufferedReader().readText()
-            p.waitFor(3, TimeUnit.SECONDS)
+            if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroyForcibly()
             text
         }.getOrNull() ?: return null
         val found = parseAclHandle(dump, norm)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.cli
 
+import android.system.Os
 import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.LockMode
@@ -26,9 +27,10 @@ object CliMain {
     private const val USAGE = """usage: shizuka [--json] <command>
 
 commands:
-  status [--observe]
+  status [--observe] [--watch]
              module, helper and codec state; --observe asks the helper to
-             read the encoder's link state (bitrate, level, RSSI) for a while
+             read the encoder's link state (bitrate, level, RSSI) for a while;
+             --watch (with --json) streams status updates as JSON lines
   codec      show the codec and what the earbuds offer
   codec adaptive hq|ll <rate> <bits> | codec lossless hq 44100 16
              ask Android to use that codec and format for the active device
@@ -99,8 +101,10 @@ developer:
                 "${dev.getInt("sample_rate_hz")} Hz / ${dev.getInt("bits_per_sample")} bit")
         val q = h.getJSONObject("quality_lock")
         val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
+        val live = q.optInt("live_updates")
         println("lock     : $mode, level ${q.getInt("level")}" + (if (q.getInt("level") == 0) " (off)" else "") +
-            ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}")
+            ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}" +
+            if (live > 0) ", live $live" else "")
         val hook = h.optJSONObject("hal_hook")
         println("hal hook : " + if (hook == null) "not loaded" else
             "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
@@ -138,7 +142,7 @@ developer:
             }
             // writeAtomic renames a fresh temp file on every write, so st_ino changes every frame
             // without suffering from File.lastModified()'s 1-second resolution.
-            val ino = runCatching { android.system.Os.stat(path).st_ino }.getOrDefault(0L)
+            val ino = runCatching { Os.stat(path).st_ino }.getOrDefault(0L)
             if (ino != lastIno || moduleTick || lastLine == null) {
                 lastIno = ino
                 val line = mod.toJson().put("helper_status", helperStatus() ?: JSONObject.NULL).toString()

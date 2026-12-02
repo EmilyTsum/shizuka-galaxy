@@ -18,7 +18,7 @@ import org.json.JSONObject
  * The main screen (design #10): what is playing and whether the quality lock
  * really took effect, the features with their trials, and the lock levels of
  * the active earbuds. Everything goes through the `shizuka` CLI as root
- * ([RootShell]); the screen polls it while visible.
+ * ([RootShell]); the screen streams status updates from it while visible.
  */
 class MainFragment : PreferenceFragmentCompat() {
     private val io = Executors.newSingleThreadExecutor()
@@ -321,19 +321,8 @@ class MainFragment : PreferenceFragmentCompat() {
     }
 
     private fun codecText(dev: JSONObject): String {
-        val type = dev.optInt("codec_type", -1)
-        val name = when (type) {
-            0 -> "SBC"; 1 -> "AAC"; 2 -> "aptX"; 3 -> "aptX HD"; 4 -> "LDAC"; 5 -> "LC3"; 6 -> "Opus"
-            7 -> when (dev.optLong("codec_specific1")) {
-                4096L -> "aptX Adaptive HQ"
-                8192L -> "aptX Adaptive LL"
-                else -> "aptX Adaptive"
-            }
-            12 -> "aptX Lossless"; 13 -> "aptX Low Latency"
-            else -> getString(R.string.codec_unknown, type)
-        }
-        val rate = dev.optInt("sample_rate_hz")
-        val khz = if (rate % 1000 == 0) "${rate / 1000}" else "%.1f".format(rate / 1000.0)
+        val name = CodecLabels.name(requireContext(), dev.optInt("codec_type", -1), dev.optLong("codec_specific1"))
+        val khz = CodecLabels.khz(dev.optInt("sample_rate_hz"))
         return "$name · $khz kHz / ${dev.optInt("bits_per_sample")} bit"
     }
 
@@ -374,7 +363,7 @@ class MainFragment : PreferenceFragmentCompat() {
         return listOfNotNull(levelText, kbps).joinToString(" · ")
     }
 
-    /** RSSI and bitrate now, and their last two minutes as graphs. */
+    /** RSSI and bitrate now, and their last 20 seconds as 10 Hz graphs. */
     private fun showLink(h: JSONObject?, link: JSONObject?, show: Boolean) {
         linkCategory.isVisible = show
         if (!show) return
@@ -467,7 +456,7 @@ class MainFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun khz(rate: Int) = if (rate % 1000 == 0) "${rate / 1000}" else "%.1f".format(rate / 1000.0)
+    private fun khz(rate: Int) = CodecLabels.khz(rate)
 
     /** aptX Lossless, and aptX Adaptive HQ and LL at each rate, as far as the earbuds offer them. */
     private fun choices(dev: JSONObject): List<Choice> {
