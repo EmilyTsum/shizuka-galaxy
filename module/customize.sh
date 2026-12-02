@@ -50,6 +50,7 @@ say "- 端末: $(getprop ro.product.model) / $PLATFORM" \
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/system/bin/shizuka" 0 2000 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 
 say "- インストール完了。再起動後に Shizuka アプリで機能を有効にしてください" \

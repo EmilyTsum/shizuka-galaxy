@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
@@ -17,5 +19,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Reached by the root helper with `am broadcast`. Only senders holding
+             DUMP (root, shell) can; it only shows or updates a notification. -->
+        <receiver
+            android:name=".ui.TrialReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <!-- The notification's buttons; act through `su`. -->
+        <receiver
+            android:name=".ui.TrialActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

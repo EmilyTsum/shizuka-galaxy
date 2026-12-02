@@ -1,0 +1,52 @@
+#!/system/bin/sh
+# Re-applies confirmed features before the audio HAL starts (design #6).
+# Runs in init's mount namespace. The plan is written by the helper and lists
+# only features the user confirmed; trials are never in it.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+MODDIR=${0%/*}
+STATE=/data/adb/shizuka_galaxy
+PLAN=$STATE/boot-mounts
+GUARD=$STATE/boot-guard
+SKIPPED=$STATE/boot-skipped
+
+[ -f "$MODDIR/disable" ] && exit 0
+[ -s "$PLAN" ] || exit 0
+
+# Boot guard: the helper clears it once a boot has been stable for a minute.
+# Two boots in a row that never got there: leave everything stock.
+n=$(cat "$GUARD" 2>/dev/null)
+case "$n" in '' | *[!0-9]*) n=0 ;; esac
+if [ "$n" -ge 2 ]; then
+  echo "skipped after $n boots that did not become stable" >"$SKIPPED"
+  exit 0
+fi
+echo $((n + 1)) >"$GUARD"
+rm -f "$SKIPPED"
+
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# A feature is mounted only if every file of it still matches: same firmware
+# file as when it was confirmed, same payload.
+bad=" "
+while read -r feature target stock payload digest label; do
+  [ -n "$feature" ] || continue
+  if [ "$(sha "$target")" != "$stock" ]; then
+    echo "$feature: $target changed (firmware update?)" >>"$SKIPPED"
+    bad="$bad$feature "
+  elif [ "$(sha "$payload")" != "$digest" ]; then
+    echo "$feature: payload $payload changed" >>"$SKIPPED"
+    bad="$bad$feature "
+  elif grep -q " $target " /proc/self/mountinfo; then
+    echo "$feature: $target already has a mount" >>"$SKIPPED"
+    bad="$bad$feature "
+  fi
+done <"$PLAN"
+
+while read -r feature target stock payload digest label; do
+  [ -n "$feature" ] || continue
+  case "$bad" in *" $feature "*) continue ;; esac
+  chcon "$label" "$payload" && mount -o bind "$payload" "$target" ||
+    echo "$feature: mounting $target failed" >>"$SKIPPED"
+done <"$PLAN"
+exit 0

@@ -22,7 +22,8 @@ import org.json.JSONObject
  * (#21, [GraphGuard]), and record the hook's SHZQL01 state (design #20) in
  * status.json.
  *
- * Not yet: applying features (on-device patching, mounts, trial; #5-#7, #18).
+ * Features (patching, mounts, trial; #5-#7, #18) are applied by
+ * [FeatureManager] on requests from the CLI, in the same loop.
  */
 object HelperMain {
     private const val TICK_MS = 1000L
@@ -33,12 +34,14 @@ object HelperMain {
     private lateinit var profile: DeviceProfile
     private lateinit var controller: QualityLockController
     private lateinit var guard: GraphGuard
+    private lateinit var features: FeatureManager
     private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
     private var settingsStamp = -1L
     private var lastStatus: String? = null
     private var hookPid = -1
     private var hookAddress: Long? = null
+    private var lastConnectAttempt = Long.MIN_VALUE / 2
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -54,17 +57,29 @@ object HelperMain {
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
         guard = GraphGuard(profile)
+        features = FeatureManager(listOf(QualityLockFeature(moduleDir, profile)), ::log)
+        runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()
     }
 
     private fun tick() {
         try {
-            val b = bridge ?: runCatching { BluetoothBridge.connect() }
-                .onFailure { log("bluetooth not ready: ${it.message}") }
-                .getOrNull()?.also { bridge = it }
+            features.tick()
+        } catch (t: Throwable) {
+            log("feature tick failed: $t")
+        }
+        try {
+            val now = Sys.elapsedMs()
+            val b = bridge ?: if (now - lastConnectAttempt < RECONNECT_MS) null else {
+                lastConnectAttempt = now
+                runCatching { BluetoothBridge.connect() }
+                    .onFailure { log("bluetooth not ready: ${it.message}") }
+                    .getOrNull()?.also { bridge = it }
+            }
             if (b == null) {
-                handler.postDelayed(::tick, RECONNECT_MS)
+                writeStatus(null, QualityLockController.Decision(null, 0, 0), null, null)
+                handler.postDelayed(::tick, TICK_MS)
                 return
             }
             b.ensureProxy()
@@ -87,7 +102,7 @@ object HelperMain {
                             r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
                     }
                 }
-                GraphGuard.Action.GIVE_UP -> log("graph still misses control ${decision.line}; not re-selecting again")
+                GraphGuard.Action.GIVE_UP -> log("graph still misses control ${decision.line}; not restarting again")
                 GraphGuard.Action.NONE -> {}
             }
             writeStatus(codec, decision, halPid, hook)
@@ -125,6 +140,7 @@ object HelperMain {
                 .put("restarts", guard.restarts))
             .put("hal_pid", halPid ?: JSONObject.NULL)
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
+            .put("features", features.statusJson())
         val text = json.toString()
         if (text == lastStatus) return
         lastStatus = text

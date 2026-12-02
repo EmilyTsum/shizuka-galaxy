@@ -8,4 +8,12 @@
     <string name="status_helper_running">Helper: running</string>
     <string name="status_helper_stopped">Helper: stopped</string>
     <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
+    <string name="feature_quality_lock">Quality lock</string>
+    <string name="trial_channel">Feature trials</string>
+    <string name="trial_title">Trying %1$s</string>
+    <string name="trial_text">Play something. If the sound is fine, keep it. Otherwise it is undone automatically.</string>
+    <string name="trial_confirm">Sound is fine, keep it</string>
+    <string name="trial_rollback">Undo now</string>
+    <string name="trial_confirmed">%1$s is on</string>
+    <string name="trial_rolled_back">%1$s was undone</string>
 </resources>

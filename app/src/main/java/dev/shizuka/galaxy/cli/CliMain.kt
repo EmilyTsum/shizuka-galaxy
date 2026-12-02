@@ -2,7 +2,9 @@
 package dev.shizuka.galaxy.cli
 
 import dev.shizuka.galaxy.BuildConfig
+import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.LockMode
+import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.ModuleStatus
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.root.HelperMain
@@ -27,8 +29,12 @@ commands:
   lock       show quality lock settings
   lock <address|active> <hq96|hq48|lossless> <0-5>
              set the lock level for one earbud and mode (0 = off)
-  feature    enable or disable features        (not implemented yet)
-  trial      confirm or roll back a trial      (not implemented yet)
+  feature    list features and their state
+  feature <name> on|off
+             apply (first time: as a trial) or remove a feature; restarts audio
+  trial      show running trials
+  trial confirm|rollback [name]
+             keep a trial feature, or undo it now
   version    print the version
 
 developer:
@@ -48,7 +54,9 @@ developer:
             "version" -> { println(BuildConfig.VERSION_NAME); 0 }
             "dev" -> dev(rest.drop(1))
             "lock" -> lock(rest.drop(1), json)
-            "codec", "feature", "trial" -> {
+            "feature" -> feature(rest.drop(1), json)
+            "trial" -> trial(rest.drop(1), json)
+            "codec" -> {
                 System.err.println("shizuka: '${rest[0]}' is not implemented yet")
                 2
             }
@@ -89,7 +97,83 @@ developer:
         println("hal hook : " + if (hook == null) "not loaded" else
             "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
                 "rate mismatch ${hook.getLong("rate_mismatch")}, failed ${hook.getLong("failed")}")
+        h.optJSONObject("features")?.let { printFeatures(it) }
         return 0
+    }
+
+    private fun printFeatures(f: JSONObject) {
+        for (name in f.keys().asSequence().sorted()) {
+            val x = f.getJSONObject(name)
+            val phase = x.getString("phase")
+            val state = when {
+                phase == "trial" -> "trial, ${x.optLong("trial_remaining_s")} s left (shizuka trial confirm)"
+                phase == "on" -> "on"
+                !x.optBoolean("available") -> "unavailable: ${x.optString("unsupported_reason")}"
+                else -> "off"
+            }
+            println("feature  : $name  $state")
+            if (!x.isNull("note") && phase != "trial") println("           ${x.getString("note")}")
+        }
+    }
+
+    /** Sends a request to the helper, which owns mounts and restarts. */
+    private fun request(body: JSONObject, json: Boolean): Int {
+        if (!ModuleStatus.read().helperRunning) {
+            System.err.println("shizuka: the helper is not running")
+            return 1
+        }
+        val answer = Requests.call(body) ?: run {
+            System.err.println("shizuka: no answer from the helper")
+            return 1
+        }
+        if (json) println(answer.toString()) else println(answer.optString("message"))
+        return if (answer.optBoolean("ok")) 0 else 1
+    }
+
+    private fun feature(args: List<String>, json: Boolean): Int {
+        if (args.isEmpty()) {
+            val f = helperStatus()?.optJSONObject("features") ?: run {
+                System.err.println("shizuka: no feature state yet (is the helper running?)")
+                return 1
+            }
+            if (json) println(f.toString()) else printFeatures(f)
+            return 0
+        }
+        val id = FeatureId.parse(args[0]) ?: run {
+            System.err.println("shizuka: unknown feature '${args[0]}' (${FeatureId.entries.joinToString { it.key }})")
+            return 64
+        }
+        val trialAt = args.indexOf("--trial-seconds")
+        val trialSeconds = if (trialAt >= 0) args.getOrNull(trialAt + 1)?.toIntOrNull() ?: return 64 else null
+        val op = when (args.getOrNull(1)) {
+            "on" -> "enable"
+            "off" -> "disable"
+            else -> { System.err.println("usage: shizuka feature <name> on|off"); return 64 }
+        }
+        val body = JSONObject().put("op", op).put("feature", id.key)
+        trialSeconds?.let { body.put("trial_seconds", it) }
+        return request(body, json)
+    }
+
+    private fun trial(args: List<String>, json: Boolean): Int {
+        val features = helperStatus()?.optJSONObject("features") ?: JSONObject()
+        val inTrial = features.keys().asSequence().filter { features.getJSONObject(it).optString("phase") == "trial" }.toList()
+        if (args.isEmpty()) {
+            if (json) println(JSONObject().put("trials", org.json.JSONArray(inTrial)).toString())
+            else if (inTrial.isEmpty()) println("no trial running")
+            else inTrial.forEach { println("$it: ${features.getJSONObject(it).optLong("trial_remaining_s")} s left") }
+            return 0
+        }
+        val op = when (args[0]) {
+            "confirm" -> "confirm"
+            "rollback" -> "rollback"
+            else -> { System.err.println("usage: shizuka trial confirm|rollback [name]"); return 64 }
+        }
+        val name = args.getOrNull(1) ?: inTrial.singleOrNull() ?: run {
+            System.err.println(if (inTrial.isEmpty()) "shizuka: no trial running" else "shizuka: name one of ${inTrial.joinToString()}")
+            return 1
+        }
+        return request(JSONObject().put("op", op).put("feature", name), json)
     }
 
     private fun lock(args: List<String>, json: Boolean): Int {

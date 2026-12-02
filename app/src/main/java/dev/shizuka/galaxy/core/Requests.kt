@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.core
+
+import java.io.File
+import java.util.UUID
+import org.json.JSONObject
+
+/**
+ * CLI -> helper requests for operations that mount files or restart services.
+ * The helper is the only process that changes mounts, so they never race.
+ * The CLI drops "<id>.req" into the queue and waits for "<id>.res".
+ */
+object Requests {
+    val DIR = File(Paths.STATE_DIR, "requests")
+
+    /** Sends [request] and waits for the helper's answer. Null on timeout. */
+    fun call(request: JSONObject, timeoutMs: Long = 120_000): JSONObject? {
+        RootFiles.ensureDir(DIR, 0b111_000_000)
+        val id = UUID.randomUUID().toString()
+        val res = File(DIR, "$id.res")
+        RootFiles.writeAtomic(File(DIR, "$id.req"), request.toString(), 0b110_000_000)
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (res.isFile) {
+                val answer = JSONObject(res.readText())
+                res.delete()
+                return answer
+            }
+            Thread.sleep(200)
+        }
+        File(DIR, "$id.req").delete()
+        return null
+    }
+
+    /** Pending requests, oldest first. Each is removed once taken. */
+    fun take(): List<Pair<String, JSONObject?>> {
+        val files = DIR.listFiles { f -> f.name.endsWith(".req") }?.sortedBy { it.lastModified() } ?: return emptyList()
+        return files.map { f ->
+            val id = f.name.removeSuffix(".req")
+            val body = runCatching { JSONObject(f.readText()) }.getOrNull()
+            f.delete()
+            id to body
+        }
+    }
+
+    fun answer(id: String, result: JSONObject) {
+        RootFiles.writeAtomic(File(DIR, "$id.res"), result.toString(), 0b110_000_000)
+    }
+}
