@@ -31,13 +31,12 @@ class LinkObserver(
     @Volatile private var rssiThread: Thread? = null
     @Volatile private var deviceAddress: String? = null
     private var retryAt = 0L
-    private var lastSample = 0L
 
     /** Whether the app recently requested live link observation. */
     fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
 
-    /** Call from the helper's tick (main looper). */
+    /** Call from the helper's tick (main looper) to start/stop background readers. */
     fun tick() {
         val now = System.currentTimeMillis()
         val wanted = isObserving(now)
@@ -45,15 +44,12 @@ class LinkObserver(
         if (wanted && !running && now >= retryAt) start()
         if (wanted && controllerRssi != null && rssiThread?.isAlive != true) startRssi()
         if (!wanted && (running || rssiThread != null)) stop()
-        if (wanted) sampleNow(now)
     }
 
-    /** Appends a history sample when [SAMPLE_MS] has elapsed. Returns true if sampled. */
-    fun sampleNow(now: Long = System.currentTimeMillis()): Boolean {
-        if (!isObserving(now) || now - lastSample < SAMPLE_MS) return false
-        lastSample = now
+    /** Appends one history sample at the caller's fixed-rate cadence. */
+    fun sampleOnce() {
+        if (!isObserving()) return
         synchronized(lock) { stats.sample(monotonicS()) }
-        return true
     }
 
     /** Whether the quality lock has cut the encoder's feedback link (its RSSI is then the hook's). */

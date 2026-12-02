@@ -15,6 +15,9 @@ import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,12 +55,13 @@ object HelperMain {
     private var pendingDecision: QualityLockController.Decision? = null
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
-    private var lastCodec: ActiveCodec? = null
-    private var lastDecision = QualityLockController.Decision(null, 0, 0)
-    private var lastHalPid: Int? = null
-    private var lastHook: QlockState? = null
-    private var fastLinkRunning = false
-    private val fastLinkRunnable: Runnable = Runnable { fastLinkTick() }
+    @Volatile private var lastCodec: ActiveCodec? = null
+    @Volatile private var lastDecision = QualityLockController.Decision(null, 0, 0)
+    @Volatile private var lastHalPid: Int? = null
+    @Volatile private var lastHook: QlockState? = null
+    private val statusLock = Any()
+    private val linkSampler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "link-sampler").apply { isDaemon = true } }
+    private var fastLinkTask: ScheduledFuture<*>? = null
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -114,9 +118,11 @@ object HelperMain {
             log("feature tick failed: $t")
         }
         runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
-        if (link.isObserving() && !fastLinkRunning) {
-            fastLinkRunning = true
-            handler.postDelayed(fastLinkRunnable, LinkObserver.SAMPLE_MS)
+        if (link.isObserving() && fastLinkTask == null) {
+            fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
+        } else if (!link.isObserving() && fastLinkTask != null) {
+            fastLinkTask?.cancel(false)
+            fastLinkTask = null
         }
         try {
             val now = Sys.elapsedMs()
@@ -188,16 +194,13 @@ object HelperMain {
         handler.postDelayed(::tick, TICK_MS)
     }
 
-    /** Samples the link graph and flushes status.json at 4 Hz while the app is open. */
+    /** Samples the link graph and flushes status.json at a steady 4 Hz off the main looper. */
     private fun fastLinkTick() {
-        if (!link.isObserving()) {
-            fastLinkRunning = false
-            return
+        if (!link.isObserving()) return
+        runCatching {
+            link.sampleOnce()
+            writeStatus(lastCodec, lastDecision, lastHalPid, lastHook)
         }
-        if (runCatching { link.sampleNow() }.getOrDefault(false)) {
-            runCatching { writeStatus(lastCodec, lastDecision, lastHalPid, lastHook) }
-        }
-        handler.postDelayed(fastLinkRunnable, LinkObserver.SAMPLE_MS)
     }
 
     /** "codec": select aptX Adaptive HQ/LL or Lossless at a rate and bit depth for the active device. */
@@ -254,7 +257,7 @@ object HelperMain {
         settingsStamp = stamp
     }
 
-    private fun writeStatus(codec: ActiveCodec?, decision: QualityLockController.Decision, halPid: Int?, hal: QlockState?) {
+    private fun writeStatus(codec: ActiveCodec?, decision: QualityLockController.Decision, halPid: Int?, hal: QlockState?) = synchronized(statusLock) {
         val json = JSONObject()
             .put("schema", 1)
             .put("profile", profile.id)
@@ -279,7 +282,7 @@ object HelperMain {
             .put("link", link.statusJson() ?: JSONObject.NULL)
             .put("codec_switch", switcher.toJson() ?: JSONObject.NULL)
         val text = json.toString()
-        if (text == lastStatus) return
+        if (text == lastStatus) return@synchronized
         lastStatus = text
         json.put("updated_ms", System.currentTimeMillis())
         RootFiles.writeAtomic(STATUS_FILE, json.toString(2) + "\n", 0b110_000_000)

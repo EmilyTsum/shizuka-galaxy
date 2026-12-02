@@ -114,28 +114,30 @@ developer:
         return 0
     }
 
-    /** Streams status JSON lines whenever status.json changes, keeping one root process alive. */
+    /** Streams status JSON lines whenever status.json is replaced, keeping one root process alive. */
     private fun watchStatus(observe: Boolean): Int {
         var lastTouch = 0L
         var lastModuleCheck = 0L
-        var lastStamp = -1L
+        var lastIno = -1L
         var lastLine: String? = null
         var mod = ModuleStatus.read()
+        val path = HelperMain.STATUS_FILE.path
         while (true) {
             val now = System.currentTimeMillis()
             if (observe && now - lastTouch >= 2_000L) {
                 runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
                 lastTouch = now
             }
-            val moduleTick = now - lastModuleCheck >= 1_000L
+            val moduleTick = now - lastModuleCheck >= 2_000L
             if (moduleTick) {
                 mod = ModuleStatus.read()
                 lastModuleCheck = now
             }
-            val f = HelperMain.STATUS_FILE
-            val stamp = if (f.isFile) (f.lastModified() shl 20) xor f.length() else 0L
-            if (stamp != lastStamp || moduleTick || lastLine == null) {
-                lastStamp = stamp
+            // writeAtomic renames a fresh temp file on every write, so st_ino changes every frame
+            // without suffering from File.lastModified()'s 1-second resolution.
+            val ino = runCatching { android.system.Os.stat(path).st_ino }.getOrDefault(0L)
+            if (ino != lastIno || moduleTick || lastLine == null) {
+                lastIno = ino
                 val line = mod.toJson().put("helper_status", helperStatus() ?: JSONObject.NULL).toString()
                 if (line != lastLine) {
                     lastLine = line
@@ -145,7 +147,7 @@ developer:
                 }
             }
             try {
-                Thread.sleep(150L)
+                Thread.sleep(40L)
             } catch (_: InterruptedException) {
                 return 0
             }
