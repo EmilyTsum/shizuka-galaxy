@@ -14,7 +14,10 @@ echo "$(date +%s)000 post-fs-data.sh: ns $(readlink /proc/self/ns/mnt), init $(r
 [ -f "$MODDIR/disable" ] && exit 0
 # Some root managers run this after boot. By then the files are loaded and the
 # helper re-applies the features itself (with the restarts they need).
+# A soft reboot clears sys.boot_completed, so look at the uptime as well.
 [ "$(getprop sys.boot_completed)" = "1" ] && exit 0
+up=$(cut -d. -f1 /proc/uptime)
+[ "${up:-0}" -gt 90 ] && exit 0
 [ -s "$PLAN" ] || exit 0
 
 # Boot guard: the helper clears it once a boot has been stable for a minute.

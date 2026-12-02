@@ -239,15 +239,17 @@ class FeatureManager(
     private fun apply(id: FeatureId, spec: FeatureSpec, r: FeatureRecord, trialSeconds: Int, reuse: List<FeatureMount>): JSONObject {
         spec.unsupportedReason()?.let { return failOff(id, r, "${id.key} is not supported: $it") }
         spec.notReadyReason()?.let { return failOff(id, r, "${id.key} cannot be applied now: $it") }
+        // A late post-fs-data.sh may have mounted the payloads already; then only the restart is left.
+        val alreadyMounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
         val mounts = try {
-            if (reusable(reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
+            if (alreadyMounted || reusable(reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
         } catch (e: Unsupported) {
             return failOff(id, r, "${id.key} is not supported: ${e.message}")
         } catch (e: Exception) {
             return failOff(id, r, "${id.key} could not be patched: ${e.message}")
         }
         try {
-            mountAll(mounts)
+            if (!alreadyMounted) mountAll(mounts)
             spec.restart(true)
             if (!spec.isLive(mounts)) throw IllegalStateException("the restarted processes did not load the patched files")
             watchAll(spec)

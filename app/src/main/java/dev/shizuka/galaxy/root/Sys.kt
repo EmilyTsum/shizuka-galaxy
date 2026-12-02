@@ -34,8 +34,22 @@ object Sys {
     /** [path] as process [pid] sees it. */
     fun view(pid: Int, path: String) = File("/proc/$pid/root$path")
 
-    fun mountedIn(pid: Int, target: String): Boolean =
-        File("/proc/$pid/mountinfo").readLines().any { it.split(' ').getOrNull(4) == target }
+    /**
+     * Whether [target] is a mount point that process [pid] actually sees. A
+     * mount covered by a later one on a parent directory (e.g. an overlay a
+     * root manager mounts afterwards) is listed in mountinfo but resolves to
+     * nothing, so the mount's device must also be the file's.
+     */
+    fun mountedIn(pid: Int, target: String): Boolean {
+        val dev = runCatching { Os.stat(view(pid, target).path).st_dev }.getOrNull() ?: return false
+        val major = ((dev ushr 8) and 0xfff) or ((dev ushr 32) and 0xfffff000L)
+        val minor = (dev and 0xff) or ((dev ushr 12) and 0xffffff00L)
+        val majMin = "$major:$minor"
+        return File("/proc/$pid/mountinfo").readLines().any {
+            val f = it.split(' ')
+            f.getOrNull(4) == target && f.getOrNull(2) == majMin
+        }
+    }
 
     fun bindIn(pid: Int, source: String, target: String) {
         if (mountedIn(pid, target)) throw IOException("$target already has a mount; another module may be patching it")
