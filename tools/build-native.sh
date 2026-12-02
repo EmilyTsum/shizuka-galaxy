@@ -43,5 +43,9 @@ LOADS=$("$READELF" -lW "$OUT/qlock.elf" | grep -E '^ *LOAD ' | sed -E 's/.* (R E
 # The DSP log reader is an ordinary static executable run by the helper.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror -static -s "$ROOT/native/dsplog/dsplog.c" -o "$OUT/dsplog"
 
+# The live AGM level updater dlopens /vendor/lib64/libagmclient.so at runtime.
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror -s "$ROOT/native/agmlock/agmlock.c" -ldl -o "$OUT/agmlock"
+
 echo "$OUT/qlock.elf"
 echo "$OUT/dsplog"
+echo "$OUT/agmlock"

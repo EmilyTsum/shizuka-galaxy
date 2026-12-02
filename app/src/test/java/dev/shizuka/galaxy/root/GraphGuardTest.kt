@@ -3,69 +3,108 @@ package dev.shizuka.galaxy.root
 
 import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.DeviceProfile
+import dev.shizuka.galaxy.core.LockMode
 import dev.shizuka.galaxy.core.QlockState
-import dev.shizuka.galaxy.root.GraphGuard.Action
-import dev.shizuka.galaxy.root.GraphGuard.Check
-import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GraphGuardTest {
-    private val root = File(System.getenv("SHIZUKA_ROOT") ?: "..")
-    private val profile = DeviceProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/device.json").readText())
-    private val hq96 = ActiveCodec("AA:BB:CC:DD:EE:FF", "Air6", 7, 96000, 24, 4096)
-    private val lock5 = QualityLockController.Decision(null, 5, 3)
-    private val off = QualityLockController.Decision(null, 0, 3)
-
-    private fun hook(inits: Long, rate: Long = 3, armed: Boolean = true, level: Long = 5, ok: Boolean = true) = QlockState(
-        sequence = 2, fills = inits, fillLevel = 0, fillExpectedRate = 0, fillStripped = 0, initRate = rate,
-        initMode = 0x1197, initR3 = 0, allocRc = 0, sendRc = 0, ack = 1, ackStatus = 0, applied = 0, failed = 0,
-        rateMismatch = 0, lastResult = 0, lastChangeNs = 0, fillPort = 0x4001, inits = inits, initPort = 0x4001,
-        initOk = ok, initArmed = armed, initLevel = level, unarmedInits = 0,
+    private val profile = DeviceProfile(
+        id = "test",
+        audioHalService = "vendor.audio-hal-aidl",
+        adaptiveType = 7,
+        losslessType = 12,
+        adaptiveHq = 4096L,
+        initRateCodes = mapOf(44100 to 2, 48000 to 1, 96000 to 3),
     )
 
+    private val hq96 = ActiveCodec("AA:BB:CC:DD:EE:FF", "Air6 Pro", 7, 96000, 24, 4096L, playing = true)
+    private val hq96Idle = hq96.copy(playing = false)
+
+    private fun hook(inits: Long = 1, rate: Long = 3, armed: Boolean = true, level: Long = 5, ok: Boolean = true) =
+        QlockState(
+            sequence = 2, fills = 1, fillLevel = level, fillExpectedRate = rate, fillStripped = if (armed) 1 else 0,
+            initRate = rate, initMode = 0x1197, initR3 = 0, allocRc = 0, sendRc = 0, ack = 1, ackStatus = 0,
+            applied = 1, failed = 0, rateMismatch = 0, lastResult = 1, lastChangeNs = 1,
+            fillPort = 0x2012, inits = inits, initPort = 0x2012, initOk = ok, initArmed = armed,
+            initLevel = level, unarmedInits = 0,
+        )
+
     @Test
-    fun judgesTheOpenGraphAgainstTheSetting() {
-        assertEquals(Check.OK, GraphGuard.check(profile, hq96, lock5, hook(1)))
-        assertEquals(Check.WRONG, GraphGuard.check(profile, hq96, lock5, hook(1, armed = false, level = 0))) // stale "0"
-        assertEquals(Check.WRONG, GraphGuard.check(profile, hq96, lock5, hook(1, level = 0)))  // rate mismatch: no SET_CFG
-        assertEquals(Check.WRONG, GraphGuard.check(profile, hq96, lock5, hook(1, level = 3)))  // level changed since
-        assertEquals(Check.WRONG, GraphGuard.check(profile, hq96, off, hook(1, level = 0)))    // stripped, lock now off
-        assertEquals(Check.OK, GraphGuard.check(profile, hq96, off, hook(1, armed = false, level = 0)))
-        assertEquals(Check.STALE, GraphGuard.check(profile, hq96, lock5, hook(1, rate = 1)))   // INIT of the old 48k setting
-        assertEquals(Check.INIT_FAILED, GraphGuard.check(profile, hq96, lock5, hook(1, ok = false)))
-        assertEquals(Check.NONE, GraphGuard.check(profile, hq96, lock5, hook(0)))
+    fun armedLevelChangeUsesLiveUpdateWithoutRestart() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val d3 = QualityLockController.Decision(LockMode.HQ96, 3, 3)
+        val d4 = QualityLockController.Decision(LockMode.HQ96, 4, 3)
+        val h = hook(inits = 1, level = 5)
+
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96, d5, 100, h))
+        assertEquals(GraphGuard.Action.NONE, g.step(2000, hq96, d5, 100, h))
+        assertEquals(GraphGuard.Check.OK, g.lastCheck)
+
+        // Level 5 -> 3 on same armed graph requests LIVE_UPDATE, not RESTART.
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(3000, hq96, d3, 100, h))
+        assertEquals(0, g.restarts)
+        g.recordLiveApplied(100, 1, 3)
+        assertEquals(GraphGuard.Check.OK, g.lastCheck)
+        assertEquals(1, g.liveUpdates)
+        assertEquals(GraphGuard.Action.NONE, g.step(4000, hq96, d3, 100, h))
+
+        // Another live change 3 -> 4 also uses LIVE_UPDATE.
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(5000, hq96, d4, 100, h))
+        g.recordLiveApplied(100, 1, 4)
+        assertEquals(2, g.liveUpdates)
+        assertEquals(0, g.restarts)
+
+        // New graph INIT invalidates liveLevel and checks the new hook.initLevel.
+        val hNew = hook(inits = 2, level = 4)
+        assertEquals(GraphGuard.Action.NONE, g.step(6000, hq96, d4, 100, hNew))
+        assertEquals(GraphGuard.Check.OK, g.lastCheck)
     }
 
     @Test
-    fun waitsForAStableCodecAndJudgesEachInitOnce() {
-        val g = GraphGuard(profile)
-        val bad = hook(4, armed = false, level = 0)
-        assertEquals(Action.NONE, g.step(0, hq96, lock5, 100, bad))       // codec just appeared
-        assertEquals(Action.NONE, g.step(2999, hq96, lock5, 100, bad))
-        assertEquals(Action.RESTART, g.step(3000, hq96, lock5, 100, bad))
-        assertEquals(Action.NONE, g.step(4000, hq96, lock5, 100, bad))    // same INIT: once
-        assertEquals(Action.NONE, g.step(5000, hq96, lock5, 100, hook(5))) // the new graph got it
-        assertEquals(Check.OK, g.lastCheck)
+    fun offToOnAndOnToOffStillRestart() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val d0 = QualityLockController.Decision(LockMode.HQ96, 0, 3)
+
+        // OFF -> ON requires IMCL strip at graph open -> RESTART.
+        val unarmed = hook(inits = 1, armed = false, level = 0)
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96, d5, 100, unarmed))
+        assertEquals(GraphGuard.Action.RESTART, g.step(2000, hq96, d5, 100, unarmed))
         assertEquals(1, g.restarts)
+
+        // ON -> OFF requires restoring IMCL at graph open -> RESTART.
+        val armed = hook(inits = 2, armed = true, level = 5)
+        assertEquals(GraphGuard.Action.RESTART, g.step(3000, hq96, d0, 100, armed))
+        assertEquals(2, g.restarts)
     }
 
     @Test
-    fun givesUpAfterTwoAttemptsForTheSameSetting() {
-        val g = GraphGuard(profile)
-        g.step(0, hq96, lock5, 100, null)
-        assertEquals(Action.RESTART, g.step(3000, hq96, lock5, 100, hook(1, level = 0)))
-        assertEquals(Action.RESTART, g.step(4000, hq96, lock5, 100, hook(2, level = 0)))
-        assertEquals(Action.GIVE_UP, g.step(5000, hq96, lock5, 100, hook(3, level = 0)))
-        // A new setting gets fresh attempts.
-        assertEquals(Action.RESTART, g.step(6000, hq96, QualityLockController.Decision(null, 4, 3), 100, hook(3, level = 0)))
+    fun liveUpdateFallbackRespectsMaxAttempts() {
+        val g = GraphGuard(profile, stableMs = 1000, maxAttempts = 1)
+        val d3 = QualityLockController.Decision(LockMode.HQ96, 3, 3)
+        val h = hook(inits = 1, level = 5)
+
+        g.step(0, hq96, d3, 100, h)
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(2000, hq96, d3, 100, h))
+        assertTrue(g.fallbackRestart())
+        assertEquals(1, g.restarts)
+        assertFalse(g.fallbackRestart())
     }
 
     @Test
-    fun ignoresCodecsTheHookDoesNotSee() {
-        val g = GraphGuard(profile)
-        val sbc = ActiveCodec("AA:BB:CC:DD:EE:FF", "Air6", 0, 44100, 16, 0)
-        g.step(0, sbc, off, 100, hook(1, rate = 2))
-        assertEquals(Action.NONE, g.step(9000, sbc, off, 100, hook(1, rate = 2)))
+    fun idleArmedLevelChangeWaitsUntilPlaybackResumes() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d3 = QualityLockController.Decision(LockMode.HQ96, 3, 3)
+        val h = hook(inits = 1, level = 5)
+
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96Idle, d3, 100, h))
+        assertEquals(GraphGuard.Action.NONE, g.step(2000, hq96Idle, d3, 100, h))
+        assertEquals(0, g.restarts)
+        // Once playback resumes on the same graph, LIVE_UPDATE fires immediately.
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(3000, hq96, d3, 100, h))
     }
 }

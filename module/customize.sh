@@ -61,6 +61,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/native/dsplog" 0 0 0700
+set_perm "$MODPATH/native/agmlock" 0 0 0700
 
 say "- インストール完了。再起動後に Shizuka アプリが入るので、そこで機能を有効にしてください" \
     "- Done. The Shizuka app is installed after reboot; enable features there"

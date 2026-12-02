@@ -42,6 +42,7 @@ object HelperMain {
     private lateinit var profile: DeviceProfile
     private lateinit var controller: QualityLockController
     private lateinit var guard: GraphGuard
+    private lateinit var liveLevel: LiveLevelUpdater
     private lateinit var switcher: CodecSwitch
     private lateinit var features: FeatureManager
     private lateinit var link: LinkObserver
@@ -90,6 +91,7 @@ object HelperMain {
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
         guard = GraphGuard(profile)
+        liveLevel = LiveLevelUpdater(moduleDir)
         switcher = CodecSwitch(profile)
         features = FeatureManager(
             listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile), QhsFeature(moduleDir, profile, ::adapter)),
@@ -175,6 +177,24 @@ object HelperMain {
             link.setFeedbackCut(decision.level > 0 && hook?.initArmed == true)
             if (switcher.state != CodecSwitch.State.PENDING && now >= recoveringUntilMs) {
                 when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
+                    GraphGuard.Action.LIVE_UPDATE -> {
+                        controller.apply(decision, force = true)
+                        val res = liveLevel.apply(decision.level)
+                        if (res.applied && halPid != null && hook != null) {
+                            guard.recordLiveApplied(halPid, hook.inits, decision.level)
+                            log("live level ${decision.level} applied (${res.detail})")
+                        } else if (codec?.playing == true) {
+                            if (A2dpRestart.phoneState() != 0) {
+                                log("live level ${decision.level} failed (${res.detail}); in a call, not restarting")
+                            } else if (guard.fallbackRestart()) {
+                                val r = runCatching { A2dpRestart.restart() }
+                                log("live level ${decision.level} failed (${res.detail}); stream restart " +
+                                    r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
+                            }
+                        } else {
+                            log("live level ${decision.level} deferred (${res.detail}); idle, applies on next stream")
+                        }
+                    }
                     GraphGuard.Action.RESTART -> {
                         // Rewrite even if unchanged: the file may have been replaced behind our back.
                         controller.apply(decision, force = true)
@@ -320,7 +340,8 @@ object HelperMain {
                 .put("level", decision.level)
                 .put("rate_code", decision.rateCode)
                 .put("graph", guard.lastCheck.name.lowercase())
-                .put("restarts", guard.restarts))
+                .put("restarts", guard.restarts)
+                .put("live_updates", guard.liveUpdates))
             .put("hal_pid", halPid ?: JSONObject.NULL)
             .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
             .put("features", features.statusJson())
