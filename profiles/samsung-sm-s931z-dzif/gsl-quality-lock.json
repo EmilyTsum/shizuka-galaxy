@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "device": "SM-S931Z",
+  "firmware": "DZIF",
+  "target": "/vendor/lib64/libar-gsl.so",
+  "builds": [
+    {
+      "sha256": "4d7219f3d1e167c29548aebac62d827c17ef88e5f46be4831d9dd1c003caf6bc",
+      "spf_fill_return_rva": "0x24e20",
+      "status": "verified",
+      "note": "Quality lock (native/qlock) checked on device 2026-12-02; patched sha256 54a678ff48d5f14ca8b8895e4f3d22cf1ee299cef2682287190758f099d61419"
+    }
+  ],
+  "encoder_sg": "0xb00000ab",
+  "init_rate_codes": {
+    "44100": 2,
+    "48000": 1,
+    "96000": 3
+  },
+  "init_rate_codes_note": "Read from encoder INIT on device 2026-12-02. 44.1k and 96k quality lock checked with 0x1586 telemetry; 48k code seen, lock not yet measured."
+}

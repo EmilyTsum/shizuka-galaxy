@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Shizuka quality lock: payload appended to the audio HAL's libar-gsl.so. */
+#ifndef SHIZUKA_QLOCK_H
+#define SHIZUKA_QLOCK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* GPR packet header as used by GSL (24 bytes, payload follows). */
+struct gpr_packet {
+    uint32_t header;
+    uint8_t dst_domain, src_domain, client_data, reserved;
+    uint32_t src_port, dst_port, token, opcode;
+};
+
+/* Argument block of __gpr_cmd_alloc_ext. */
+struct gpr_alloc {
+    uint8_t src_domain; uint32_t src_port;
+    uint8_t dst_domain; uint32_t dst_port;
+    uint8_t client_data; uint32_t token, opcode, payload_size;
+    struct gpr_packet **packet;
+};
+
+/* Device constants, filled in by the on-device patcher (see GslPatcher.kt).
+ * The payload never hard-codes library offsets. */
+#define SHZ_PROFILE_MAGIC "SHZQLP1"
+struct shz_profile {
+    char magic[8];
+    uint32_t version;              /* 1 */
+    uint32_t self_rva;             /* RVA of this struct in the patched library */
+    uint32_t spf_fill_return_rva;  /* return address of the SPF-fill acdb_ioctl call */
+    uint32_t got_alloc_rva;        /* GOT slot of __gpr_cmd_alloc_ext */
+    uint32_t got_free_rva;         /* GOT slot of __gpr_cmd_free */
+    uint32_t encoder_sg;           /* subgraph that holds the encoder IMCL link */
+    uint32_t reserved[8];
+};
+
+/* Status record the root helper reads from the HAL process memory.
+ * Writers make `sequence` odd while updating and even when done. */
+#define SHZ_STATE_MAGIC "SHZQL01"
+struct shz_state {
+    char magic[8];
+    uint32_t abi;                  /* 1 */
+    uint32_t bytes;                /* sizeof(struct shz_state) */
+    uint32_t sequence;
+    /* Last graph fill (IMCL link strip). */
+    uint32_t fills;                /* SPF fills seen at the profile call site */
+    uint32_t fill_level;           /* level read from the control file */
+    uint32_t fill_expected_rate;   /* rate code read from the control file */
+    uint32_t fill_stripped;        /* links removed at the last fill */
+    /* Last encoder INIT that followed a strip. */
+    uint32_t init_rate;
+    uint32_t init_mode;
+    uint32_t init_r3;
+    /* Last SET_CFG attempt. */
+    uint32_t alloc_rc;
+    int32_t send_rc;
+    uint32_t ack;                  /* 1 = matching ACK seen */
+    uint32_t ack_status;
+    uint32_t applied;              /* SET_CFG sends with ACK status 0 */
+    uint32_t failed;               /* SET_CFG sends without a clean ACK */
+    uint32_t rate_mismatch;        /* INIT rate differed from the expected rate */
+    uint32_t last_result;          /* see SHZ_RESULT_* */
+    uint64_t last_change_ns;       /* CLOCK_MONOTONIC */
+};
+
+#define SHZ_RESULT_NONE 0u
+#define SHZ_RESULT_APPLIED 1u
+#define SHZ_RESULT_RATE_MISMATCH 2u
+#define SHZ_RESULT_INIT_FAILED 3u
+#define SHZ_RESULT_CFG_FAILED 4u
+
+/* Control file written by the root helper: "<level> <rate code>\n".
+ * level 0 = off, 1..5 = br_level. rate code = INIT sample-rate field. */
+#define SHZ_CONTROL_PATH "/data/vendor/audio/shizuka_galaxy/quality_lock"
+
+#endif

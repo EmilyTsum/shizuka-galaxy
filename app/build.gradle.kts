@@ -35,6 +35,13 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    testOptions {
+        unitTests.all {
+            // Real-library checks run only when the stock file is supplied.
+            it.environment("SHIZUKA_ROOT", rootDir.absolutePath)
+            System.getenv("SHIZUKA_STOCK_GSL")?.let { path -> it.environment("SHIZUKA_STOCK_GSL", path) }
+        }
+    }
     packaging {
         resources.excludes += "META-INF/DEPENDENCIES"
     }
@@ -58,4 +65,5 @@ dependencies {
     implementation(libs.sesl.material)
     implementation(libs.sesl.recyclerview)
     implementation(libs.sesl.preference)
+    testImplementation(libs.junit)
 }

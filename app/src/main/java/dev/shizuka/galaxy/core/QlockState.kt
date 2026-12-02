@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.core
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.json.JSONObject
+
+/**
+ * The quality lock's SHZQL01 record (native/qlock/qlock.h, struct shz_state),
+ * read from the audio HAL's memory. Needs root.
+ */
+data class QlockState(
+    val sequence: Long,
+    val fills: Long,
+    val fillLevel: Long,
+    val fillExpectedRate: Long,
+    val fillStripped: Long,
+    val initRate: Long,
+    val initMode: Long,
+    val initR3: Long,
+    val allocRc: Long,
+    val sendRc: Int,
+    val ack: Long,
+    val ackStatus: Long,
+    val applied: Long,
+    val failed: Long,
+    val rateMismatch: Long,
+    val lastResult: Long,
+    val lastChangeNs: Long,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
+        .put("fill_expected_rate", fillExpectedRate).put("fill_stripped", fillStripped)
+        .put("init_rate", initRate).put("init_mode", "0x" + initMode.toString(16)).put("init_r3", initR3)
+        .put("alloc_rc", "0x" + allocRc.toString(16)).put("send_rc", sendRc).put("ack", ack)
+        .put("ack_status", "0x" + ackStatus.toString(16)).put("applied", applied).put("failed", failed)
+        .put("rate_mismatch", rateMismatch).put("last_result", RESULTS.getOrElse(lastResult.toInt()) { "$lastResult" })
+        .put("last_change_ns", lastChangeNs)
+
+    companion object {
+        private const val LIB = "libar-gsl.so"
+        private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
+        private const val BYTES = 88
+        val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
+
+        /** Finds the record at the start of one of the library's writable mappings. */
+        fun read(pid: Int): QlockState? {
+            val starts = File("/proc/$pid/maps").readLines().mapNotNull { line ->
+                val f = line.split(Regex("\\s+"), limit = 6)
+                if (f.size == 6 && f[1].startsWith("rw") && f[5].endsWith("/$LIB"))
+                    java.lang.Long.parseUnsignedLong(f[0].substringBefore('-'), 16) else null
+            }
+            RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
+                for (start in starts) {
+                    repeat(10) {
+                        val b = ByteArray(BYTES)
+                        mem.seek(start)
+                        if (mem.read(b) != BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return@repeat
+                        val s = parse(b)
+                        if (s.sequence and 1L == 0L) return s
+                        Thread.sleep(5)
+                    }
+                }
+            }
+            return null
+        }
+
+        fun parse(b: ByteArray): QlockState {
+            val w = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            fun u(o: Int) = w.getInt(o).toLong() and 0xffffffffL
+            return QlockState(
+                sequence = u(16), fills = u(20), fillLevel = u(24), fillExpectedRate = u(28),
+                fillStripped = u(32), initRate = u(36), initMode = u(40), initR3 = u(44),
+                allocRc = u(48), sendRc = w.getInt(52), ack = u(56), ackStatus = u(60),
+                applied = u(64), failed = u(68), rateMismatch = u(72), lastResult = u(76),
+                lastChangeNs = w.getLong(80),
+            )
+        }
+    }
+}

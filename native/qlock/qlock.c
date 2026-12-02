@@ -1,0 +1,538 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Shizuka quality lock, running inside the audio HAL through hooks on four
+ * libar-gsl.so PLT entries:
+ *
+ *  acdb_ioctl                          after the graph's SPF data is filled,
+ *                                      remove the encoder's IMCL link
+ *  gsl_send_spf_cmd_wait_for_basic_rsp after the encoder INIT is acknowledged,
+ *                                      send one SET_CFG with fixed sidebands
+ *                                      and the requested br_level
+ *  __gpr_cmd_async_send, gsl_signal_set
+ *                                      match the ACK to our own wait
+ *
+ * No thread, no callback registration, no new GPR port. Freestanding: no libc.
+ * Ported from the relay-free spike (old repo, spike/quality-lock-no-relay).
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <asm/unistd.h>
+#include "qlock.h"
+#include "control_ack.h"
+
+typedef int32_t (*acdb_fn)(uint32_t, const void *, uint32_t, void *, uint32_t);
+typedef int32_t (*basic_fn)(struct gpr_packet **, void *);
+typedef uint32_t (*send_fn)(struct gpr_packet *);
+typedef int32_t (*signal_fn)(void *, uint32_t, int32_t, struct gpr_packet *);
+typedef uint32_t (*alloc_fn)(struct gpr_alloc *);
+typedef uint32_t (*free_fn)(struct gpr_packet *);
+
+#define ACDB_CMD_GET_SPF_DATA 0xacdb0002u
+#define SPF_RESPONSE_BYTES 28u
+#define MAX_SPF_BYTES (1024u * 1024u)
+
+#define APM_MODULE_INSTANCE 1u
+#define APM_PARAM_SUBGRAPH_CONFIG 0x08001001u
+#define APM_PARAM_IMCL_LINKS 0x08001061u
+#define APM_CMD_SET_CFG 0x01001006u
+#define ENCODER_MIID 0x43fbu
+#define IMCL_PEER_MIID 0x4eddu
+#define IMCL_PORT 0xc0000001u
+#define PARAM_ENCODER_INIT 0x08001183u
+#define PARAM_IMCL_SIDEBAND 0x0a001019u
+#define PARAM_SIDEBAND_DATA 0x0800116du
+#define PARAM_BR_LEVEL 0x0800115cu
+#define INIT_PAYLOAD_BYTES 59u
+
+#define MAX_WAITS 16u
+#define CFG_BODY_BYTES 1832u
+
+__attribute__((section(".data.shz_state"), used))
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 1u, .bytes = (uint32_t)sizeof(struct shz_state)};
+
+__attribute__((section(".data.shz_profile"), used))
+struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 1u};
+
+struct wait {
+    uint32_t tid;
+    struct shizuka_control_ack_expect expect;
+};
+
+static struct wait waits[MAX_WAITS];
+static uint32_t waits_active;
+static uint32_t lock_word;
+/* Armed by a fill that removed the link; consumed by the next encoder INIT. */
+static uint32_t pending_armed, pending_level, pending_rate;
+
+/* ---- freestanding helpers ---------------------------------------------- */
+
+static void copy_bytes(void *to, const void *from, size_t n)
+{
+    uint8_t *a = to;
+    const uint8_t *b = from;
+    for (size_t i = 0; i < n; ++i)
+        a[i] = b[i];
+}
+
+static void zero_bytes(void *to, size_t n)
+{
+    volatile uint8_t *a = to;
+    for (size_t i = 0; i < n; ++i)
+        a[i] = 0;
+}
+
+static uint32_t get32(const void *p)
+{
+    const uint8_t *b = p;
+    return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+static uint64_t get64(const void *p)
+{
+    const uint8_t *b = p;
+    return get32(b) | (uint64_t)get32(b + 4) << 32;
+}
+
+static void put32(void *p, uint32_t v)
+{
+    uint8_t *b = p;
+    for (unsigned i = 0; i < 4; ++i)
+        b[i] = (uint8_t)(v >> (8 * i));
+}
+
+static long call6(long nr, long a, long b, long c, long d, long e, long f)
+{
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+    __asm__ __volatile__("svc #0"
+                         : "+r"(x0)
+                         : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                         : "memory", "cc");
+    return x0;
+}
+
+static uint32_t gettid(void) { return (uint32_t)call6(__NR_gettid, 0, 0, 0, 0, 0, 0); }
+
+static uint64_t now_ns(void)
+{
+    int64_t t[2] = {0, 0};
+    if (call6(__NR_clock_gettime, 1, (long)t, 0, 0, 0, 0))
+        return 0;
+    return (uint64_t)t[0] * 1000000000u + (uint64_t)t[1];
+}
+
+static void lock(void)
+{
+    while (__atomic_exchange_n(&lock_word, 1u, __ATOMIC_ACQUIRE)) {
+    }
+}
+
+static void unlock(void) { __atomic_store_n(&lock_word, 0u, __ATOMIC_RELEASE); }
+
+/* ---- profile and status ------------------------------------------------ */
+
+static int profile_ok(void)
+{
+    static const char magic[8] = SHZ_PROFILE_MAGIC;
+    for (unsigned i = 0; i < 8; ++i)
+        if (shz_profile.magic[i] != magic[i])
+            return 0;
+    return shz_profile.version == 1u && shz_profile.self_rva && shz_profile.spf_fill_return_rva &&
+           shz_profile.got_alloc_rva && shz_profile.got_free_rva && shz_profile.encoder_sg;
+}
+
+static uintptr_t lib_base(void) { return (uintptr_t)&shz_profile - shz_profile.self_rva; }
+
+static uintptr_t got_entry(uint32_t rva) { return *(volatile uintptr_t *)(lib_base() + rva); }
+
+/* Writers are serialized by state_lock; readers retry while sequence is odd. */
+static uint32_t state_lock_word;
+
+static uint32_t state_begin(void)
+{
+    while (__atomic_exchange_n(&state_lock_word, 1u, __ATOMIC_ACQUIRE)) {
+    }
+    uint32_t seq = (__atomic_load_n(&shz_state.sequence, __ATOMIC_RELAXED) + 1u) | 1u;
+    __atomic_store_n(&shz_state.sequence, seq, __ATOMIC_RELEASE);
+    return seq;
+}
+
+static void state_end(uint32_t seq)
+{
+    shz_state.last_change_ns = now_ns();
+    __atomic_store_n(&shz_state.sequence, seq + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&state_lock_word, 0u, __ATOMIC_RELEASE);
+}
+
+/* "<level> <rate code>\n", level 0..5. Missing or malformed file = off. */
+static int read_control(uint32_t *level, uint32_t *rate)
+{
+    char b[24];
+    long fd = call6(__NR_openat, AT_FDCWD, (long)SHZ_CONTROL_PATH,
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0, 0, 0);
+    if (fd < 0)
+        return 0;
+    struct stat s;
+    long n = -1;
+    if (call6(__NR_fstat, fd, (long)&s, 0, 0, 0, 0) == 0 && S_ISREG(s.st_mode))
+        n = call6(__NR_read, fd, (long)b, (long)sizeof(b), 0, 0, 0);
+    call6(__NR_close, fd, 0, 0, 0, 0, 0);
+    if (n < 3)
+        return 0;
+    if (b[0] < '0' || b[0] > '5' || b[1] != ' ')
+        return 0;
+    uint32_t r = 0;
+    long i = 2, digits = 0;
+    for (; i < n && b[i] >= '0' && b[i] <= '9'; ++i, ++digits)
+        r = r * 10u + (uint32_t)(b[i] - '0');
+    if (!digits || digits > 9 || (i < n && b[i] != '\n'))
+        return 0;
+    *level = (uint32_t)(b[0] - '0');
+    *rate = r;
+    return 1;
+}
+
+/* ---- graph fill: remove the encoder <-> peer IMCL link ----------------- */
+
+/* Removes the 0x4edd <-> 0x43fb link on port 0xc0000001 from the IMCL link
+ * list of the encoder subgraph. The parameter keeps its original size so the
+ * GRAPH_OPEN payload size GSL already computed stays valid. */
+static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t encoder_sg)
+{
+    uint32_t pos = 0, sg = 0, stripped = 0;
+    while (pos + 16u <= size) {
+        uint32_t miid = get32(spf + pos), pid = get32(spf + pos + 4);
+        uint32_t psize = get32(spf + pos + 8), zero = get32(spf + pos + 12);
+        uint32_t padded = (psize + 7u) & ~7u;
+        if (zero || padded > size - pos - 16u)
+            return stripped;
+        if (miid == APM_MODULE_INSTANCE && pid == APM_PARAM_SUBGRAPH_CONFIG && psize >= 8u &&
+            get32(spf + pos + 16) == 1u)
+            sg = get32(spf + pos + 20);
+        if (sg == encoder_sg && miid == APM_MODULE_INSTANCE && pid == APM_PARAM_IMCL_LINKS &&
+            psize >= 4u && psize <= 512u) {
+            uint8_t *d = spf + pos + 16;
+            uint8_t tmp[512];
+            uint32_t count = get32(d), in = 4u, out = 4u, kept = 0, removed = 0;
+            int ok = 1;
+            for (uint32_t i = 0; i < count && ok; ++i) {
+                if (in + 20u > psize) {
+                    ok = 0;
+                    break;
+                }
+                uint32_t p1 = get32(d + in), t1 = get32(d + in + 4);
+                uint32_t p2 = get32(d + in + 8), t2 = get32(d + in + 12);
+                uint32_t props = get32(d + in + 16), end = in + 20u;
+                for (uint32_t j = 0; j < props; ++j) {
+                    if (end + 8u > psize) {
+                        ok = 0;
+                        break;
+                    }
+                    uint32_t plen = get32(d + end + 4);
+                    end += 8u;
+                    if (plen > psize - end) {
+                        ok = 0;
+                        break;
+                    }
+                    end += plen;
+                }
+                if (!ok)
+                    break;
+                int match = (p1 == IMCL_PEER_MIID && t1 == IMCL_PORT && p2 == ENCODER_MIID && t2 == IMCL_PORT) ||
+                            (p2 == IMCL_PEER_MIID && t2 == IMCL_PORT && p1 == ENCODER_MIID && t1 == IMCL_PORT);
+                if (match) {
+                    ++removed;
+                } else {
+                    copy_bytes(tmp + out, d + in, end - in);
+                    out += end - in;
+                    ++kept;
+                }
+                in = end;
+            }
+            if (ok && in == psize && removed) {
+                put32(tmp, kept);
+                zero_bytes(tmp + out, psize - out);
+                copy_bytes(d, tmp, psize);
+                stripped += removed;
+            }
+        }
+        pos += 16u + padded;
+    }
+    return stripped;
+}
+
+/* ---- encoder INIT ------------------------------------------------------ */
+
+struct init_info {
+    uint32_t found, rate, mode, r3;
+};
+
+static void parse_init(const struct gpr_packet *packet, struct init_info *info)
+{
+    uint32_t total = packet->header >> 8;
+    if (packet->opcode != APM_CMD_SET_CFG || packet->header % 256u != 0x60u || total < 40u || total > 16408u)
+        return;
+    const uint8_t *p = (const uint8_t *)packet + 24;
+    uint32_t bytes = get32(p + 12);
+    if (get32(p) || get32(p + 4) || get32(p + 8) || bytes > total - 40u)
+        return;
+    p += 16;
+    for (uint32_t at = 0; at < bytes;) {
+        if (bytes - at < 16u)
+            return;
+        uint32_t size = get32(p + at + 8);
+        uint64_t step = 16u + (((uint64_t)size + 7u) & ~UINT64_C(7));
+        if (step > bytes - at)
+            return;
+        if (get32(p + at) == ENCODER_MIID && get32(p + at + 4) == PARAM_ENCODER_INIT) {
+            if (info->found || size != INIT_PAYLOAD_BYTES || get32(p + at + 12)) {
+                info->found = 2;
+                return;
+            }
+            const uint8_t *init = p + at + 16;
+            info->found = 1;
+            info->rate = get32(init);
+            info->mode = get32(init + 0x24);
+            info->r3 = init[48] == 1 && (init[49] & 0x82) == 0x82;
+        }
+        at += (uint32_t)step;
+    }
+}
+
+static int wait_add(const struct wait *w)
+{
+    int slot = -1;
+    lock();
+    for (unsigned i = 0; i < MAX_WAITS; ++i)
+        if (!waits[i].tid) {
+            waits[i] = *w;
+            slot = (int)i;
+            break;
+        }
+    if (slot >= 0)
+        __atomic_add_fetch(&waits_active, 1u, __ATOMIC_RELEASE);
+    unlock();
+    return slot;
+}
+
+static struct wait wait_take(int slot)
+{
+    lock();
+    struct wait w = waits[slot];
+    zero_bytes(&waits[slot], sizeof(waits[slot]));
+    __atomic_sub_fetch(&waits_active, 1u, __ATOMIC_RELEASE);
+    unlock();
+    return w;
+}
+
+static void expect_from(struct wait *w, void *signal, uint32_t opcode, uint32_t src, uint32_t dst,
+                        uint8_t src_domain, uint8_t dst_domain)
+{
+    zero_bytes(w, sizeof(*w));
+    w->tid = gettid();
+    w->expect.signal = (uintptr_t)signal;
+    w->expect.opcode = opcode;
+    w->expect.source = src;
+    w->expect.destination = dst;
+    w->expect.source_domain = src_domain;
+    w->expect.destination_domain = dst_domain;
+}
+
+/* ---- SET_CFG ------------------------------------------------------------ */
+
+static uint8_t *put_sideband(uint8_t *p, uint8_t id, uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2)
+{
+    zero_bytes(p, 296);
+    put32(p + 0, ENCODER_MIID);
+    put32(p + 4, PARAM_IMCL_SIDEBAND);
+    put32(p + 8, 276u);
+    put32(p + 16, IMCL_PORT);
+    put32(p + 24, PARAM_SIDEBAND_DATA);
+    put32(p + 28, 260u);
+    p[32] = id;
+    p[33] = len;
+    p[34] = b0;
+    p[35] = b1;
+    p[36] = b2;
+    return p + 296;
+}
+
+/* Sends the fixed link-quality sidebands and br_level to the encoder through
+ * the same owner wait GSL uses, on the INIT's own source port. */
+static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level)
+{
+    alloc_fn alloc = (alloc_fn)got_entry(shz_profile.got_alloc_rva);
+    free_fn release = (free_fn)got_entry(shz_profile.got_free_rva);
+    struct gpr_packet *pkt = 0;
+    struct gpr_alloc req;
+    zero_bytes(&req, sizeof(req));
+    req.src_domain = 3;
+    req.src_port = source;
+    req.dst_domain = 2;
+    req.dst_port = 1;
+    req.opcode = APM_CMD_SET_CFG;
+    req.payload_size = CFG_BODY_BYTES;
+    req.packet = &pkt;
+    uint32_t alloc_rc = alloc ? alloc(&req) : 0xdead0001u;
+    int32_t rc = -1;
+    struct wait w;
+    zero_bytes(&w, sizeof(w));
+    if (!alloc_rc && pkt) {
+        uint8_t *body = (uint8_t *)pkt + 24;
+        zero_bytes(body, CFG_BODY_BYTES);
+        put32(body + 12, CFG_BODY_BYTES - 16u);
+        uint8_t *p = body + 16;
+        p = put_sideband(p, 6, 1, 0xdd, 0, 0); /* RSSI -35 dBm */
+        p = put_sideband(p, 8, 1, 0, 0, 0);    /* Wi-Fi 2.4 GHz off */
+        p = put_sideband(p, 14, 2, 2, 1, 0);   /* QHS supported */
+        p = put_sideband(p, 14, 2, 3, 1, 0);   /* 16-bit audio */
+        p = put_sideband(p, 14, 2, 5, 6, 0);   /* preferred QHS 6 */
+        p = put_sideband(p, 14, 3, 1, 0, 0);   /* no BLE / page scan */
+        put32(p + 0, ENCODER_MIID);
+        put32(p + 4, PARAM_IMCL_SIDEBAND);
+        put32(p + 8, 20u);
+        put32(p + 16, IMCL_PORT);
+        put32(p + 24, PARAM_BR_LEVEL);
+        put32(p + 28, 4u);
+        put32(p + 32, level);
+        expect_from(&w, signal, APM_CMD_SET_CFG, source, 1u, 3u, 2u);
+        int slot = wait_add(&w);
+        if (slot >= 0) {
+            struct gpr_packet *owned = pkt;
+            rc = original(&pkt, signal);
+            if (pkt && pkt == owned && release)
+                (void)release(pkt);
+            w = wait_take(slot);
+        } else if (release) {
+            (void)release(pkt);
+        }
+    }
+    int clean = !alloc_rc && !rc && w.expect.ack == 1u && !w.expect.ack_status;
+    uint32_t seq = state_begin();
+    shz_state.alloc_rc = alloc_rc;
+    shz_state.send_rc = rc;
+    shz_state.ack = w.expect.ack;
+    shz_state.ack_status = w.expect.ack_status;
+    if (clean)
+        ++shz_state.applied;
+    else
+        ++shz_state.failed;
+    shz_state.last_result = clean ? SHZ_RESULT_APPLIED : SHZ_RESULT_CFG_FAILED;
+    state_end(seq);
+}
+
+/* ---- hook entry points (called from gateways.S) ------------------------ */
+
+int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, void *response,
+                 uint32_t response_size, uintptr_t caller, acdb_fn original)
+{
+    int32_t rc = original(opcode, command, command_size, response, response_size);
+    if (rc || opcode != ACDB_CMD_GET_SPF_DATA || !response || response_size != SPF_RESPONSE_BYTES ||
+        !profile_ok())
+        return rc;
+    uintptr_t base = lib_base();
+    if (caller < base || caller - base != shz_profile.spf_fill_return_rva)
+        return rc;
+    uint32_t level = 0, rate = 0, stripped = 0;
+    int have = read_control(&level, &rate);
+    if (have && level) {
+        uint32_t actual = get32((const uint8_t *)response + 16);
+        uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
+        if (spf && actual <= MAX_SPF_BYTES)
+            stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg);
+    }
+    lock();
+    pending_armed = stripped ? 1u : 0u;
+    pending_level = level;
+    pending_rate = rate;
+    unlock();
+    uint32_t seq = state_begin();
+    ++shz_state.fills;
+    shz_state.fill_level = have ? level : 0u;
+    shz_state.fill_expected_rate = have ? rate : 0u;
+    shz_state.fill_stripped = stripped;
+    state_end(seq);
+    return rc;
+}
+
+int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
+{
+    if (!packet || !*packet || !__atomic_load_n(&pending_armed, __ATOMIC_ACQUIRE))
+        return original(packet, signal);
+    struct init_info info = {0, 0, 0, 0};
+    parse_init(*packet, &info);
+    if (info.found != 1)
+        return original(packet, signal);
+    const struct gpr_packet *pk = *packet;
+    uint32_t source = pk->src_port;
+    struct wait w;
+    expect_from(&w, signal, pk->opcode, pk->src_port, pk->dst_port, pk->src_domain, pk->dst_domain);
+    int slot = wait_add(&w);
+    if (slot < 0)
+        return original(packet, signal);
+    int32_t rc = original(packet, signal);
+    w = wait_take(slot);
+
+    lock();
+    uint32_t armed = pending_armed, level = pending_level, expected = pending_rate;
+    pending_armed = 0;
+    unlock();
+    if (!armed)
+        return rc;
+
+    uint32_t seq = state_begin();
+    shz_state.init_rate = info.rate;
+    shz_state.init_mode = info.mode;
+    shz_state.init_r3 = info.r3;
+    int init_ok = !rc && w.expect.ack == 1u && !w.expect.ack_status;
+    if (!init_ok)
+        shz_state.last_result = SHZ_RESULT_INIT_FAILED;
+    else if (info.rate != expected) {
+        ++shz_state.rate_mismatch;
+        shz_state.last_result = SHZ_RESULT_RATE_MISMATCH;
+    }
+    state_end(seq);
+
+    if (init_ok && info.rate == expected && level >= 1u && level <= 5u)
+        send_quality_cfg(source, signal, original, level);
+    return rc;
+}
+
+uint32_t shz_send(struct gpr_packet *packet, send_fn original)
+{
+    if (packet && __atomic_load_n(&waits_active, __ATOMIC_ACQUIRE)) {
+        uint32_t tid = gettid();
+        lock();
+        for (unsigned i = 0; i < MAX_WAITS; ++i) {
+            struct wait *w = &waits[i];
+            if (w->tid == tid && packet->opcode == w->expect.opcode && packet->src_port == w->expect.source &&
+                packet->dst_port == w->expect.destination && packet->src_domain == w->expect.source_domain &&
+                packet->dst_domain == w->expect.destination_domain) {
+                w->expect.token = packet->token;
+                w->expect.sent = 1;
+                break;
+            }
+        }
+        unlock();
+    }
+    return original(packet);
+}
+
+int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original)
+{
+    if (__atomic_load_n(&waits_active, __ATOMIC_ACQUIRE)) {
+        struct shizuka_control_ack_expect *active[MAX_WAITS];
+        size_t count = 0;
+        lock();
+        for (unsigned i = 0; i < MAX_WAITS; ++i)
+            if (waits[i].tid)
+                active[count++] = &waits[i].expect;
+        size_t available = packet && packet->header == 0x2060u ? 32u : 0u;
+        (void)shizuka_control_ack_observe_many(active, count, (uintptr_t)signal, flags, status, packet, available);
+        unlock();
+    }
+    return original(signal, flags, status, packet);
+}
