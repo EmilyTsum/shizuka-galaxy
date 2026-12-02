@@ -21,8 +21,7 @@ import java.io.IOException
  * the moment, Bluetooth off, the Bluetooth process stopped so the HAL closes
  * and the controller powers down even if BLE stays in use, Bluetooth on, the
  * setting back. The controller's feature bits (vendor command 0x1d) show
- * whether it took the NVM. Init-only, so post-fs-data mounts it at boot
- * before the HAL first loads the NVM.
+ * whether it took the NVM. Re-applied by the helper after boot.
  */
 class QhsFeature(
     moduleDir: File,

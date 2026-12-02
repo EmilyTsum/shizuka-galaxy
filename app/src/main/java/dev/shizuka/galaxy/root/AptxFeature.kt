@@ -23,8 +23,9 @@ import org.json.JSONObject
  *
  * Bringing it live: Bluetooth off, restart the audio HAL, stop the Bluetooth
  * process (it is forked again from zygote64 with the mounts), Bluetooth on.
- * Because of the zygote mount it is applied by the helper after boot, never
- * by post-fs-data.
+ * Like every feature it is applied by the helper after boot. Mounting it
+ * before a soft reboot made the restarted system_server take the patched
+ * APK for an update and drop the Bluetooth app's runtime permissions.
  */
 class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec {
     override val id = FeatureId.APTX
@@ -127,7 +128,11 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
             val pid = if (FeatureMount.ZYGOTE in m.namespaces) bt else hal
             if (Sys.sha256(Sys.view(pid, m.target)) != m.payloadSha256) return false
         }
-        return mounts.filter { FeatureMount.ZYGOTE !in it.namespaces }.all { Sys.maps(hal, it.target) }
+        // The libraries the processes run are the payloads, not originals loaded
+        // before a mount (checked when a boot mount is found already in place).
+        return mounts.filter { it.target.endsWith(".so") }.all { m ->
+            Sys.mapsFile(if (FeatureMount.ZYGOTE in m.namespaces) bt else hal, m.target, File(m.payload))
+        }
     }
 
     /**

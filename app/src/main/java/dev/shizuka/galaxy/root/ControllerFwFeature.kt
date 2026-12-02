@@ -20,8 +20,8 @@ import java.io.IOException
  * The firmware is not redistributed (design #7): the user copies the
  * source phone's files into the profile's source directory, and they are
  * checked against the profile's hashes. Both files are bind-mounted in
- * init's namespace only, so a confirmed feature is in post-fs-data's boot
- * plan. Brought live by powering the controller down and up (RadioCycle).
+ * init's namespace, by the helper after boot like every feature. Brought
+ * live by powering the controller down and up (RadioCycle).
  */
 class ControllerFwFeature(
     moduleDir: File,

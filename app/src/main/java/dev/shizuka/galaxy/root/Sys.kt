@@ -87,6 +87,25 @@ object Sys {
         return pidsOf("com.android.bluetooth").firstOrNull { parentPid(it) == z }
     }
 
+    /**
+     * Whether process [pid] maps [file] itself at [path]: the mapping's
+     * device and inode are [file]'s, so a bind mount over [path] made after
+     * the process loaded the original does not count.
+     */
+    fun mapsFile(pid: Int, path: String, file: File): Boolean = runCatching {
+        val st = Os.stat(file.path)
+        val major = ((st.st_dev ushr 8) and 0xfff) or ((st.st_dev ushr 32) and 0xfffff000L)
+        val minor = (st.st_dev and 0xff) or ((st.st_dev ushr 12) and 0xffffff00L)
+        File("/proc/$pid/maps").useLines { lines ->
+            lines.any { l ->
+                if (!l.endsWith(path)) return@any false
+                val f = l.split(Regex(" +"))
+                val dev = f.getOrNull(3)?.split(':') ?: return@any false
+                dev.size == 2 && dev[0].toLong(16) == major && dev[1].toLong(16) == minor && f.getOrNull(4)?.toLongOrNull() == st.st_ino
+            }
+        }
+    }.getOrDefault(false)
+
     fun maps(pid: Int, path: String): Boolean = runCatching {
         File("/proc/$pid/maps").useLines { lines -> lines.any { it.endsWith(path) } }
     }.getOrDefault(false)
