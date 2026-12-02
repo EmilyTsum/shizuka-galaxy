@@ -65,16 +65,20 @@ class BluetoothBridge private constructor(private val context: Context, val adap
         private val SAMPLE_RATES = mapOf(0x1 to 44100, 0x2 to 48000, 0x4 to 88200, 0x8 to 96000, 0x10 to 176400, 0x20 to 192000)
         private val BITS = mapOf(0x1 to 16, 0x2 to 24, 0x4 to 32)
 
-        /** Needs Looper.prepareMainLooper() first. */
-        fun connect(): BluetoothBridge {
+        /** The process-wide system context; ActivityThread.systemMain may run only once. */
+        private val systemContext: Context by lazy {
             val manager = Class.forName("android.os.BluetoothServiceManager")
             Class.forName("android.bluetooth.BluetoothFrameworkInitializer")
                 .getMethod("setBluetoothServiceManager", manager)
                 .invoke(null, manager.getConstructor().newInstance())
             val activityThread = Class.forName("android.app.ActivityThread")
             val thread = activityThread.getMethod("systemMain").invoke(null)
-            val context = (activityThread.getMethod("getSystemContext").invoke(thread) as Context)
-                .createPackageContext("com.android.shell", 0)
+            activityThread.getMethod("getSystemContext").invoke(thread) as Context
+        }
+
+        /** Needs Looper.prepareMainLooper() first. Can be retried (early in boot the package manager may be missing). */
+        fun connect(): BluetoothBridge {
+            val context = systemContext.createPackageContext("com.android.shell", 0)
             val bluetooth = context.getSystemService(BluetoothManager::class.java)
                 ?: throw IllegalStateException("Bluetooth service unavailable")
             val adapter = bluetooth.adapter ?: throw IllegalStateException("Bluetooth adapter unavailable")

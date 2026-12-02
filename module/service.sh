@@ -7,6 +7,8 @@ STATE=/data/adb/shizuka_galaxy
 PKG=dev.shizuka.galaxy
 mkdir -p "$STATE"
 chmod 0700 "$STATE"
+# Some root managers start this twice; /dev is cleared at every boot.
+mkdir /dev/.shizuka_galaxy_service 2>/dev/null || exit 0
 
 until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
@@ -34,6 +36,22 @@ if ! pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.sha256" 2>/dev/null)
   esac
 fi
 
-CLASSPATH="$APK" nohup app_process /system/bin \
-  --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" &
-echo $! >"$STATE/helper.pid"
+echo "$(date +%s)000 service.sh: ns $(readlink /proc/self/ns/mnt), init $(readlink /proc/1/ns/mnt)" >>"$STATE/boot.log"
+
+# The root manager may run this script in a mount namespace without the full
+# /apex and linker config (app_process then fails to link). Run the helper in
+# init's namespace, which is what it manages anyway.
+# The helper exits with 75 when system_server restarts (a soft reboot, which
+# some temporary-root setups do at every boot); start it again then.
+(
+  while :; do
+    CLASSPATH="$APK" nsenter -t 1 -m -- app_process /system/bin \
+      --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" &
+    echo $! >"$STATE/helper.pid"
+    wait $!
+    [ $? = 75 ] || break
+    # Let the new system_server come up before connecting to it again.
+    sleep 20
+    until pm path android >/dev/null 2>&1; do sleep 2; done
+  done
+) </dev/null &

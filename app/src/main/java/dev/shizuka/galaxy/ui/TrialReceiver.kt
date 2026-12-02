@@ -30,18 +30,25 @@ class TrialReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val feature = intent.getStringExtra("feature")?.takeIf { FEATURE.matches(it) } ?: return
+        when (intent.action) {
+            ACTION_STARTED -> showStarted(context, feature, intent.getLongExtra("deadline", 0))
+            ACTION_ENDED -> {
+                val confirmed = intent.getStringExtra("outcome") == "confirmed"
+                manager(context).notify(feature.hashCode(), ended(context, feature, confirmed, intent.getStringExtra("note")))
+            }
+        }
+    }
+
+    private fun manager(context: Context): NotificationManager {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.trial_channel), NotificationManager.IMPORTANCE_HIGH),
         )
-        val id = feature.hashCode()
-        when (intent.action) {
-            ACTION_STARTED -> nm.notify(id, started(context, feature, intent.getLongExtra("deadline", 0)))
-            ACTION_ENDED -> {
-                val confirmed = intent.getStringExtra("outcome") == "confirmed"
-                nm.notify(id, ended(context, feature, confirmed, intent.getStringExtra("note")))
-            }
-        }
+        return nm
+    }
+
+    fun showStarted(context: Context, feature: String, deadline: Long) {
+        manager(context).notify(feature.hashCode(), started(context, feature, deadline))
     }
 
     private fun label(context: Context, feature: String) = when (feature) {

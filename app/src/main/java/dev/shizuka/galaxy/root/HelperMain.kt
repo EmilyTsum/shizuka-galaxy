@@ -12,6 +12,7 @@ import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
 import java.io.File
+import java.io.FileOutputStream
 import org.json.JSONObject
 
 /**
@@ -47,6 +48,15 @@ object HelperMain {
     @JvmStatic
     fun main(args: Array<String>) {
         val moduleDir = File(args.firstOrNull() ?: Paths.MODULE_DIR)
+        // One helper only: two would both mount and restart services.
+        val lock = runCatching {
+            File(Paths.STATE_DIR).mkdirs()
+            FileOutputStream(File(Paths.STATE_DIR, "helper.lock")).channel.tryLock()
+        }.getOrNull()
+        if (lock == null) {
+            log("another shizuka-helper is running; exiting")
+            return
+        }
         log("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir)")
         Looper.prepareMainLooper()
         handler = Handler(Looper.getMainLooper())
@@ -67,7 +77,20 @@ object HelperMain {
         Looper.loop()
     }
 
+    /** Exit code asking service.sh to start a fresh helper. */
+    const val EXIT_RESTART = 75
+    private var systemServer: Int? = null
+
     private fun tick() {
+        // After a soft reboot (some temporary-root setups do one at every boot)
+        // our Binder connections are dead and ActivityThread cannot be set up
+        // twice: exit and let service.sh start a fresh helper.
+        val ss = Sys.pidsOf("system_server").firstOrNull()
+        if (systemServer == null) systemServer = ss
+        if (ss != null && ss != systemServer) {
+            log("system_server restarted ($systemServer -> $ss); restarting the helper")
+            System.exit(EXIT_RESTART)
+        }
         try {
             features.tick()
         } catch (t: Throwable) {

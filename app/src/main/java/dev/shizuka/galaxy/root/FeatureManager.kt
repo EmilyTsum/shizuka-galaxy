@@ -22,8 +22,9 @@ import org.json.JSONObject
  * rolled back after the trial time, at once if a watched process crashes
  * twice, and by a reboot (trials are not re-applied). Confirmed features are
  * re-applied on every boot: init-only ones by post-fs-data.sh before the
- * audio HAL starts, ones with a zygote mount by the helper once Bluetooth is
- * up. Three crashes within two minutes turn them off.
+ * audio HAL starts when the root manager runs it in time, everything else by
+ * the helper once Bluetooth is up. Three crashes within two minutes turn
+ * them off.
  */
 class FeatureManager(
     specs: List<FeatureSpec>,
@@ -50,7 +51,7 @@ class FeatureManager(
     private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()
     private val trialCrashes = mutableMapOf<FeatureId, Int>()
-    /** ON features with a zygote mount, waiting to be re-applied after boot. */
+    /** ON features not mounted at boot, waiting to be re-applied once Bluetooth is up. */
     private val pendingLate = mutableSetOf<FeatureId>()
     private var lateReadySince = 0L
     private val startedElapsed = Sys.elapsedMs()
@@ -72,7 +73,12 @@ class FeatureManager(
             val partial = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
             unmountAll(r.mounts)
             if (partial) specs[id]?.let { s -> runCatching { s.restart(false) } }
-            if (r.phase == Phase.ON && r.mounts.any { !it.bootMountable } && specs[id] != null) {
+            // post-fs-data may not have run before the processes started (or at
+            // all: some root managers run it after boot), so ON features that are
+            // not mounted are re-applied once Bluetooth is up, unless the boot
+            // guard held everything back.
+            val guardTripped = skipped?.contains("did not become stable") == true
+            if (r.phase == Phase.ON && !guardTripped && specs[id] != null) {
                 pendingLate += id
                 records[id] = r.copy(note = "waiting to be re-applied after boot")
                 log("${id.key}: will be re-applied once Bluetooth is up")

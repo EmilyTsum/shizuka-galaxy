@@ -10,7 +10,11 @@ PLAN=$STATE/boot-mounts
 GUARD=$STATE/boot-guard
 SKIPPED=$STATE/boot-skipped
 
+echo "$(date +%s)000 post-fs-data.sh: ns $(readlink /proc/self/ns/mnt), init $(readlink /proc/1/ns/mnt)" >>"$STATE/boot.log"
 [ -f "$MODDIR/disable" ] && exit 0
+# Some root managers run this after boot. By then the files are loaded and the
+# helper re-applies the features itself (with the restarts they need).
+[ "$(getprop sys.boot_completed)" = "1" ] && exit 0
 [ -s "$PLAN" ] || exit 0
 
 # Boot guard: the helper clears it once a boot has been stable for a minute.
@@ -48,5 +52,6 @@ while read -r feature target stock payload digest label; do
   case "$bad" in *" $feature "*) continue ;; esac
   chcon "$label" "$payload" && mount -o bind "$payload" "$target" ||
     echo "$feature: mounting $target failed" >>"$SKIPPED"
+  echo "$(date +%s)000 post-fs-data.sh: $feature $target in init: $(grep -c " $target " /proc/1/mountinfo)" >>"$STATE/boot.log"
 done <"$PLAN"
 exit 0
