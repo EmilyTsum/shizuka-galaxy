@@ -12,7 +12,12 @@ data class ActiveCodec(
     val sampleRateHz: Int,
     val bitsPerSample: Int,
     val specific1: Long,
+    /** What the earbuds offer, as Android lists it (selectable capabilities). */
+    val choices: List<CodecChoice> = emptyList(),
 )
+
+/** One selectable codec: family ("adaptive", "lossless" or the codec's name) and its rates and bit depths. */
+data class CodecChoice(val family: String, val rates: List<Int>, val bits: List<Int>)
 
 /** profiles/<id>/device.json: device-specific codec IDs and INIT rate codes. */
 data class DeviceProfile(

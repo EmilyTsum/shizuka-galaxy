@@ -25,9 +25,13 @@ object RootShell {
         val out = proc.inputStream.bufferedReader().readText()
         val err = proc.errorStream.bufferedReader().readText()
         val code = proc.waitFor()
-        if (code != 0) throw IOException("shizuka exited $code: $err")
+        if (code != 0) {
+            // Requests answer with JSON even when they fail; prefer its message.
+            val message = runCatching { JSONObject(out).optString("message") }.getOrNull()?.ifEmpty { null }
+            throw IOException(message ?: err.trim().ifEmpty { "shizuka exited $code" })
+        }
         return JSONObject(out)
     }
 
-    private val WORD = Regex("[A-Za-z0-9_.-]+")
+    private val WORD = Regex("[A-Za-z0-9_.:-]+")
 }

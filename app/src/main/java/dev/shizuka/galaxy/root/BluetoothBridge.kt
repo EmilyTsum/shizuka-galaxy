@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import dev.shizuka.galaxy.core.ActiveCodec
+import dev.shizuka.galaxy.core.CodecChoice
 import java.lang.reflect.InvocationTargetException
 
 /**
@@ -52,7 +53,49 @@ class BluetoothBridge private constructor(private val context: Context, val adap
             sampleRateHz = SAMPLE_RATES[num("getSampleRate").toInt()] ?: 0,
             bitsPerSample = BITS[num("getBitsPerSample").toInt()] ?: 0,
             specific1 = num("getCodecSpecific1"),
+            choices = runCatching { selectable(status).map { c ->
+                CodecChoice(family(c), flags(c, "getSampleRate", SAMPLE_RATES), flags(c, "getBitsPerSample", BITS))
+            } }.getOrDefault(emptyList()),
         )
+    }
+
+    /**
+     * Asks Android to use aptX Adaptive (HQ or LL) or aptX Lossless at [rate] /
+     * [bits] for the active device (ported from the old module's playback
+     * tool). Android applies it asynchronously; the codec read shows the result.
+     */
+    fun selectCodec(family: String, mode: String, rate: Int, bits: Int) {
+        val proxy = a2dp ?: throw IllegalStateException("A2DP is not connected yet")
+        val device = (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), BluetoothProfile.A2DP)
+            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()?.singleOrNull()
+            ?.takeIf { it in proxy.connectedDevices } ?: throw IllegalStateException("no single active A2DP device")
+        val status = call(proxy, "getCodecStatus", arrayOf(BluetoothDevice::class.java), device)
+            ?: throw IllegalStateException("the device has no codec status")
+        val matches = selectable(status).filter { family(it) == family }
+            .filter { rate in flags(it, "getSampleRate", SAMPLE_RATES) && bits in flags(it, "getBitsPerSample", BITS) }
+        val cap = matches.firstOrNull() ?: throw IllegalArgumentException("the earbuds do not offer $family at $rate Hz / $bits bit")
+        val type = cap.javaClass
+        val builder = Class.forName(type.name + "\$Builder").getConstructor().newInstance()
+        val extended = runCatching { call(cap, "getExtendedCodecType", emptyArray()) }.getOrNull()
+        if (extended != null) {
+            // Keep the vendor codec identity: rebuilding it from the integer type loses it.
+            val setter = builder.javaClass.methods.first {
+                it.name == "setExtendedCodecType" && it.parameterTypes.size == 1 && it.parameterTypes[0].isInstance(extended)
+            }
+            invoke { setter.invoke(builder, extended) }
+        } else {
+            call(builder, "setCodecType", arrayOf(Int::class.javaPrimitiveType!!), call(cap, "getCodecType", emptyArray()))
+        }
+        val int = Int::class.javaPrimitiveType!!
+        call(builder, "setCodecPriority", arrayOf(int), type.getField("CODEC_PRIORITY_HIGHEST").getInt(null))
+        call(builder, "setSampleRate", arrayOf(int), SAMPLE_RATES.entries.first { it.value == rate }.key)
+        call(builder, "setBitsPerSample", arrayOf(int), BITS.entries.first { it.value == bits }.key)
+        call(builder, "setChannelMode", arrayOf(int), type.getField("CHANNEL_MODE_STEREO").getInt(null))
+        val specific1 = if (family == "adaptive") (if (mode == "ll") ADAPTIVE_LL else ADAPTIVE_HQ) else 0L
+        call(builder, "setCodecSpecific1", arrayOf(Long::class.javaPrimitiveType!!), specific1)
+        val config = call(builder, "build", emptyArray())!!
+        val accepted = call(proxy, "setCodecConfigPreference", arrayOf(BluetoothDevice::class.java, config.javaClass), device, config)
+        if (accepted == false) throw IllegalStateException("Android rejected the codec preference")
     }
 
     fun close() {
@@ -61,6 +104,37 @@ class BluetoothBridge private constructor(private val context: Context, val adap
     }
 
     companion object {
+        const val ADAPTIVE_HQ = 4096L
+        const val ADAPTIVE_LL = 8192L
+
+        private fun selectable(status: Any): List<Any> =
+            (call(status, "getCodecsSelectableCapabilities", emptyArray()) as? Iterable<*>)?.filterNotNull() ?: emptyList()
+
+        /** "adaptive", "lossless", or the codec's own name in lower case. */
+        private fun family(codec: Any): String {
+            val name = runCatching {
+                call(codec, "getExtendedCodecType", emptyArray())?.let { call(it, "getCodecName", emptyArray()) as? String }
+            }.getOrNull() ?: runCatching { call(codec, "getCodecName", emptyArray()) as? String }.getOrNull()
+                ?: Regex("codecName[:=]([^,}\\]]+)").find(codec.toString())?.groupValues?.get(1) ?: "codec"
+            val n = name.lowercase().replace(Regex("[^a-z0-9]"), "")
+            return when {
+                "aptxlossless" in n -> "lossless"
+                "aptxadaptive" in n -> "adaptive"
+                else -> n
+            }
+        }
+
+        private fun flags(codec: Any, getter: String, table: Map<Int, Int>): List<Int> {
+            val mask = (call(codec, getter, emptyArray()) as Number).toInt()
+            return table.entries.filter { mask and it.key == it.key }.map { it.value }
+        }
+
+        private inline fun <T> invoke(block: () -> T): T = try {
+            block()
+        } catch (e: InvocationTargetException) {
+            throw (e.cause ?: e)
+        }
+
         // BluetoothCodecConfig flag values.
         private val SAMPLE_RATES = mapOf(0x1 to 44100, 0x2 to 48000, 0x4 to 88200, 0x8 to 96000, 0x10 to 176400, 0x20 to 192000)
         private val BITS = mapOf(0x1 to 16, 0x2 to 24, 0x4 to 32)

@@ -30,6 +30,8 @@ class FeatureManager(
     specs: List<FeatureSpec>,
     private val log: (String) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Requests that are not about features (e.g. "codec"), answered by the helper. */
+    private val otherRequest: (JSONObject) -> JSONObject? = { null },
 ) {
     companion object {
         const val DEFAULT_TRIAL_S = 180
@@ -201,6 +203,7 @@ class FeatureManager(
     }
 
     fun handle(req: JSONObject): JSONObject {
+        if (req.optString("op") == "codec") return otherRequest(req) ?: fail("codec selection is not available")
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
         return when (req.optString("op")) {
             "enable" -> enable(id, req.optInt("trial_seconds", DEFAULT_TRIAL_S))

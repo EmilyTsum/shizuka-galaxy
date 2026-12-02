@@ -1,15 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="status_loading">モジュールの状態を確認しています…</string>
     <string name="status_no_root">Shizuka モジュールに接続できません。root 権限とモジュールのインストールを確認してください。</string>
-    <string name="status_module">モジュール: %1$s</string>
+    <string name="status_no_root_short">root 権限がありません</string>
     <string name="status_not_installed">未インストール</string>
-    <string name="status_helper_running">ヘルパー: 実行中</string>
-    <string name="status_helper_stopped">ヘルパー: 停止中</string>
     <string name="status_old_module">旧版モジュール（s25_aptx_adaptive）が残っています。削除して再起動してください。</string>
+
+    <string name="section_now">現在の状態</string>
+    <string name="now_device">Bluetooth オーディオ</string>
+    <string name="now_no_device">Bluetooth オーディオ機器なし</string>
+    <string name="now_mode">モード</string>
+    <string name="mode_hq">aptX Adaptive HQ・%1$s kHz / %2$d bit</string>
+    <string name="mode_ll">aptX Adaptive LL（低遅延）・%1$s kHz / %2$d bit</string>
+    <string name="mode_lossless">aptX Lossless・%1$s kHz / %2$d bit</string>
+    <string name="mode_other">他のコーデック・タップして aptX を選択</string>
+    <string name="mode_switching">切り替え中…</string>
+    <string name="now_lock">品質固定</string>
+    <string name="now_helper">モジュール</string>
+    <string name="helper_running">%1$s・ヘルパー実行中</string>
+    <string name="helper_stopped">%1$s・ヘルパー停止中</string>
+    <string name="helper_stopped_short">ヘルパー停止中</string>
+    <string name="codec_unknown">コーデック %1$d</string>
+
+    <string name="lock_unknown">不明</string>
+    <string name="lock_feature_off">オフ（機能が有効になっていません）</string>
+    <string name="lock_not_lockable">このコーデックでは使いません</string>
+    <string name="lock_off_for_mode">%1$s はオフ</string>
+    <string name="lock_no_hook">レベル %1$d・オーディオ HAL にフックが読み込まれていません</string>
+    <string name="lock_applied">レベル %1$d・固定中</string>
+    <string name="lock_waiting">レベル %1$d・再生開始時に適用</string>
+    <string name="lock_reopening">レベル %1$d・適用のためストリームを開き直しています</string>
+    <string name="lock_failed">レベル %1$d・適用されていません（%2$s）</string>
+    <string name="lock_details">品質固定の詳細</string>
+    <string name="lock_counts">適用 %1$d 回・レート不一致 %2$d 回・開き直し %3$d 回</string>
+
+    <string name="section_features">機能</string>
     <string name="feature_quality_lock">品質固定</string>
+    <string name="feature_quality_lock_summary">エンコーダの品質レベルを固定し、下がらないようにします</string>
     <string name="feature_aptx">aptX Adaptive</string>
+    <string name="feature_aptx_summary">aptX Adaptive（最大 96 kHz / 24 bit）と aptX Lossless を使えるようにします</string>
     <string name="feature_qhs">QHS</string>
+    <string name="feature_qhs_summary">コントローラの高速リンクを有効にします。Lossless の安定に必要です</string>
+    <string name="feature_working">適用中…Bluetooth オーディオが数秒止まります</string>
+    <string name="feature_pending">オン・Bluetooth が起動したら適用します</string>
+    <string name="feature_unsupported">使えません: %1$s</string>
+    <string name="trial_row_title">%1$s を確定しますか？</string>
+    <string name="trial_row_summary">確定しなければ %1$d:%2$02d 後に自動で元に戻ります</string>
+    <string name="toggle_on_title">%1$s をオンにしますか？</string>
+    <string name="toggle_off_title">%1$s をオフにしますか？</string>
+    <string name="toggle_on_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。初回は試用として適用されます。音に問題がなければ確定してください。確定しなければ自動で元に戻ります。</string>
+    <string name="toggle_off_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。</string>
+    <string name="toggle_on">オンにする</string>
+    <string name="toggle_off">オフにする</string>
+
+    <string name="section_levels">品質固定のレベル</string>
+    <string name="section_levels_for">品質固定のレベル・%1$s</string>
+    <string name="level_hq96">aptX Adaptive 96 kHz</string>
+    <string name="level_hq48">aptX Adaptive 48 kHz</string>
+    <string name="level_lossless">aptX Lossless</string>
+    <string name="level_off">オフ</string>
+    <string name="level_n">レベル %1$d</string>
+    <string name="levels_footer">イヤホンとモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフはエンコーダが通常どおり調整します。変更は再生中でもすぐに反映されます。</string>
+    <string name="level_failed">レベルを保存できませんでした</string>
+
     <string name="trial_channel">機能の試用</string>
     <string name="trial_title">%1$s を試用中</string>
     <string name="trial_text">何か再生してみてください。問題なく音が出たら確定してください。確定しなければ自動で元に戻ります。</string>

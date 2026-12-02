@@ -25,7 +25,9 @@ object CliMain {
 
 commands:
   status     module, helper and codec state
-  codec      select codec and format          (not implemented yet)
+  codec      show the codec and what the earbuds offer
+  codec adaptive hq|ll <rate> <bits> | codec lossless hq 44100 16
+             ask Android to use that codec and format for the active device
   lock       show quality lock settings
   lock <address|active> <hq96|hq48|lossless> <0-5>
              set the lock level for one earbud and mode (0 = off)
@@ -56,10 +58,7 @@ developer:
             "lock" -> lock(rest.drop(1), json)
             "feature" -> feature(rest.drop(1), json)
             "trial" -> trial(rest.drop(1), json)
-            "codec" -> {
-                System.err.println("shizuka: '${rest[0]}' is not implemented yet")
-                2
-            }
+            "codec" -> codec(rest.drop(1), json)
             null, "-h", "--help", "help" -> { println(USAGE); 0 }
             else -> { System.err.println("shizuka: unknown command '${rest[0]}'\n\n$USAGE"); 64 }
         }
@@ -175,6 +174,37 @@ developer:
             return 1
         }
         return request(JSONObject().put("op", op).put("feature", name), json)
+    }
+
+    private fun codec(args: List<String>, json: Boolean): Int {
+        if (args.isEmpty()) {
+            val dev = helperStatus()?.optJSONObject("device") ?: run {
+                System.err.println("shizuka: no active A2DP device known to the helper")
+                return 1
+            }
+            if (json) { println(dev.toString()); return 0 }
+            println("${dev.optString("name")} ${dev.optString("address")}: type ${dev.optInt("codec_type")}, " +
+                "${dev.optInt("sample_rate_hz")} Hz / ${dev.optInt("bits_per_sample")} bit, specific1 ${dev.optLong("codec_specific1")}")
+            val choices = dev.optJSONArray("choices") ?: JSONArray()
+            for (i in 0 until choices.length()) {
+                val c = choices.getJSONObject(i)
+                println("  ${c.optString("family")}: ${c.optJSONArray("sample_rates_hz")} Hz, ${c.optJSONArray("bits_per_sample")} bit")
+            }
+            return 0
+        }
+        val usage = "usage: shizuka codec adaptive hq|ll <rate> <bits> | shizuka codec lossless hq 44100 16"
+        if (args.size != 4) { System.err.println(usage); return 64 }
+        val (family, mode) = args[0] to args[1]
+        val rate = args[2].toIntOrNull()
+        val bits = args[3].toIntOrNull()
+        val valid = when (family) {
+            "adaptive" -> mode == "hq" || mode == "ll"
+            "lossless" -> mode == "hq"
+            else -> false
+        }
+        if (!valid || rate == null || bits == null) { System.err.println(usage); return 64 }
+        return request(JSONObject().put("op", "codec").put("family", family).put("mode", mode)
+            .put("sample_rate_hz", rate).put("bits_per_sample", bits), json)
     }
 
     private fun lock(args: List<String>, json: Boolean): Int {

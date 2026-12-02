@@ -1,16 +1,68 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Shizuka</string>
-    <string name="status_loading">Checking module status…</string>
     <string name="status_no_root">Could not reach the Shizuka module. Check root access and that the module is installed.</string>
-    <string name="status_module">Module: %1$s</string>
+    <string name="status_no_root_short">No root access</string>
     <string name="status_not_installed">not installed</string>
-    <string name="status_helper_running">Helper: running</string>
-    <string name="status_helper_stopped">Helper: stopped</string>
     <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
+
+    <string name="section_now">Now</string>
+    <string name="now_device">Bluetooth audio</string>
+    <string name="now_no_device">No Bluetooth audio device</string>
+    <string name="now_mode">Mode</string>
+    <string name="mode_hq">aptX Adaptive HQ · %1$s kHz / %2$d bit</string>
+    <string name="mode_ll">aptX Adaptive LL (low latency) · %1$s kHz / %2$d bit</string>
+    <string name="mode_lossless">aptX Lossless · %1$s kHz / %2$d bit</string>
+    <string name="mode_other">Another codec · tap to choose aptX</string>
+    <string name="mode_switching">Switching…</string>
+    <string name="now_lock">Quality lock</string>
+    <string name="now_helper">Module</string>
+    <string name="helper_running">%1$s · helper running</string>
+    <string name="helper_stopped">%1$s · helper stopped</string>
+    <string name="helper_stopped_short">Helper stopped</string>
+    <string name="codec_unknown">Codec %1$d</string>
+
+    <string name="lock_unknown">Unknown</string>
+    <string name="lock_feature_off">Off (the feature is not enabled)</string>
+    <string name="lock_not_lockable">Not used with this codec</string>
+    <string name="lock_off_for_mode">Off for %1$s</string>
+    <string name="lock_no_hook">Level %1$d · the audio HAL has not loaded the hook</string>
+    <string name="lock_applied">Level %1$d · holding</string>
+    <string name="lock_waiting">Level %1$d · applies when playback starts</string>
+    <string name="lock_reopening">Level %1$d · reopening the stream to apply it</string>
+    <string name="lock_failed">Level %1$d · not applied (%2$s)</string>
+    <string name="lock_details">Quality lock details</string>
+    <string name="lock_counts">Applied %1$d · rate mismatches %2$d · stream reopens %3$d</string>
+
+    <string name="section_features">Features</string>
     <string name="feature_quality_lock">Quality lock</string>
+    <string name="feature_quality_lock_summary">Keeps the encoder at a fixed quality level instead of letting it step down</string>
     <string name="feature_aptx">aptX Adaptive</string>
+    <string name="feature_aptx_summary">aptX Adaptive up to 96 kHz / 24 bit, and aptX Lossless</string>
     <string name="feature_qhs">QHS</string>
+    <string name="feature_qhs_summary">High-speed Bluetooth link on the controller, needed for steady Lossless</string>
+    <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>
+    <string name="feature_pending">On · will be applied once Bluetooth is up</string>
+    <string name="feature_unsupported">Not available: %1$s</string>
+    <string name="trial_row_title">Keep %1$s?</string>
+    <string name="trial_row_summary">Undone automatically in %1$d:%2$02d unless you keep it</string>
+    <string name="toggle_on_title">Turn on %1$s?</string>
+    <string name="toggle_off_title">Turn off %1$s?</string>
+    <string name="toggle_on_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect. The first time, it runs as a trial: keep it if the sound is fine, or it is undone automatically.</string>
+    <string name="toggle_off_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect.</string>
+    <string name="toggle_on">Turn on</string>
+    <string name="toggle_off">Turn off</string>
+
+    <string name="section_levels">Quality lock levels</string>
+    <string name="section_levels_for">Quality lock levels · %1$s</string>
+    <string name="level_hq96">aptX Adaptive 96 kHz</string>
+    <string name="level_hq48">aptX Adaptive 48 kHz</string>
+    <string name="level_lossless">aptX Lossless</string>
+    <string name="level_off">Off</string>
+    <string name="level_n">Level %1$d</string>
+    <string name="levels_footer">Per earbuds and mode. Higher levels hold a higher bitrate; 5 is the highest. Off lets the encoder adapt as usual. Changes apply right away, also during playback.</string>
+    <string name="level_failed">Could not save the level</string>
+
     <string name="trial_channel">Feature trials</string>
     <string name="trial_title">Trying %1$s</string>
     <string name="trial_text">Play something. If the sound is fine, keep it. Otherwise it is undone automatically.</string>

@@ -13,6 +13,7 @@ import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
 import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -71,6 +72,7 @@ object HelperMain {
         features = FeatureManager(
             listOf(QualityLockFeature(moduleDir, profile), AptxFeature(moduleDir, profile), QhsFeature(moduleDir, profile, ::adapter)),
             ::log,
+            otherRequest = ::codecRequest,
         )
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
@@ -139,6 +141,23 @@ object HelperMain {
         handler.postDelayed(::tick, TICK_MS)
     }
 
+    /** "codec": select aptX Adaptive HQ/LL or Lossless at a rate and bit depth for the active device. */
+    private fun codecRequest(req: JSONObject): JSONObject {
+        val family = req.optString("family")
+        val mode = req.optString("mode", "hq")
+        val rate = req.optInt("sample_rate_hz")
+        val bits = req.optInt("bits_per_sample")
+        val answer = JSONObject()
+        val b = bridge ?: return answer.put("ok", false).put("message", "Bluetooth is not connected yet")
+        return runCatching { b.selectCodec(family, mode, rate, bits) }.fold(
+            {
+                log("codec: asked for $family $mode $rate/$bits")
+                answer.put("ok", true).put("message", "asked Android for $family ${mode.uppercase()} ${rate} Hz / $bits bit")
+            },
+            { answer.put("ok", false).put("message", "codec selection failed: ${it.message}") },
+        )
+    }
+
     /** The shared Bluetooth connection's adapter, connecting if needed (main looper only). */
     private fun adapter(): BluetoothAdapter? = (bridge ?: runCatching { BluetoothBridge.connect() }.getOrNull()?.also { bridge = it })?.adapter
 
@@ -161,6 +180,10 @@ object HelperMain {
                 JSONObject().put("address", it.address).put("name", it.name ?: JSONObject.NULL)
                     .put("codec_type", it.type).put("sample_rate_hz", it.sampleRateHz)
                     .put("bits_per_sample", it.bitsPerSample).put("codec_specific1", it.specific1)
+                    .put("choices", JSONArray(it.choices.map { c ->
+                        JSONObject().put("family", c.family).put("sample_rates_hz", JSONArray(c.rates))
+                            .put("bits_per_sample", JSONArray(c.bits))
+                    }))
             } ?: JSONObject.NULL)
             .put("quality_lock", JSONObject()
                 .put("mode", decision.mode?.key ?: JSONObject.NULL)

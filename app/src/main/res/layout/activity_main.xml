@@ -8,16 +8,10 @@
     app:expanded="true"
     app:title="@string/app_name">
 
-    <androidx.core.widget.NestedScrollView
+    <androidx.fragment.app.FragmentContainerView
+        android:id="@+id/main_fragment"
+        android:name="dev.shizuka.galaxy.ui.MainFragment"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:layout_location="main_content">
-
-        <TextView
-            android:id="@+id/status_text"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:padding="24dp"
-            android:textAppearance="?android:attr/textAppearanceMedium" />
-    </androidx.core.widget.NestedScrollView>
+        app:layout_location="main_content" />
 </dev.oneuiproject.oneui.layout.ToolbarLayout>
