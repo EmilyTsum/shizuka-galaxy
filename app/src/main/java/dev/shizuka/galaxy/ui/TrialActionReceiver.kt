@@ -6,9 +6,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** The trial notification's buttons. Not exported: only our own PendingIntents reach it. */
+/** The trial and apply notifications' buttons. Not exported: only our own PendingIntents reach it. */
 class TrialActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == TrialReceiver.ACTION_APPLY) {
+            TrialReceiver().showApplying(context)
+            val pending = goAsync()
+            Thread {
+                val answer = runCatching { RootShell.shizukaJson("apply") }
+                val ok = answer.getOrNull()?.optBoolean("ok") == true
+                val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
+                runCatching { TrialReceiver().showApplyResult(context, ok, message) }
+                pending.finish()
+            }.start()
+            return
+        }
         val feature = intent.getStringExtra("feature")?.takeIf { TrialReceiver.FEATURE.matches(it) } ?: return
         val op = when (intent.action) {
             TrialReceiver.ACTION_CONFIRM -> "confirm"

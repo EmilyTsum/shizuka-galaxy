@@ -42,6 +42,8 @@ commands:
   feature    list features and their state
   feature <name> on|off
              apply (first time: as a trial) or remove a feature; restarts audio
+  apply      apply the features that are on but not applied since the phone
+             started, together (one Bluetooth/audio restart)
   trial      show running trials
   trial confirm|rollback [name]
              keep a trial feature, or undo it now
@@ -67,6 +69,7 @@ developer:
             "notify" -> notifySetting(rest.drop(1), json)
             "feature" -> feature(rest.drop(1), json)
             "trial" -> trial(rest.drop(1), json)
+            "apply" -> request(JSONObject().put("op", "apply"), json)
             "codec" -> codec(rest.drop(1), json)
             null, "-h", "--help", "help" -> { println(USAGE); 0 }
             else -> { System.err.println("shizuka: unknown command '${rest[0]}'\n\n$USAGE"); 64 }
@@ -167,6 +170,7 @@ developer:
             val phase = x.getString("phase")
             val state = when {
                 phase == "trial" -> "trial, ${x.optLong("trial_remaining_s")} s left (shizuka trial confirm)"
+                phase == "on" && x.optBoolean("pending_apply") -> "on, not applied since the phone started (shizuka apply)"
                 phase == "on" -> "on"
                 !x.optBoolean("available") -> "unavailable: ${x.optString("unsupported_reason")}"
                 else -> "off"

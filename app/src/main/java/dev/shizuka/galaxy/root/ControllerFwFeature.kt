@@ -85,7 +85,7 @@ class ControllerFwFeature(
         )
     }
 
-    override fun restart(on: Boolean) = radio.run()
+    override val restartPlan = RestartPlan(bluetooth = true, controller = true)
 
     /**
      * The HAL sees the payloads, and the controller reports QHS, which only

@@ -20,10 +20,12 @@ import org.json.JSONObject
  * The first time a given payload is enabled on this device it runs as a
  * trial: unless confirmed (notification or `shizuka trial confirm`) it is
  * rolled back after the trial time, at once if a watched process crashes
- * twice, and by a reboot (trials are not re-applied). Confirmed features are
- * re-applied by the helper after every boot, once Bluetooth is up; nothing is
- * mounted while the phone boots. Three crashes within two minutes turn them
- * off.
+ * twice, and by a reboot (trials are not re-applied). Confirmed features stay
+ * on across reboots but are not mounted again by themselves: after a boot
+ * they wait for the user's "apply" (app, notification, `shizuka apply`),
+ * which mounts all of them and restarts each process once. Nothing is ever
+ * mounted while the phone boots. Three crashes within two minutes turn
+ * them off.
  */
 class FeatureManager(
     specs: List<FeatureSpec>,
@@ -38,7 +40,6 @@ class FeatureManager(
         private const val ON_CRASHES = 3
         private const val ON_CRASH_WINDOW_MS = 120_000L
         private const val BOOT_STABLE_MS = 60_000L
-        private const val LATE_STABLE_MS = 20_000L
         private val PAYLOAD_DIR = File(Paths.STATE_DIR, "payload")
         /** Left by older versions' boot-time mounting. */
         private val OLD_BOOT_FILES = listOf("boot-guard", "boot-skipped").map { File(Paths.STATE_DIR, it) }
@@ -52,17 +53,23 @@ class FeatureManager(
     private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()
     private val trialCrashes = mutableMapOf<FeatureId, Int>()
-    /** ON features not mounted at boot, waiting to be re-applied once Bluetooth is up. */
-    private val pendingLate = mutableSetOf<FeatureId>()
-    /** Features mounted before the helper started whose loading was already checked once. */
-    private val loadChecked = mutableSetOf<FeatureId>()
-    private var lateReadySince = 0L
+    /** ON features not mounted (after a boot): applied together when the user asks. */
+    private val pendingApply = mutableSetOf<FeatureId>()
+    /** ON features already mounted when the helper started, to check they are loaded. */
+    private val toVerify = mutableSetOf<FeatureId>()
+    private var applyNotified = false
+
+    private fun restart(list: List<FeatureSpec>, on: Boolean) {
+        if (list.isEmpty()) return
+        Restarts.run(list.map { it.restartPlan }.reduce { a, b -> a + b }) { list.forEach { it.whileBluetoothOff(on) } }
+    }
     private val startedElapsed = Sys.elapsedMs()
 
     private fun record(id: FeatureId) = records[id] ?: FeatureRecord()
 
     /** Brings the records in line with what is actually mounted (helper start, possibly after a reboot). */
     fun reconcile() {
+        Restarts.recover()
         OLD_BOOT_FILES.forEach { runCatching { it.delete() } }
         for ((id, r) in records.toMap()) {
             if (r.phase == Phase.OFF) continue
@@ -70,22 +77,20 @@ class FeatureManager(
             if (live) {
                 specs[id]?.let { watchAll(it) }
                 log("${id.key}: ${r.phase.name.lowercase()} and mounted")
-                // Mounted before this helper started (the helper was restarted, e.g. by
-                // an app update): check what reads the files loaded them, restart it if not.
-                if (r.phase == Phase.ON && specs[id] != null) {
-                    pendingLate += id
-                    records[id] = r.copy(note = "checking it was loaded")
-                }
+                // Mounted before this helper started (it was restarted, e.g. by an app
+                // update): check what reads the files loaded them.
+                if (r.phase == Phase.ON && specs[id] != null) toVerify += id
                 continue
             }
             val partial = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
             unmountAll(r.mounts)
-            if (partial) specs[id]?.let { s -> runCatching { s.restart(false) } }
-            // After a reboot: ON features are re-applied once Bluetooth is up.
+            if (partial) specs[id]?.let { s -> runCatching { restart(listOf(s), false) } }
+            // After a reboot (or a soft reboot that dropped the zygote mounts): wait for "apply".
             if (r.phase == Phase.ON && specs[id] != null) {
-                pendingLate += id
-                records[id] = r.copy(note = "waiting to be re-applied after boot")
-                log("${id.key}: will be re-applied once Bluetooth is up")
+                pendingApply += id
+                // The mounts stay in the record: their payloads are reused when applying.
+                records[id] = r.copy(note = null)
+                log("${id.key}: on, waiting to be applied")
                 continue
             }
             val note = when (r.phase) {
@@ -143,7 +148,8 @@ class FeatureManager(
         for ((id, r) in records.toMap()) {
             if (r.phase == Phase.TRIAL && now >= r.trialDeadlineMs) disable(id, "rolled back: the trial was not confirmed in time")
         }
-        applyLate()
+        verifyMounted()
+        notifyPending()
         for ((reqId, body) in Requests.take()) {
             val answer = runCatching { handle(body ?: JSONObject()) }
                 .getOrElse { JSONObject().put("ok", false).put("message", it.message ?: it.toString()) }
@@ -151,43 +157,34 @@ class FeatureManager(
         }
     }
 
-    /** Re-applies confirmed zygote features once the system has been ready (boot done, Bluetooth on) for a while. */
-    private fun applyLate() {
-        if (pendingLate.isEmpty()) return
-        val id = pendingLate.first()
-        val spec = specs[id] ?: run { pendingLate.remove(id); return }
-        val reason = runCatching { spec.notReadyReason() }.getOrElse { it.message }
-        if (reason != null) {
-            lateReadySince = 0
-            val r = record(id)
-            val note = "waiting to be re-applied after boot: $reason"
-            if (r.note != note) { records[id] = r.copy(note = note); FeatureStore.save(records) }
+    /** Features mounted before the helper started: loaded, or waiting to be applied (restart only). */
+    private fun verifyMounted() {
+        val id = toVerify.firstOrNull() ?: return
+        val spec = specs[id] ?: run { toVerify.remove(id); return }
+        if (runCatching { spec.notReadyReason() }.getOrElse { it.message } != null) return
+        toVerify.remove(id)
+        val r = record(id)
+        if (r.phase != Phase.ON) return
+        if (runCatching { spec.isLive(r.mounts) }.getOrDefault(false)) {
+            log("${id.key}: mounted and loaded")
             return
         }
-        val r = record(id)
-        // Already mounted when the helper started: when the processes that read
-        // the files loaded the payloads, there is nothing to restart.
-        if (id !in loadChecked && r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }) {
-            loadChecked += id
-            if (runCatching { spec.isLive(r.mounts) }.getOrDefault(false)) {
-                pendingLate.remove(id)
-                lateReadySince = 0
-                watchAll(spec)
-                records[id] = r.copy(note = "loaded at boot")
-                FeatureStore.save(records)
-                log("${id.key}: mounted at boot and loaded, no restart needed")
-                return
-            }
-            log("${id.key}: mounted at boot but not loaded; restarting what loads it")
+        pendingApply += id
+        log("${id.key}: mounted but not loaded; waiting to be applied")
+    }
+
+    /** One notification while features wait to be applied, once Bluetooth is up; cleared when none wait. */
+    private fun notifyPending() {
+        val waiting = pendingApply.filter { record(it).phase == Phase.ON }
+        if (waiting.isEmpty()) {
+            if (applyNotified) { runCatching { AppBridge.applyCleared() }; applyNotified = false }
+            return
         }
-        val now = Sys.elapsedMs()
-        if (lateReadySince == 0L) lateReadySince = now
-        if (now - lateReadySince < LATE_STABLE_MS) return
-        pendingLate.remove(id)
-        lateReadySince = 0
-        records[id] = r.copy(phase = Phase.OFF, mounts = emptyList())
-        val result = apply(id, spec, r, DEFAULT_TRIAL_S, reuse = r.mounts)
-        log("${id.key}: after boot: ${result.optString("message")}")
+        if (applyNotified) return
+        if (waiting.any { id -> specs[id]?.let { runCatching { it.notReadyReason() }.getOrElse { e -> e.message } } != null }) return
+        runCatching { AppBridge.applyAvailable(waiting.sortedBy { it.key }.map { it.key }) }
+            .onFailure { log("apply notification failed: ${it.message}") }
+        applyNotified = true
     }
 
     private fun checkCrashes(now: Long) {
@@ -225,6 +222,7 @@ class FeatureManager(
 
     fun handle(req: JSONObject): JSONObject {
         if (req.optString("op") == "codec") return otherRequest(req) ?: fail("codec selection is not available")
+        if (req.optString("op") == "apply") return applyPending(pendingApply.toList())
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
         return when (req.optString("op")) {
             "enable" -> enable(id, req.optInt("trial_seconds", DEFAULT_TRIAL_S))
@@ -246,17 +244,17 @@ class FeatureManager(
 
     fun enable(id: FeatureId, trialSeconds: Int): JSONObject {
         val r = record(id)
+        if (id in pendingApply) return applyPending(listOf(id))
         if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase()}")
         val spec = specs[id] ?: return fail("${id.key} is not available on this device")
         if (trialSeconds !in 60..900) return fail("trial time must be 60..900 seconds")
-        pendingLate.remove(id)
         return apply(id, spec, r, trialSeconds, reuse = emptyList())
     }
 
-    /** Payloads from an earlier apply that still fit the current stock files. */
-    private fun reusable(mounts: List<FeatureMount>): Boolean = mounts.isNotEmpty() && mounts.all { m ->
+    /** Payloads from an earlier apply that still fit the current stock files and mount namespaces. */
+    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>): Boolean = mounts.isNotEmpty() && mounts.all { m ->
         val f = File(m.payload)
-        f.isFile && runCatching {
+        f.isFile && (spec.namespacesOf(m.target)?.let { it == m.namespaces } ?: true) && runCatching {
             Sys.sha256(f) == m.payloadSha256 && (payloadIn(1, m) || Sys.sha256(Sys.initView(m.target)) == m.stockSha256)
         }.getOrDefault(false)
     }
@@ -267,7 +265,7 @@ class FeatureManager(
         // Payloads still mounted from before the helper started: only the restart is left.
         val alreadyMounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
         val mounts = try {
-            if (alreadyMounted || reusable(reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
+            if (alreadyMounted || reusable(spec, reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
         } catch (e: Unsupported) {
             return failOff(id, r, "${id.key} is not supported: ${e.message}")
         } catch (e: Exception) {
@@ -279,12 +277,12 @@ class FeatureManager(
         }?.let { (other, _) -> return failOff(id, r, "${id.key} cannot be applied while ${other.key} is on: turn ${other.key} off first") }
         try {
             if (!alreadyMounted) mountAll(mounts)
-            spec.restart(true)
+            restart(listOf(spec), true)
             if (!spec.isLive(mounts)) throw IllegalStateException("the restarted processes did not load the patched files")
             watchAll(spec)
         } catch (e: Exception) {
             unmountAll(mounts)
-            runCatching { spec.restart(false) }
+            runCatching { restart(listOf(spec), false) }
             runCatching { watchAll(spec) }
             records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: ${e.message}")
             FeatureStore.save(records)
@@ -305,6 +303,70 @@ class FeatureManager(
         if (trial) runCatching { AppBridge.trialStarted(id.key, deadline) }
         return ok(if (trial) "${id.key} applied as a trial; confirm within $trialSeconds s (shizuka trial confirm)"
                   else "${id.key} applied")
+    }
+
+    /**
+     * Applies confirmed features that are on but not mounted (after a boot),
+     * together: every payload mounted, then one restart of what any of them
+     * needs. A feature that fails is unmounted and turned off; the rest stay.
+     */
+    fun applyPending(ids: List<FeatureId>): JSONObject {
+        if (ids.isEmpty()) return ok("nothing to apply")
+        val failed = mutableListOf<String>()
+        val mounted = mutableListOf<Pair<FeatureId, List<FeatureMount>>>()
+        for (id in ids.sortedBy { it.key }) {
+            val spec = specs[id] ?: continue
+            val r = record(id)
+            val reason = runCatching { spec.unsupportedReason() ?: spec.notReadyReason() }.getOrElse { it.message }
+            if (reason != null) {
+                // Not ready (e.g. Bluetooth off): stays waiting; unsupported: off.
+                if (runCatching { spec.unsupportedReason() }.getOrNull() != null) { failOff(id, r, "${id.key} is not supported: $reason"); pendingApply.remove(id) }
+                failed += "${id.key} ($reason)"
+                continue
+            }
+            try {
+                val reuse = r.mounts
+                val already = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
+                val mounts = if (already || reusable(spec, reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
+                if (FeatureRecord.digestOf(mounts) !in r.confirmed) throw Unsupported("the patched files changed since they were confirmed; turn it off and on again")
+                if (!already) mountAll(mounts)
+                mounted += id to mounts
+            } catch (e: Exception) {
+                runCatching { unmountAll(r.mounts) }
+                pendingApply.remove(id)
+                failOff(id, r, "${id.key} could not be applied: ${e.message}")
+                failed += "${id.key} (${e.message})"
+            }
+        }
+        val specsNow = mounted.mapNotNull { specs[it.first] }
+        val restartError = runCatching { restart(specsNow, true) }.exceptionOrNull()
+        val applied = mutableListOf<String>()
+        val revert = mutableListOf<FeatureSpec>()
+        for ((id, mounts) in mounted) {
+            val spec = specs.getValue(id)
+            val live = restartError == null && runCatching { spec.isLive(mounts) }.getOrDefault(false)
+            pendingApply.remove(id)
+            if (live) {
+                records[id] = record(id).copy(phase = Phase.ON, mounts = mounts, note = null)
+                applied += id.key
+            } else {
+                unmountAll(mounts)
+                revert += spec
+                val why = restartError?.message ?: "the restarted processes did not load the patched files"
+                records[id] = record(id).copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: $why")
+                failed += "${id.key} ($why)"
+            }
+        }
+        runCatching { restart(revert, false) }
+        specsNow.forEach { runCatching { watchAll(it) } }
+        FeatureStore.save(records)
+        refreshSupport()
+        val message = buildString {
+            if (applied.isNotEmpty()) append("applied: ${applied.joinToString()}")
+            if (failed.isNotEmpty()) { if (isNotEmpty()) append("; "); append("not applied: ${failed.joinToString()}") }
+        }
+        log("apply: $message")
+        return JSONObject().put("ok", failed.isEmpty()).put("message", message)
     }
 
     private fun failOff(id: FeatureId, r: FeatureRecord, message: String): JSONObject {
@@ -329,11 +391,14 @@ class FeatureManager(
     fun disable(id: FeatureId, note: String): JSONObject {
         val r = record(id)
         val spec = specs[id]
-        pendingLate.remove(id)
+        val mounted = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
+        pendingApply.remove(id)
+        toVerify.remove(id)
         val errors = mutableListOf<String>()
         unmountAll(r.mounts, errors)
-        if (spec != null) {
-            runCatching { spec.restart(false) }.onFailure { errors += "${it.message}" }
+        // Not mounted (waiting to be applied): nothing to restart.
+        if (spec != null && mounted) {
+            runCatching { restart(listOf(spec), false) }.onFailure { errors += "${it.message}" }
             runCatching { watchAll(spec) }
         }
         for (m in r.mounts) for (ns in m.namespaces) {
@@ -362,7 +427,7 @@ class FeatureManager(
                 .put("unsupported_reason", if (specs.containsKey(id)) unsupported[id] ?: JSONObject.NULL else "not available for this device")
                 .put("trial_remaining_s", if (r.phase == Phase.TRIAL) ((r.trialDeadlineMs - now).coerceAtLeast(0) / 1000) else JSONObject.NULL)
                 .put("payload", if (r.phase == Phase.OFF) JSONObject.NULL else r.digest.take(16))
-                .put("pending_after_boot", id in pendingLate)
+                .put("pending_apply", id in pendingApply)
                 .put("confirmed_before", r.confirmed.isNotEmpty())
                 .put("note", r.note ?: JSONObject.NULL))
         }

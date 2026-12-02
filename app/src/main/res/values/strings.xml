@@ -45,7 +45,7 @@
     <string name="feature_qhs">QHS</string>
     <string name="feature_qhs_summary">High-speed Bluetooth link on the controller, needed for steady Lossless</string>
     <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>
-    <string name="feature_pending">On · will be applied once Bluetooth is up</string>
+    <string name="feature_pending">On · not applied since the phone started (Apply now)</string>
     <string name="feature_unsupported">Not available: %1$s</string>
     <string name="trial_row_title">Keep %1$s?</string>
     <string name="trial_row_summary">Undone automatically in %1$d:%2$02d unless you keep it</string>
@@ -96,4 +96,12 @@
     <string name="status_notify_channel">Playback status</string>
     <string name="status_notify_title">Show notification while playing</string>
     <string name="status_notify_summary">Silent ongoing notification with codec, level, bitrate and RSSI during playback only</string>
+    <string name="apply_row">Apply now</string>
+    <string name="apply_row_summary">On but not applied since the phone started: %1$s. Bluetooth audio stops for a few seconds.</string>
+    <string name="apply_title">Shizuka is ready to apply</string>
+    <string name="apply_text">%1$s are on but not applied since the phone started. Applying restarts Bluetooth audio once.</string>
+    <string name="apply_button">Apply</string>
+    <string name="apply_working">Applying… Bluetooth audio restarts for a few seconds</string>
+    <string name="apply_done">Applied</string>
+    <string name="apply_failed">Some features could not be applied</string>
 </resources>

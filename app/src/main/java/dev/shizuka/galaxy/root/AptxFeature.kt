@@ -18,14 +18,15 @@ import org.json.JSONObject
 /**
  * aptx: turns on aptX Adaptive (ported from the old s25_aptx_adaptive module).
  * Patches libbluetooth_jni.so and Bluetooth.apk (Bluetooth app, mounted in
- * init's and zygote64's namespaces) and libsehbluetooth_audio_session_aidl.so
+ * zygote64's namespace only) and libsehbluetooth_audio_session_aidl.so
  * (audio HAL, init's namespace), and sets the Bluetooth codec properties.
+ * The APK is never in init's namespace: a zygote restarted by a soft reboot
+ * would copy it, and the new system_server would take it for an update of
+ * the Bluetooth app (a shared-UID system app) and reset its permissions.
  *
  * Bringing it live: Bluetooth off, restart the audio HAL, stop the Bluetooth
  * process (it is forked again from zygote64 with the mounts), Bluetooth on.
- * Like every feature it is applied by the helper after boot. Mounting it
- * before a soft reboot made the restarted system_server take the patched
- * APK for an update and drop the Bluetooth app's runtime permissions.
+ * Like every feature, after a reboot it waits until the user applies it.
  */
 class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec {
     override val id = FeatureId.APTX
@@ -95,23 +96,15 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         return mounts
     }
 
-    override fun restart(on: Boolean) {
-        val wasOn = Sys.bluetoothState() == "ON"
-        try {
-            if (!Sys.setBluetooth(false)) throw IOException("Bluetooth did not turn off")
-            if (on) setProperties() else restoreProperties()
-            Sys.restartService(halService)
-            val bt = Sys.bluetoothPid()
-            if (bt != null) {
-                Sys.run("kill", "-TERM", bt.toString())
-                val end = System.currentTimeMillis() + 10_000
-                while (System.currentTimeMillis() < end && File("/proc/$bt").exists()) Thread.sleep(200)
-            }
-            if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
-        } finally {
-            // A failure part way must not leave Bluetooth off.
-            if (wasOn && Sys.bluetoothState() != "ON") Sys.setBluetooth(true, 35_000)
-        }
+    override val restartPlan = RestartPlan(services = setOf(halService), bluetooth = true)
+
+    override fun whileBluetoothOff(on: Boolean) {
+        if (on) setProperties() else restoreProperties()
+    }
+
+    override fun namespacesOf(target: String): List<String>? {
+        val a = aptx ?: return null
+        return a.targets.firstOrNull { it.path == target }?.namespaces ?: a.apk.namespaces.takeIf { a.apk.path == target }
     }
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {

@@ -56,8 +56,14 @@ interface FeatureSpec {
     /** Patches the stock files into [outDir]. Targets must not be mounted. Throws [Unsupported]. */
     fun build(outDir: File): List<FeatureMount>
 
-    /** Restarts what loads the files after they were mounted ([on]) or unmounted. */
-    fun restart(on: Boolean)
+    /** What must restart to load the files after they were mounted or unmounted (see [Restarts]). */
+    val restartPlan: RestartPlan
+
+    /** Runs with Bluetooth off during that restart, [on] when the files were mounted (e.g. setting properties). */
+    fun whileBluetoothOff(on: Boolean) {}
+
+    /** The namespaces [target] is mounted in now, or null if any; payloads mounted elsewhere are rebuilt. */
+    fun namespacesOf(target: String): List<String>? = null
 
     /** Whether the restarted processes run the payloads in [mounts]. */
     fun isLive(mounts: List<FeatureMount>): Boolean
@@ -113,9 +119,7 @@ class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec 
         return listOf(FeatureMount(t, stockSha, out.path, result.report.patchedSha256, label))
     }
 
-    override fun restart(on: Boolean) {
-        Sys.restartService(service)
-    }
+    override val restartPlan = RestartPlan(services = setOf(service))
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val pid = Sys.servicePid(service) ?: return false

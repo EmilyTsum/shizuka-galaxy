@@ -69,7 +69,7 @@ class QhsFeature(
         return listOf(FeatureMount(q.target, q.stockSha256, out.path, q.patchedSha256, label))
     }
 
-    override fun restart(on: Boolean) = radio.run()
+    override val restartPlan = RestartPlan(bluetooth = true, controller = true)
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val q = qhs ?: return false

@@ -15,6 +15,8 @@ object AppBridge {
     private const val STATUS_RECEIVER_CLASS = "$PACKAGE.ui.StatusNotificationReceiver"
     const val ACTION_STARTED = "$PACKAGE.action.TRIAL_STARTED"
     const val ACTION_ENDED = "$PACKAGE.action.TRIAL_ENDED"
+    const val ACTION_APPLY_AVAILABLE = "$PACKAGE.action.APPLY_AVAILABLE"
+    const val ACTION_APPLY_CLEARED = "$PACKAGE.action.APPLY_CLEARED"
     const val ACTION_STATUS_UPDATE = "$PACKAGE.action.STATUS_UPDATE"
     const val ACTION_STATUS_CLEAR = "$PACKAGE.action.STATUS_CLEAR"
 
@@ -31,6 +33,16 @@ object AppBridge {
     /** [outcome]: confirmed / rolled_back. */
     fun trialEnded(feature: String, outcome: String, note: String?) {
         broadcast(ACTION_ENDED, "--es", "feature", feature, "--es", "outcome", outcome, "--es", "note", note ?: "")
+    }
+
+    /** Features that are on but not applied since the phone started ([features]: keys, comma-joined). */
+    fun applyAvailable(features: List<String>) {
+        ensureNotificationPermission()
+        broadcast(ACTION_APPLY_AVAILABLE, "--es", "features", features.joinToString(","))
+    }
+
+    fun applyCleared() {
+        broadcast(ACTION_APPLY_CLEARED)
     }
 
     fun updateStatusNotification(

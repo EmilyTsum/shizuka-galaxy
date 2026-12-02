@@ -16,7 +16,6 @@
       "path": "/apex/com.android.bt/lib64/libbluetooth_jni.so",
       "stock_sha256": "7158e06a58c8fba811b729d76c68c0c12295501d06895d0524f476fdf1caf0fe",
       "namespaces": [
-        "init",
         "zygote"
       ],
       "tested_patched_sha256": "237d78b388bf03639acf2ab6bb4f0d56bc607c414910734a7dbf095f943e5d09",
@@ -220,7 +219,6 @@
     "path": "/apex/com.android.bt/app/Bluetooth@CP2A.260605.016/Bluetooth.apk",
     "stock_sha256": "96f588c398f3d6f450287fdbe2a80b067232c8e7c2400f5d3cd303d6c95fa520",
     "namespaces": [
-      "init",
       "zygote"
     ],
     "edits": "bluetooth-apk.json"

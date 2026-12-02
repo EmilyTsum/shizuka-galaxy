@@ -11,11 +11,12 @@ import android.content.Intent
 import dev.shizuka.galaxy.R
 
 /**
- * Trial notification (design #18). The helper broadcasts TRIAL_STARTED /
- * TRIAL_ENDED here (exported, but only to senders holding DUMP: root and
+ * Trial notification (design #18) and the "apply" notification after a
+ * boot. The helper broadcasts TRIAL_STARTED / TRIAL_ENDED / APPLY_AVAILABLE /
+ * APPLY_CLEARED here (exported, but only to senders holding DUMP: root and
  * shell). The buttons go to [TrialActionReceiver], which is not exported, and
- * answer through the CLI as root. If nobody answers, the helper rolls back
- * on its own.
+ * answer through the CLI as root. If nobody answers a trial, the helper rolls
+ * back on its own; features waiting to be applied just keep waiting.
  */
 class TrialReceiver : BroadcastReceiver() {
     companion object {
@@ -25,10 +26,23 @@ class TrialReceiver : BroadcastReceiver() {
         const val ACTION_ENDED = "$PKG.action.TRIAL_ENDED"
         const val ACTION_CONFIRM = "$PKG.action.TRIAL_CONFIRM"
         const val ACTION_ROLLBACK = "$PKG.action.TRIAL_ROLLBACK"
+        const val ACTION_APPLY_AVAILABLE = "$PKG.action.APPLY_AVAILABLE"
+        const val ACTION_APPLY_CLEARED = "$PKG.action.APPLY_CLEARED"
+        const val ACTION_APPLY = "$PKG.action.APPLY"
+        const val APPLY_ID = 0x5a17
         val FEATURE = Regex("[a-z_]{1,32}")
+        private val FEATURES = Regex("[a-z_]{1,32}(,[a-z_]{1,32}){0,15}")
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            ACTION_APPLY_AVAILABLE -> {
+                val features = intent.getStringExtra("features")?.takeIf { FEATURES.matches(it) } ?: return
+                manager(context).notify(APPLY_ID, applyAvailable(context, features.split(',')))
+                return
+            }
+            ACTION_APPLY_CLEARED -> { manager(context).cancel(APPLY_ID); return }
+        }
         val feature = intent.getStringExtra("feature")?.takeIf { FEATURE.matches(it) } ?: return
         when (intent.action) {
             ACTION_STARTED -> showStarted(context, feature, intent.getLongExtra("deadline", 0))
@@ -51,11 +65,53 @@ class TrialReceiver : BroadcastReceiver() {
         manager(context).notify(feature.hashCode(), started(context, feature, deadline))
     }
 
-    private fun label(context: Context, feature: String) = when (feature) {
+    fun label(context: Context, feature: String) = when (feature) {
         "quality_lock" -> context.getString(R.string.feature_quality_lock)
         "aptx" -> context.getString(R.string.feature_aptx)
         "qhs" -> context.getString(R.string.feature_qhs)
+        "controller_fw" -> context.getString(R.string.feature_controller_fw)
         else -> feature
+    }
+
+    private fun applyAvailable(context: Context, features: List<String>): Notification {
+        val text = context.getString(R.string.apply_text, features.joinToString(" / ") { label(context, it) })
+        return Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.apply_title))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(PendingIntent.getActivity(context, APPLY_ID,
+                Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .addAction(Notification.Action.Builder(null, context.getString(R.string.apply_button),
+                PendingIntent.getBroadcast(context, APPLY_ID,
+                    Intent(context, TrialActionReceiver::class.java).setAction(ACTION_APPLY),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+            .build()
+    }
+
+    fun showApplying(context: Context) {
+        manager(context).notify(APPLY_ID, Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.apply_working))
+            .setOngoing(true)
+            .setProgress(0, 0, true)
+            .build())
+    }
+
+    /**
+     * The outcome of an apply started from the notification, under its own id:
+     * the helper's "nothing left to apply" message cancels the apply one.
+     */
+    fun showApplyResult(context: Context, ok: Boolean, message: String) {
+        manager(context).cancel(APPLY_ID)
+        manager(context).notify(APPLY_ID + 1, Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(if (ok) R.string.apply_done else R.string.apply_failed))
+            .apply { if (!ok) setContentText(message).setStyle(Notification.BigTextStyle().bigText(message)) }
+            .setAutoCancel(true)
+            .setTimeoutAfter(if (ok) 15_000 else 120_000)
+            .build())
     }
 
     private fun action(context: Context, action: String, feature: String, code: Int): PendingIntent =

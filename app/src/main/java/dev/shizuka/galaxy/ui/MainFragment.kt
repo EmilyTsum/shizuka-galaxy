@@ -36,6 +36,8 @@ class MainFragment : PreferenceFragmentCompat() {
     private lateinit var linkNow: Preference
     private lateinit var linkGraph: LinkGraphPreference
     private lateinit var featureCategory: PreferenceCategory
+    private lateinit var applyRow: Preference
+    private var applyBusy = false
     private lateinit var levelCategory: PreferenceCategory
     private val switches = mutableMapOf<String, SwitchPreferenceCompat>()
     private val trialRows = mutableMapOf<String, Preference>()
@@ -96,6 +98,15 @@ class MainFragment : PreferenceFragmentCompat() {
         linkCategory.isVisible = false
 
         featureCategory = category(R.string.section_features)
+        // After a reboot, features that are on wait here to be applied together.
+        applyRow = Preference(ctx).apply {
+            key = "apply"
+            setTitle(R.string.apply_row)
+            isPersistent = false
+            isVisible = false
+            setOnPreferenceClickListener { applyAll(); true }
+        }
+        featureCategory.addPreference(applyRow)
         for (f in featureList) {
             val sw = SwitchPreferenceCompat(ctx).apply {
                 key = "feature_${f.key}"
@@ -277,6 +288,11 @@ class MainFragment : PreferenceFragmentCompat() {
         if (!notifyBusy) notifySwitch.isChecked = h?.optBoolean("status_notification") == true
         showLink(h, link, dev != null && running)
         for (f in featureList) showFeature(f, features?.optJSONObject(f.key), running)
+        val waiting = featureList.filter { features?.optJSONObject(it.key)?.optBoolean("pending_apply") == true }
+        applyRow.isVisible = running && (waiting.isNotEmpty() || applyBusy)
+        applyRow.isEnabled = !applyBusy
+        applyRow.summary = if (applyBusy) getString(R.string.feature_working)
+            else getString(R.string.apply_row_summary, waiting.joinToString(" / ") { getString(it.title) })
 
         // Levels: for the active earbuds, once the quality lock can be used.
         val address = dev?.optString("address")?.ifEmpty { null }
@@ -310,7 +326,7 @@ class MainFragment : PreferenceFragmentCompat() {
                 getString(f.summary) + "\n" + x.optString("note")
             phase == "off" && !x.isNull("note") && x.optString("note").startsWith("failed") ->
                 getString(f.summary) + "\n" + x.optString("note")
-            x.optBoolean("pending_after_boot") -> getString(R.string.feature_pending)
+            x.optBoolean("pending_apply") -> getString(R.string.feature_pending)
             else -> getString(f.summary)
         }
         trial.isVisible = phase == "trial"
@@ -550,6 +566,22 @@ class MainFragment : PreferenceFragmentCompat() {
             .setNeutralButton(R.string.trial_rollback) { _, _ -> run(f, "trial", "rollback", f.key) }
             .setPositiveButton(R.string.trial_confirm) { _, _ -> run(f, "trial", "confirm", f.key) }
             .show()
+    }
+
+    /** Applies every feature waiting since the phone started, with one Bluetooth/audio restart. */
+    private fun applyAll() {
+        applyBusy = true
+        refresh()
+        io.execute {
+            val answer = runCatching { RootShell.shizukaJson("apply") }
+            main.post {
+                applyBusy = false
+                if (!isAdded) return@post
+                val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
+                if (message.isNotEmpty()) Toasts.show(requireContext(), message)
+                refresh()
+            }
+        }
     }
 
     /** Runs a CLI request that may take a while (restarts Bluetooth), then shows its answer. */
