@@ -35,7 +35,7 @@ class DexPatcherTest {
         val edits = DexPatcher.parse(File(root, "profiles/samsung-sm-s931z-dzif/bluetooth-apk.json").readText())
         val dex = DexPatcher.patch(ApkRewriter.read(stock, "classes.dex"), edits, createTempDir())
         // Same libraries and inputs as the host check that compared all classes with the old apktool build.
-        assertEquals("845f9949d3602dc56fa8477b76444e4275da354fd8d6ff4406d17e445d2bcd9b", AppendPatcher.sha256(dex))
+        assertEquals("03a614f8d29abb11503b94517e4909eea547007f89c4832a629dbc7772fbbded", AppendPatcher.sha256(dex))
 
         val apk = ApkRewriter.rewrite(stock, mapOf("classes.dex" to dex))
         val before = unzip(stock)

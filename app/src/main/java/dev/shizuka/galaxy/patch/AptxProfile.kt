@@ -20,7 +20,7 @@ sealed class ManagedProperty(val name: String) {
     }
 }
 
-/** Bluetooth.apk patch: smali line edits on the six changed classes. */
+/** Bluetooth.apk patch: smali line edits on the changed classes. */
 data class ApkTarget(val path: String, val namespaces: List<String>, val stockSha256: String, val edits: String)
 
 /**
