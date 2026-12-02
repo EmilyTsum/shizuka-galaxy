@@ -6,7 +6,13 @@ import dev.shizuka.galaxy.R
 
 /** Shared display formatting for Bluetooth A2DP codecs and sample rates. */
 internal object CodecLabels {
+    /** Not A2DP codec types: LE Audio of unknown codec, and aptX Adaptive LE (QLEA). */
+    const val LE_AUDIO = 0x10000
+    const val QLEA = 0x10001
+
     fun name(context: Context, codecType: Int, specific1: Long): String = when (codecType) {
+        LE_AUDIO -> "LE Audio"
+        QLEA -> "aptX Adaptive LE"
         0 -> "SBC"
         1 -> "AAC"
         2 -> "aptX"

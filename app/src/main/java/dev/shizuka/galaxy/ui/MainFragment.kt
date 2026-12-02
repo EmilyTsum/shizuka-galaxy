@@ -314,7 +314,7 @@ class MainFragment : PreferenceFragmentCompat() {
             lockText(h, features?.optJSONObject("quality_lock")).substringBefore('\n'))
         notifySwitch.isEnabled = running && !notifyBusy
         if (!notifyBusy) notifySwitch.isChecked = h?.optBoolean("status_notification") == true
-        showLink(h, link, dev != null && running)
+        showLink(h, link, (dev != null || leDev != null) && running)
         for (f in featureList) showFeature(f, features?.optJSONObject(f.key), running)
         val waiting = featureList.filter { features?.optJSONObject(it.key)?.optBoolean("pending_apply") == true }
         applyRow.isVisible = running && (waiting.isNotEmpty() || applyBusy)
@@ -410,7 +410,8 @@ class MainFragment : PreferenceFragmentCompat() {
 
     /** The encoder's level and bitrate now, locked or not. */
     private fun qualityText(h: JSONObject?, link: JSONObject?): String {
-        if (h == null || h.optJSONObject("device") == null) return getString(R.string.quality_no_device)
+        if (h == null || (h.optJSONObject("device") == null && h.optJSONObject("qlea")?.optJSONObject("le_device") == null))
+            return getString(R.string.quality_no_device)
         if (link == null) return getString(R.string.quality_reading)
         if (!link.optBoolean("active")) return getString(R.string.quality_idle)
         val q = h.optJSONObject("quality_lock")
@@ -423,7 +424,8 @@ class MainFragment : PreferenceFragmentCompat() {
             else -> getString(R.string.quality_level_unknown)
         }
         val kbps = link.optLongOrNull("bitrate_bps")?.let { getString(R.string.kbps, it / 1000) }
-        return listOfNotNull(levelText, kbps).joinToString(" · ")
+        val qhs = link.optJSONObject("qlea")?.optIntOrNull("qhs_level")?.let { getString(R.string.link_qhs, it) }
+        return listOfNotNull(levelText, kbps, qhs).joinToString(" · ")
     }
 
     /** RSSI and bitrate now, and their last 20 seconds as 10 Hz graphs. */
@@ -436,7 +438,8 @@ class MainFragment : PreferenceFragmentCompat() {
         val q = h?.optJSONObject("quality_lock")
         val locked = q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
         val noRssi = if (locked) getString(R.string.link_no_rssi_locked) else getString(R.string.link_no_rssi)
-        linkNow.summary = if (!active) getString(R.string.quality_idle) else listOfNotNull(
+        val qlea = link.optJSONObject("qlea")
+        linkNow.summary = if (!active) getString(R.string.quality_idle) else if (qlea != null) qleaLinkText(link, qlea) else listOfNotNull(
             rssi?.let { getString(R.string.link_rssi, it) } ?: noRssi,
             link.optLongOrNull("bitrate_bps")?.let { getString(R.string.link_bitrate, it / 1000) },
             link.optLongOrNull("target_bps")?.let { getString(R.string.link_target, it / 1000) },
@@ -452,7 +455,34 @@ class MainFragment : PreferenceFragmentCompat() {
             g.bitrate = longs("bitrate_kbps")
             g.target = longs("target_kbps")
             g.noRssi = noRssi
+            g.lostTitle = getString(R.string.link_graph_lost)
+            g.lost = if (qlea != null) history.optJSONArray("lost_per_s")?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getDouble(it) } }.orEmpty() else emptyList()
         }
+    }
+
+    /** aptX Adaptive LE: per-earbud RSSI, retransmits and losses from the controller's IMCL reports. */
+    private fun qleaLinkText(link: JSONObject, q: JSONObject): String {
+        val ears = q.optJSONArray("ears")
+        fun ear(i: Int) = ears?.optJSONObject(i)
+        fun pair(k: String, fmt: (Double) -> String): String? {
+            val l = ear(0)?.takeIf { !it.isNull(k) }?.optDouble(k)
+            val r = ear(1)?.takeIf { !it.isNull(k) }?.optDouble(k)
+            if (l == null && r == null) return null
+            return getString(R.string.link_ears, l?.let(fmt) ?: "–", r?.let(fmt) ?: "–")
+        }
+        val rssi = pair("rssi_dbm") { it.toInt().toString() }
+        val retx = pair("retransmit_pct") { "%.1f".format(it) }
+        val lost = pair("lost_per_s") { "%.1f".format(it) }
+        val payload = q.optIntOrNull("payload_bytes")
+        return listOfNotNull(
+            rssi?.let { getString(R.string.link_rssi_ears, it) } ?: getString(R.string.link_no_rssi),
+            link.optLongOrNull("bitrate_bps")?.let { b ->
+                if (payload != null) getString(R.string.link_bitrate_payload, b / 1000, payload) else getString(R.string.link_bitrate, b / 1000)
+            },
+            retx?.let { getString(R.string.link_retransmit, it) },
+            lost?.let { getString(R.string.link_lost, it, q.optLong("lost_total")) },
+            link.optBooleanOrNull("wifi_24ghz")?.takeIf { it }?.let { getString(R.string.link_wifi) },
+        ).joinToString("\n")
     }
 
     private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else (opt(k) as? Number)?.toInt()

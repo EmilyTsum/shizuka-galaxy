@@ -15,11 +15,17 @@ import org.json.JSONObject
  * - Level: R3 packet state STATE_ENCLEVEL_n, else br_level feedback.
  * - RSSI: DSP feedback raw RSSI while unlocked; controller raw RSSI (Qualcomm
  *   HCI OCF 0x3ff) fills in while the quality lock cuts the feedback link.
+ * - LE Audio (aptX Adaptive 3.0 QLEA): [QleaLinkStats] takes the encoder's
+ *   own messages; while it streams, its bitrate, level and the weaker
+ *   earbud's controller RSSI (IMCL "imcl") are reported instead.
  *
  * Not thread-safe: the caller serialises [feed], [sample] and [toJson].
  */
 class LinkStats(private val historySize: Int = 200) {
-    data class Sample(val rssiDbm: Int?, val bitrateBps: Long?, val targetBps: Long?)
+    data class Sample(val rssiDbm: Int?, val bitrateBps: Long?, val targetBps: Long?, val lostPerS: Double? = null)
+
+    /** The LE Audio encoder's view, fed from the same reader. */
+    val qlea = QleaLinkStats()
 
     private var context: String? = null
     private val packets = ArrayDeque<Pair<Double, Int>>()
@@ -65,6 +71,7 @@ class LinkStats(private val historySize: Int = 200) {
 
     fun feed(time: Double, text: String) {
         lastS = time
+        if (qlea.feed(time, text)) return
         // "f0a4:02:  ADSP:[AS]: ..." - the first field names the encoder instance.
         val ctx = CONTEXT.find(text)?.groupValues?.get(1)
         if (ctx != null && ctx != context) {
@@ -109,6 +116,7 @@ class LinkStats(private val historySize: Int = 200) {
 
     /** Encoder output in bit/s, fresh values only. */
     fun bitrateBps(now: Double = lastS): Long? {
+        if (qlea.active(now)) return qlea.bitrateBps
         if (packets.size >= 2 && now - lastPacketS <= FRESH_S) {
             val span = packets.last().first - packets.first().first
             // Bytes after the first packet, over the time they took.
@@ -121,10 +129,11 @@ class LinkStats(private val historySize: Int = 200) {
     }
 
     /** Whether the encoder logged anything recently (i.e. audio is streaming). */
-    fun active(now: Double = lastS) =
+    fun active(now: Double = lastS) = qlea.active(now) ||
         now - lastPacketS <= FRESH_S || now - frameS <= FRESH_S || now - targetS <= FRESH_S
 
     private fun effectiveRssi(now: Double, streaming: Boolean): Pair<Int, String>? {
+        if (streaming && qlea.active(now)) qlea.minRssiDbm(now)?.let { return it to "imcl" }
         if (streaming && !feedbackCut && rssiDbm != null && now - rssiS <= FRESH_S) {
             return rssiDbm!! to "feedback"
         }
@@ -142,10 +151,12 @@ class LinkStats(private val historySize: Int = 200) {
     fun sample(now: Double = lastS) {
         val streaming = active(now)
         val rssi = if (streaming) effectiveRssi(now, streaming)?.first else null
+        val le = qlea.active(now)
         history.addLast(Sample(
             rssi,
             bitrateBps(now).takeIf { streaming },
-            targetBps.takeIf { streaming && now - targetS <= FRESH_S },
+            targetBps.takeIf { streaming && !le && now - targetS <= FRESH_S },
+            if (le) listOfNotNull(qlea.lostPerSecond(0, now), qlea.lostPerSecond(1, now)).takeIf { it.isNotEmpty() }?.sum() else null,
         ))
         while (history.size > historySize) history.removeFirst()
     }
@@ -156,23 +167,27 @@ class LinkStats(private val historySize: Int = 200) {
         val streaming = active(now)
         fun <T> fresh(v: T?, at: Double) = if (v != null && streaming && now - at <= FRESH_S) v else JSONObject.NULL
         val rssi = if (streaming) effectiveRssi(now, streaming) else null
+        val le = qlea.active(now)
         return JSONObject()
             .put("active", streaming)
+            .put("codec", if (le) "qlea" else if (streaming) "a2dp" else JSONObject.NULL)
             .put("bitrate_bps", bitrateBps(now) ?: JSONObject.NULL)
-            .put("target_bps", fresh(targetBps, targetS))
-            .put("level", fresh(level, levelS))
-            .put("level_source", fresh(levelSource, levelS))
-            .put("lossless", fresh(lossless, levelS))
+            .put("target_bps", if (le) JSONObject.NULL else fresh(targetBps, targetS))
+            .put("level", if (le) qlea.level ?: JSONObject.NULL else fresh(level, levelS))
+            .put("level_source", if (le) "encoder" else fresh(levelSource, levelS))
+            .put("lossless", if (le) qlea.lossless ?: JSONObject.NULL else fresh(lossless, levelS))
             .put("rssi_dbm", rssi?.first ?: JSONObject.NULL)
             .put("rssi_source", rssi?.second ?: JSONObject.NULL)
-            .put("feedback_cut", feedbackCut)
-            .put("wifi_24ghz", wifi24 ?: JSONObject.NULL)
-            .put("qhs", qhs ?: JSONObject.NULL)
-            .put("bt_links", btLinks ?: JSONObject.NULL)
+            .put("feedback_cut", feedbackCut && !le)
+            .put("wifi_24ghz", (if (le) qlea.wifi24 else wifi24) ?: JSONObject.NULL)
+            .put("qhs", if (le) qlea.qhsLevel != null else qhs ?: JSONObject.NULL)
+            .put("bt_links", if (le) JSONObject.NULL else btLinks ?: JSONObject.NULL)
+            .put("qlea", if (le) qlea.toJson(now) else JSONObject.NULL)
             .put("history", JSONObject()
                 .put("rssi_dbm", JSONArray(history.map { it.rssiDbm ?: JSONObject.NULL }))
                 .put("bitrate_kbps", JSONArray(history.map { s -> s.bitrateBps?.let { it / 1000 } ?: JSONObject.NULL }))
-                .put("target_kbps", JSONArray(history.map { s -> s.targetBps?.let { it / 1000 } ?: JSONObject.NULL })))
+                .put("target_kbps", JSONArray(history.map { s -> s.targetBps?.let { it / 1000 } ?: JSONObject.NULL }))
+                .put("lost_per_s", JSONArray(history.map { s -> s.lostPerS?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL })))
     }
 
     companion object {

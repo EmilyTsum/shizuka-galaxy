@@ -15,7 +15,9 @@ import dev.shizuka.galaxy.R
 /**
  * Two stacked line charts over the last [points] samples (100 ms each = 20 s):
  * RSSI (dBm) and the encoder bitrate (kbps, with the encoder's target dashed).
- * Gaps (no value) break the line. Newest on the right.
+ * Over aptX Adaptive LE a third chart shows packets the controller flushed
+ * (lost) per second, both earbuds together. Gaps (no value) break the line.
+ * Newest on the right.
  */
 class LinkGraphView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     var rssi: List<Int?> = emptyList()
@@ -23,6 +25,9 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     var target: List<Long?> = emptyList()
     var rssiTitle = ""
     var bitrateTitle = ""
+    /** Lost packets per second; empty hides the third chart. */
+    var lost: List<Double?> = emptyList()
+    var lostTitle = ""
     var noRssi: String? = null
     var points = 200
 
@@ -35,6 +40,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = text; alpha = 40; strokeWidth = dp(1f) }
     private val rssiLine = line(context.getColor(R.color.graph_rssi))
     private val bitrateLine = line(context.getColor(R.color.graph_bitrate))
+    private val lostLine = line(context.getColor(R.color.graph_rssi)).apply { alpha = 200 }
     private val targetLine = line(text).apply { alpha = 140; strokeWidth = dp(1.5f); pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f) }
     private val drawPath = Path()
 
@@ -49,13 +55,21 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(300f).toInt())
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(if (showLost) 450f else 300f).toInt())
     }
 
+    private val showLost get() = lost.isNotEmpty()
+
     override fun onDraw(canvas: Canvas) {
-        val half = height / 2f
-        panel(canvas, 0f, half, rssiTitle, rssi.map { it?.toDouble() }, null, rssiLine, "dBm", fixed = -90.0 to -20.0, empty = noRssi)
-        panel(canvas, half, height.toFloat(), bitrateTitle, bitrate.map { it?.toDouble() }, target.map { it?.toDouble() }, bitrateLine, "kbps", fixed = null, empty = null)
+        val h = height / if (showLost) 3f else 2f
+        panel(canvas, 0f, h, rssiTitle, rssi.map { it?.toDouble() }, null, rssiLine, "dBm", fixed = -90.0 to -20.0, empty = noRssi)
+        panel(canvas, h, 2 * h, bitrateTitle, bitrate.map { it?.toDouble() }, target.map { it?.toDouble() }, bitrateLine, "kbps", fixed = null, empty = null)
+        if (showLost) panel(canvas, 2 * h, 3 * h, lostTitle, lost, null, lostLine, "/s", fixed = null, empty = null)
+    }
+
+    /** Re-measures when the third chart appears or goes. */
+    fun relayoutIfNeeded() {
+        if (measuredHeight != dp(if (showLost) 450f else 300f).toInt()) requestLayout()
     }
 
     private fun panel(
@@ -111,7 +125,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     private fun niceMax(v: Double): Double {
-        val steps = doubleArrayOf(200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1600.0, 2000.0)
+        val steps = doubleArrayOf(10.0, 20.0, 50.0, 100.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1600.0, 2000.0, 2400.0, 3200.0)
         return steps.firstOrNull { it >= v * 1.1 } ?: (v * 1.2)
     }
 }

@@ -70,8 +70,39 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
     return unlinkat(dir, name, 0);
 }
 
+/*
+ * The LE Audio encoder (aptX Adaptive 3.0 QLEA, spf-aptx-adaptive3-ble-enc)
+ * logs everything while the FARF file exists, whatever its mask or file list:
+ * about 18,000 messages a second, with a state summary every packet (~22 ms).
+ * Each field below passes at most once per QLEA_PERIOD; the packet counters
+ * are cumulative, so nothing is lost by skipping.
+ */
+#define QLEA_PERIOD 0.1
+static const char *const qlea_fields[] = {
+    "QLEA: Encoding State- ", "QLEA: Bit rate- ", "QLEA: Payload size- ", "QLEA: QHS- ",
+    "QLEA: Negotiated sample rate- ", "QLEA: RSSI level- ", "QLEA: Wifi 2.4 GHz active- ",
+    "WC LongPER is left ", "SPF_AX3_BLE_ENC: stream 0 rssi ",
+    "Packet Stats for Channel [0]", "Packet Stats for Channel [1]",
+};
+#define QLEA_FIELDS (sizeof(qlea_fields) / sizeof(qlea_fields[0]))
+static double qlea_last[QLEA_FIELDS];
+
+/* 1 to pass, 0 to drop, -1 if `text` is not a QLEA encoder message. */
+static int qlea_relevant(const char *text, double time) {
+    if (!strstr(text, "QLEA: ") && !strstr(text, "SPF_AX3_BLE_ENC: ") && !strstr(text, "ax3ble_")) return -1;
+    for (size_t i = 0; i < QLEA_FIELDS; ++i) {
+        if (!strstr(text, qlea_fields[i])) continue;
+        if (qlea_last[i] != 0 && time - qlea_last[i] < QLEA_PERIOD) return 0;
+        qlea_last[i] = time;
+        return 1;
+    }
+    return 0;
+}
+
 /* Messages the link view uses; everything else stays out of the pipe. */
-static int relevant(const char *text) {
+static int relevant(const char *text, double time) {
+    int qlea = qlea_relevant(text, time);
+    if (qlea >= 0) return qlea;
     static const char *const fields[] = {
         "Packet- #", "HQ State- ", "INIT DONE", "Final bitrate", "Actual Period selected",
         "set to desired value", "dispatching ", "br_level =", "quality level received is ",
@@ -103,7 +134,7 @@ static void consume(Decoder *d, unsigned char byte, double time) {
         if (d->skip) d->skip = 0;
         else if (d->used) {
             d->text[d->used] = 0;
-            if (relevant(d->text)) emit(d->text, time);
+            if (relevant(d->text, time)) emit(d->text, time);
         }
         d->used = 0;
     } else if (!d->skip) {

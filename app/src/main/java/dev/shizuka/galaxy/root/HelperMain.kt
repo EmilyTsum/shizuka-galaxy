@@ -16,6 +16,7 @@ import dev.shizuka.galaxy.core.QleaQhsMode
 import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
+import dev.shizuka.galaxy.ui.CodecLabels
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -238,7 +239,8 @@ object HelperMain {
                 }
             }
             lastCodec = codec; lastDecision = decision; lastHalPid = halPid; lastHook = hook
-            updateStatusNotification(now, codec, decision, hook)
+            val lePlaying = codec == null && lastLeDevice != null && b.musicActive()
+            updateStatusNotification(now, codec, decision, hook, lePlaying)
             writeStatus(codec, decision, halPid, hook)
         } catch (t: Throwable) {
             log("tick failed: $t")
@@ -246,15 +248,22 @@ object HelperMain {
         handler.postDelayed(::tick, TICK_MS)
     }
 
-    /** Shows/updates the silent playback notification at 1 Hz only while playing and enabled. */
+    /**
+     * Shows/updates the silent playback notification at 1 Hz only while playing and enabled.
+     * Over LE Audio (no A2DP codec) [lePlaying] says music is playing; the codec, level and
+     * link then come from the QLEA encoder's log, or show plain "LE Audio" (e.g. LC3).
+     */
     private fun updateStatusNotification(
         now: Long,
         codec: ActiveCodec?,
         decision: QualityLockController.Decision,
         hook: QlockState?,
+        lePlaying: Boolean = false,
     ) {
-        if (codec != null && codec.playing) lastPlayingMs = now
-        val activePlayback = codec != null && (codec.playing || (lastPlayingMs > 0L && now - lastPlayingMs < NOTIFY_GRACE_MS))
+        val leDevice = lastLeDevice.takeIf { codec == null }
+        if ((codec != null && codec.playing) || (leDevice != null && lePlaying)) lastPlayingMs = now
+        val recently = lastPlayingMs > 0L && now - lastPlayingMs < NOTIFY_GRACE_MS
+        val activePlayback = (codec != null && (codec.playing || recently)) || (leDevice != null && (lePlaying || recently))
         val want = settings.statusNotification && activePlayback
         link.setBackgroundWanted(want)
         if (!want) {
@@ -265,7 +274,8 @@ object HelperMain {
             }
             return
         }
-        val c = codec!!
+        if (codec == null) { updateLeNotification(leDevice!!); return }
+        val c = codec
         val l = link.statusJson()
         val level = l?.takeIf { !it.isNull("level") }?.optInt("level")
         val lossless = l?.optBoolean("lossless") == true
@@ -279,6 +289,32 @@ object HelperMain {
                 deviceName = c.name, codecType = c.type, spec1 = c.specific1, rateHz = c.sampleRateHz,
                 level = level, lossless = lossless, locked = locked, lockLevel = decision.level,
                 bitrateKbps = bps, rssiDbm = rssi,
+            )
+            notifyShown = true
+            lastNotifyKey = key
+        }
+    }
+
+    private fun updateLeNotification(device: Pair<String, String?>) {
+        val l = link.statusJson()
+        val q = l?.optJSONObject("qlea")
+        val type = if (q != null) CodecLabels.QLEA else CodecLabels.LE_AUDIO
+        val rate = q?.optInt("sample_rate_hz") ?: 0
+        val level = l?.takeIf { q != null && !it.isNull("level") }?.optInt("level")
+        val lossless = q != null && l.optBoolean("lossless")
+        val bps = l?.takeIf { q != null && !it.isNull("bitrate_bps") }?.optLong("bitrate_bps")?.let { it / 1000 }
+        val rssi = l?.takeIf { q != null && !it.isNull("rssi_dbm") }?.optInt("rssi_dbm")
+        val ears = q?.optJSONArray("ears")
+        val lost = ears?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.takeIf { e -> !e.isNull("lost_per_s") }?.optDouble("lost_per_s") } }
+            ?.takeIf { it.isNotEmpty() }?.sum()
+        val lostKey = lost?.let { Math.round(it) }
+        val key = "le|${device.second}|$type|$rate|$level|$lossless|$bps|$rssi|$lostKey"
+        if (notifyShown && key == lastNotifyKey) return
+        runCatching {
+            AppBridge.updateStatusNotification(
+                deviceName = device.second, codecType = type, spec1 = 0L, rateHz = rate,
+                level = level, lossless = lossless, locked = false, lockLevel = 0,
+                bitrateKbps = bps, rssiDbm = rssi, lostPerS = lost,
             )
             notifyShown = true
             lastNotifyKey = key

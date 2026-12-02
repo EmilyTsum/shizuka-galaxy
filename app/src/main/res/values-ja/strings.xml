@@ -94,6 +94,14 @@
     <string name="link_wifi">2.4 GHz の Wi-Fi が動作中</string>
     <string name="link_graph_rssi">RSSI（dBm）</string>
     <string name="link_graph_bitrate">ビットレート（kbps）・破線は目標</string>
+    <string name="link_graph_lost">欠落パケット（毎秒・左右合計）</string>
+    <string name="link_qhs">QHS %1$d</string>
+    <string name="link_ears">左 %1$s / 右 %2$s</string>
+    <string name="link_rssi_ears">RSSI %1$s dBm</string>
+    <string name="link_bitrate_payload">エンコーダ出力 %1$d kbps（1 パケット %2$d バイト）</string>
+    <string name="link_retransmit">再送率（長期）%1$s %%</string>
+    <string name="link_lost">欠落 毎秒 %1$s（累計 %2$d）</string>
+    <string name="status_lost">欠落 %1$.1f/秒</string>
     <string name="status_notify_channel">再生ステータス</string>
     <string name="status_notify_title">再生中に通知で表示</string>
     <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>

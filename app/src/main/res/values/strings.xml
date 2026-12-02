@@ -95,6 +95,14 @@
     <string name="link_wifi">2.4 GHz Wi-Fi is active</string>
     <string name="link_graph_rssi">RSSI (dBm)</string>
     <string name="link_graph_bitrate">Bitrate (kbps) · dashed: target</string>
+    <string name="link_graph_lost">Lost packets (per second, both earbuds)</string>
+    <string name="link_qhs">QHS %1$d</string>
+    <string name="link_ears">L %1$s / R %2$s</string>
+    <string name="link_rssi_ears">RSSI %1$s dBm</string>
+    <string name="link_bitrate_payload">Encoder output %1$d kbps (%2$d bytes per packet)</string>
+    <string name="link_retransmit">Retransmits (long-term) %1$s %%</string>
+    <string name="link_lost">Lost %1$s per second (total %2$d)</string>
+    <string name="status_lost">Lost %1$.1f/s</string>
     <string name="status_notify_channel">Playback status</string>
     <string name="status_notify_title">Show notification while playing</string>
     <string name="status_notify_summary">Silent ongoing notification with codec, level, bitrate and RSSI during playback only</string>

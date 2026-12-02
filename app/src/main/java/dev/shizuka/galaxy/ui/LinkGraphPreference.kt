@@ -20,11 +20,11 @@ class LinkGraphPreference(context: Context) : Preference(context) {
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.isDividerAllowedAbove = false
-        view = (holder.findViewById(R.id.link_graph) as LinkGraphView).also { apply(it); it.invalidate() }
+        view = (holder.findViewById(R.id.link_graph) as LinkGraphView).also { apply(it); it.relayoutIfNeeded(); it.invalidate() }
     }
 
     fun update(block: (LinkGraphView) -> Unit) {
         apply = block
-        view?.let { block(it); it.invalidate() }
+        view?.let { block(it); it.relayoutIfNeeded(); it.invalidate() }
     }
 }

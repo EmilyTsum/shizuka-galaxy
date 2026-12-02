@@ -54,7 +54,7 @@ object AppBridge {
     fun updateStatusNotification(
         deviceName: String?, codecType: Int, spec1: Long, rateHz: Int,
         level: Int?, lossless: Boolean, locked: Boolean, lockLevel: Int,
-        bitrateKbps: Long?, rssiDbm: Int?,
+        bitrateKbps: Long?, rssiDbm: Int?, lostPerS: Double? = null,
     ) {
         ensureNotificationPermission()
         val intent = Intent(ACTION_STATUS_UPDATE)
@@ -70,6 +70,7 @@ object AppBridge {
             .putExtra("lock_level", lockLevel)
             .putExtra("bitrate_kbps", bitrateKbps ?: -1L)
             .putExtra("rssi_dbm", rssiDbm ?: Int.MIN_VALUE)
+            .putExtra("lost_per_s", lostPerS?.toFloat() ?: -1f)
         if (!sendBinderBroadcast(intent)) {
             Sys.run(
                 "am", "broadcast", "--user", "0", "-f", FLAGS, "-n", "$PACKAGE/.ui.StatusNotificationReceiver",
@@ -84,6 +85,7 @@ object AppBridge {
                 "--ei", "lock_level", lockLevel.toString(),
                 "--el", "bitrate_kbps", (bitrateKbps ?: -1L).toString(),
                 "--ei", "rssi_dbm", (rssiDbm ?: Int.MIN_VALUE).toString(),
+                "--ef", "lost_per_s", (lostPerS ?: -1.0).toString(),
             )
         }
     }

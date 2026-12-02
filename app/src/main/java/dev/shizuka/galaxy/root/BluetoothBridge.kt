@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.media.AudioManager
 import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.CodecChoice
 import java.lang.reflect.InvocationTargetException
@@ -40,6 +41,10 @@ class BluetoothBridge private constructor(private val context: Context, val adap
         }
         return a2dp != null
     }
+
+    /** Whether any app is playing music (on any route); the LE Audio stack has no per-device playing state. */
+    fun musicActive(): Boolean =
+        runCatching { context.getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
 
     /** Currently connected/active LE Audio device (address to name), or null. */
     fun activeLeAudioDevice(): Pair<String, String?>? {
