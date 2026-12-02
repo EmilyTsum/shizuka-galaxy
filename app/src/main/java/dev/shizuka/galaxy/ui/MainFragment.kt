@@ -395,9 +395,7 @@ class MainFragment : PreferenceFragmentCompat() {
                     getString(R.string.mode_lossless, "44.1", 16), "lossless", "hq", 44100, 16)
                 "adaptive" -> {
                     val sorted = rates.sortedDescending()
-                    // No HQ at 44.1 kHz: the stream did not come up there and the next
-                    // switch hung the audio HAL (twice). Lossless covers 44.1 kHz.
-                    for (r in sorted) if (r != 44100) out += Choice(getString(R.string.mode_hq, khz(r), b), "adaptive", "hq", r, b)
+                    for (r in sorted) out += Choice(getString(R.string.mode_hq, khz(r), b), "adaptive", "hq", r, b)
                     // LL is not limited to 48 kHz: on SM-S931Z the DSP took LL at 44.1 and 96 kHz too.
                     for (r in sorted) out += Choice(getString(R.string.mode_ll, khz(r), b), "adaptive", "ll", r, b)
                 }

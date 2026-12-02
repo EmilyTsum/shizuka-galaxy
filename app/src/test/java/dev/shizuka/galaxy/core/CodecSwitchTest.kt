@@ -37,11 +37,13 @@ class CodecSwitchTest {
     }
 
     @Test
-    fun hq441IsNotOffered() {
+    fun supportedModesAreOffered() {
         val s = CodecSwitch(profile)
-        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "hq", 44100, 24)))
+        assertNull(s.unsupported(CodecSwitch.Target("adaptive", "hq", 44100, 24)))
         assertNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 44100, 24)))
         assertNull(s.unsupported(CodecSwitch.Target("lossless", "hq", 44100, 16)))
         assertNull(s.unsupported(hq96))
+        assertNotNull(s.unsupported(CodecSwitch.Target("sbc", "hq", 44100, 16)))
+        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "bad", 48000, 24)))
     }
 }

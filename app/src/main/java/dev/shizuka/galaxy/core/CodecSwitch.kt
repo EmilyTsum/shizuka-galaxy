@@ -30,10 +30,6 @@ class CodecSwitch(private val profile: DeviceProfile) {
 
     /** Why [t] is never asked for on this device, or null. */
     fun unsupported(t: Target): String? = when {
-        // Both HAL hangs began with a switch to aptX Adaptive HQ at 44.1 kHz:
-        // the stream did not come up there, and the next switch hung the HAL.
-        // aptX Lossless covers 44.1 kHz.
-        t.family == "adaptive" && t.mode == "hq" && t.rateHz == 44100 -> "aptX Adaptive HQ at 44.1 kHz is not offered (it hung the audio HAL here)"
         t.family !in setOf("adaptive", "lossless") -> "unknown codec family '${t.family}'"
         t.family == "adaptive" && t.mode !in setOf("hq", "ll") -> "unknown aptX Adaptive mode '${t.mode}'"
         else -> null
