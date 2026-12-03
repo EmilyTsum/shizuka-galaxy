@@ -236,8 +236,8 @@ class BluetoothBridge private constructor(private val context: Context, val adap
             val name = runCatching {
                 call(codec, "getExtendedCodecType", emptyArray())?.let { call(it, "getCodecName", emptyArray()) as? String }
             }.getOrNull() ?: runCatching { call(codec, "getCodecName", emptyArray()) as? String }.getOrNull()
-                ?: Regex("codecName[:=]([^,}\\]]+)").find(codec.toString())?.groupValues?.get(1) ?: "codec"
-            val n = name.lowercase().replace(Regex("[^a-z0-9]"), "")
+                ?: CODEC_NAME_RE.find(codec.toString())?.groupValues?.get(1) ?: "codec"
+            val n = name.lowercase().replace(NON_ALNUM_RE, "")
             return when {
                 "aptxlossless" in n -> "lossless"
                 "aptxadaptive" in n -> "adaptive"
@@ -280,8 +280,21 @@ class BluetoothBridge private constructor(private val context: Context, val adap
             return BluetoothBridge(context, adapter)
         }
 
+        private val CODEC_NAME_RE = Regex("codecName[:=]([^,}\\]]+)")
+        private val NON_ALNUM_RE = Regex("[^a-z0-9]")
+
+        private class MethodKey(val cls: Class<*>, val name: String, val types: Array<Class<*>>) {
+            override fun equals(other: Any?) = other is MethodKey && cls == other.cls && name == other.name && types.contentEquals(other.types)
+            override fun hashCode() = (cls.hashCode() * 31 + name.hashCode()) * 31 + types.contentHashCode()
+        }
+
+        private val methodCache = java.util.concurrent.ConcurrentHashMap<MethodKey, java.lang.reflect.Method>()
+
         private fun call(target: Any, name: String, types: Array<Class<*>>, vararg args: Any?): Any? = try {
-            target.javaClass.getMethod(name, *types).invoke(target, *args)
+            val cls = target.javaClass
+            val key = MethodKey(cls, name, types)
+            val method = methodCache.computeIfAbsent(key) { cls.getMethod(name, *types) }
+            method.invoke(target, *args)
         } catch (e: InvocationTargetException) {
             throw (e.cause ?: e)
         }

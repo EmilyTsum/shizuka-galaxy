@@ -45,9 +45,12 @@ object Sys {
         val major = ((dev ushr 8) and 0xfff) or ((dev ushr 32) and 0xfffff000L)
         val minor = (dev and 0xff) or ((dev ushr 12) and 0xffffff00L)
         val majMin = "$major:$minor"
-        return File("/proc/$pid/mountinfo").readLines().any {
-            val f = it.split(' ')
-            f.getOrNull(4) == target && f.getOrNull(2) == majMin
+        return File("/proc/$pid/mountinfo").useLines { lines ->
+            lines.any { line ->
+                if (!line.contains(target)) return@any false
+                val f = line.split(' ')
+                f.getOrNull(4) == target && f.getOrNull(2) == majMin
+            }
         }
     }
 
@@ -133,6 +136,10 @@ object Sys {
      * device and inode are [file]'s, so a bind mount over [path] made after
      * the process loaded the original does not count.
      */
+    private val SPACES_RE = Regex(" +")
+    private val BT_STATE_RE = Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE)
+    private val BT_CRASHES_RE = Regex("Bluetooth crashed (\\d+) time")
+
     fun mapsFile(pid: Int, path: String, file: File): Boolean = runCatching {
         val st = Os.stat(file.path)
         val major = ((st.st_dev ushr 8) and 0xfff) or ((st.st_dev ushr 32) and 0xfffff000L)
@@ -140,7 +147,7 @@ object Sys {
         File("/proc/$pid/maps").useLines { lines ->
             lines.any { l ->
                 if (!l.endsWith(path)) return@any false
-                val f = l.split(Regex(" +"))
+                val f = l.split(SPACES_RE)
                 val dev = f.getOrNull(3)?.split(':') ?: return@any false
                 dev.size == 2 && dev[0].toLong(16) == major && dev[1].toLong(16) == minor && f.getOrNull(4)?.toLongOrNull() == st.st_ino
             }
@@ -195,11 +202,11 @@ object Sys {
     }
 
     fun bluetoothState(): String? =
-        Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE).find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
+        BT_STATE_RE.find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
 
     /** bluetooth_manager's "Bluetooth crashed N times" (killing the process counts too). */
     fun bluetoothCrashes(): Int? =
-        Regex("Bluetooth crashed (\\d+) time").find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)?.toIntOrNull()
+        BT_CRASHES_RE.find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)?.toIntOrNull()
 
     /** Turns Bluetooth on or off and waits for the state; false on timeout. */
     fun setBluetooth(on: Boolean, timeoutMs: Long = 25_000): Boolean {

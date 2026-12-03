@@ -78,13 +78,17 @@ class LinkStats(private val historySize: Int = 200) {
             context = ctx
             packets.clear(); frameBps = null; targetBps = null; level = null; lossless = null
         }
-        DISPATCH.find(text)?.let { m ->
-            packets.addLast(time to m.groupValues[1].toInt())
-            lastPacketS = time
-            while (packets.size > 2 && time - packets.first().first > WINDOW_S) packets.removeFirst()
-            return
+        if (text.contains("dispatching ")) {
+            DISPATCH.find(text)?.let { m ->
+                packets.addLast(time to m.groupValues[1].toInt())
+                lastPacketS = time
+                while (packets.size > 2 && time - packets.first().first > WINDOW_S) packets.removeFirst()
+                return
+            }
         }
-        DESIRED.find(text)?.let { targetBps = it.groupValues[1].toLong(); targetS = time; return }
+        if (text.contains("set to desired value")) {
+            DESIRED.find(text)?.let { targetBps = it.groupValues[1].toLong(); targetS = time; return }
+        }
         if (text.contains("Packet- #")) {
             STATE.find(text)?.let { m ->
                 level = m.groupValues[1].toInt(); lossless = m.groupValues[2].isNotEmpty()
@@ -97,21 +101,25 @@ class LinkStats(private val historySize: Int = 200) {
                 frameBps = (size * ch * 8 * 1000 / interval).toLong(); frameS = time
             }
         }
-        BR_LEVEL.find(text)?.let { m ->
-            // R3 packet states are the encoder's own; feedback only fills in for R2.
-            if (levelSource != "encoder" || time - levelS > FRESH_S) {
-                level = m.groupValues[1].toInt(); lossless = null; levelSource = "feedback"; levelS = time
+        if (text.contains("br_level =")) {
+            BR_LEVEL.find(text)?.let { m ->
+                // R3 packet states are the encoder's own; feedback only fills in for R2.
+                if (levelSource != "encoder" || time - levelS > FRESH_S) {
+                    level = m.groupValues[1].toInt(); lossless = null; levelSource = "feedback"; levelS = time
+                }
+                return
             }
-            return
         }
-        RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toInt(); rssiS = time; return }
+        if (text.contains("raw RSSI is")) {
+            RSSI.find(text)?.let { rssiDbm = it.groupValues[1].toInt(); rssiS = time; return }
+        }
         // R3 summary: "raw rssi- N" in dBm ("rssi-" is the smoothed value / 10); 0 = none received.
-        R3_RSSI.find(text)?.let { m -> m.groupValues[1].toInt().takeIf { it != 0 }?.let { rssiDbm = it; rssiS = time } }
-        R3_QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
-        R3_WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
-        WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return }
-        QHS.find(text)?.let { qhs = it.groupValues[1] != "0"; return }
-        LINKS.find(text)?.let { btLinks = it.groupValues[1].toInt(); return }
+        if (text.contains("raw rssi- ")) R3_RSSI.find(text)?.let { m -> m.groupValues[1].toInt().takeIf { it != 0 }?.let { rssiDbm = it; rssiS = time } }
+        if (text.contains("QHS- ")) R3_QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
+        if (text.contains("Wifi 2.4 GHz- ")) R3_WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
+        if (text.contains("Wi-fi 2.4GHz is ")) WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return }
+        if (text.contains("QHS support is ")) QHS.find(text)?.let { qhs = it.groupValues[1] != "0"; return }
+        if (text.contains("Number of BT links is ")) LINKS.find(text)?.let { btLinks = it.groupValues[1].toInt(); return }
     }
 
     /** Encoder output in bit/s, fresh values only. */
@@ -120,7 +128,11 @@ class LinkStats(private val historySize: Int = 200) {
         if (packets.size >= 2 && now - lastPacketS <= FRESH_S) {
             val span = packets.last().first - packets.first().first
             // Bytes after the first packet, over the time they took.
-            if (span >= 0.3) return (packets.drop(1).sumOf { it.second.toLong() } * 8 / span).toLong()
+            if (span >= 0.3) {
+                var bytes = 0L
+                for (i in 1 until packets.size) bytes += packets[i].second
+                return (bytes * 8 / span).toLong()
+            }
         }
         frameBps.takeIf { now - frameS <= FRESH_S }?.let { return it }
         // Non-split R2 (e.g. HQ 48 kHz, LL 48/44.1 kHz) does not log Left/Right
@@ -152,11 +164,16 @@ class LinkStats(private val historySize: Int = 200) {
         val streaming = active(now)
         val rssi = if (streaming) effectiveRssi(now, streaming)?.first else null
         val le = qlea.active(now)
+        val lost = if (le) {
+            val l0 = qlea.lostPerSecond(0, now)
+            val l1 = qlea.lostPerSecond(1, now)
+            if (l0 == null && l1 == null) null else (l0 ?: 0.0) + (l1 ?: 0.0)
+        } else null
         history.addLast(Sample(
             rssi,
             bitrateBps(now).takeIf { streaming },
             if (le) qlea.bitrateBps.takeIf { streaming } else targetBps.takeIf { streaming && now - targetS <= FRESH_S },
-            if (le) listOfNotNull(qlea.lostPerSecond(0, now), qlea.lostPerSecond(1, now)).takeIf { it.isNotEmpty() }?.sum() else null,
+            lost,
         ))
         while (history.size > historySize) history.removeFirst()
     }
