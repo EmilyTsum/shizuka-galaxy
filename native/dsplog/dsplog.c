@@ -79,17 +79,46 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
  */
 #define QLEA_PERIOD 0.1
 static const char *const qlea_fields[] = {
-    "QLEA: Encoding State- ", "QLEA: Bit rate- ", "QLEA: Payload size- ", "QLEA: QHS- ",
-    "QLEA: Negotiated sample rate- ", "QLEA: RSSI level- ", "QLEA: Wifi 2.4 GHz active- ",
+    "QLEA: Encoding State- ", "QLEA: Profile- ", "QLEA: Bit rate- ", "QLEA: Payload size- ", "QLEA: QHS- ",
+    "QLEA: BN- ", "QLEA: Negotiated sample rate- ", "QLEA: RSSI level- ", "QLEA: Wifi 2.4 GHz active- ",
     "WC LongPER is left ", "SPF_AX3_BLE_ENC: stream 0 rssi ",
     "Packet Stats for Channel [0]", "Packet Stats for Channel [1]",
 };
 #define QLEA_FIELDS (sizeof(qlea_fields) / sizeof(qlea_fields[0]))
 static double qlea_last[QLEA_FIELDS];
+static unsigned long qlea_tx_bytes;
+static unsigned int qlea_tx_frames;
+static double qlea_tx_last;
+
+/*
+ * Counts every non-empty QLEA encoded frame (actual_data_len per channel x 2)
+ * without dropping packets, and emits one summary line per QLEA_PERIOD so
+ * QleaLinkStats can compute measured/effective bitrate like Classic R2.
+ */
+static void qlea_flush_tx(double time) {
+    if (!qlea_tx_bytes) return;
+    if (qlea_tx_last != 0 && time - qlea_tx_last < QLEA_PERIOD) return;
+    printf("%.3f SHZ_QLEA_TX bytes=%lu frames=%u\n", time, qlea_tx_bytes, qlea_tx_frames);
+    qlea_tx_bytes = 0;
+    qlea_tx_frames = 0;
+    qlea_tx_last = time;
+}
 
 /* 1 to pass, 0 to drop, -1 if `text` is not a QLEA encoder message. */
 static int qlea_relevant(const char *text, double time) {
     if (!strstr(text, "QLEA: ") && !strstr(text, "SPF_AX3_BLE_ENC: ") && !strstr(text, "ax3ble_")) return -1;
+    const char *out = strstr(text, "out_stream_ptr->buf_ptr [ 0 ].actual_data_len at process() exit is");
+    if (out) {
+        out += 66;
+        while (*out == ' ') ++out;
+        long bytes = strtol(out, NULL, 10);
+        if (bytes > 0 && bytes <= 8192) {
+            qlea_tx_bytes += (unsigned long)bytes * 2UL;
+            qlea_tx_frames += 1U;
+            qlea_flush_tx(time);
+        }
+        return 0;
+    }
     for (size_t i = 0; i < QLEA_FIELDS; ++i) {
         if (!strstr(text, qlea_fields[i])) continue;
         if (qlea_last[i] != 0 && time - qlea_last[i] < QLEA_PERIOD) return 0;
@@ -371,6 +400,12 @@ int main(int argc, char **argv) {
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
         if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) { perror("DMA sync"); result = 74; break; }
         uint32_t pos = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
+        if (!first && pos == last) {
+            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+            if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) { perror("DMA sync"); result = 74; break; }
+            pause_poll();
+            continue;
+        }
         memcpy(copy, mapping, CAPACITY);
         uint32_t next = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
         sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;

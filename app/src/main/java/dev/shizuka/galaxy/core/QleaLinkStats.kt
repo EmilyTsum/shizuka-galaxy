@@ -28,17 +28,23 @@ class QleaLinkStats {
     private var context: String? = null
     private var lastS = Double.NaN
     var state: String? = null; private set
+    var profile: String? = null; private set
     var level: Int? = null; private set
     var lossless: Boolean? = null; private set
     var bitrateBps: Long? = null; private set
     var payloadBytes: Int? = null; private set
     var qhsLevel: Int? = null; private set
+    var bn: Int? = null; private set
     var sampleRateHz: Int? = null; private set
     var rssiAvgDbm: Double? = null; private set
     var wifi24: Boolean? = null; private set
     private val ears = Array(2) { Ear() }
     private var rssiS = Double.NaN
     private var perS = Double.NaN
+    private val txChunks = ArrayDeque<TxChunk>()
+    private var lastTxS = Double.NaN
+
+    private data class TxChunk(val time: Double, val bytes: Long, val frames: Int)
 
     private class Ear {
         var rssiDbm: Int? = null
@@ -50,6 +56,16 @@ class QleaLinkStats {
 
     /** Feeds one message; returns false if it is not a QLEA encoder message. */
     fun feed(time: Double, text: String): Boolean {
+        if (text.startsWith("SHZ_QLEA_TX ")) {
+            TX_SUMMARY.find(text)?.let { m ->
+                val bytes = m.groupValues[1].toLong()
+                val frames = m.groupValues[2].toInt()
+                txChunks.addLast(TxChunk(time, bytes, frames))
+                lastTxS = time
+                while (txChunks.size > 2 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
+            }
+            return true
+        }
         if (!text.contains("QLEA: ") && !text.contains("SPF_AX3_BLE_ENC: ") && !text.contains("ax3ble_")) return false
         val ctx = CONTEXT.find(text)?.groupValues?.get(1)
         if (ctx != null && ctx != context) {
@@ -58,35 +74,35 @@ class QleaLinkStats {
             context = ctx
         }
         lastS = time
-        STATE.find(text)?.let { m ->
-            val name = m.groupValues[1]
-            state = name
-            level = HQ.find(name)?.groupValues?.get(1)?.toIntOrNull()
-            lossless = name.contains("LOSSLESS")
-            return true
-        }
-        BITRATE.find(text)?.let { bitrateBps = it.groupValues[1].toLong(); return true }
-        PAYLOAD.find(text)?.let { payloadBytes = it.groupValues[1].toInt(); return true }
-        QHS.find(text)?.let { qhsLevel = it.groupValues[1].toInt(); return true }
-        RATE.find(text)?.let { sampleRateHz = it.groupValues[1].toInt(); return true }
-        RSSI_AVG.find(text)?.let { rssiAvgDbm = it.groupValues[1].toDoubleOrNull(); return true }
-        WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return true }
-        EAR_RSSI.find(text)?.let { m ->
-            ears[0].rssiDbm = m.groupValues[1].toInt()
-            ears[1].rssiDbm = m.groupValues[2].toInt()
-            rssiS = time
-            return true
-        }
-        PER.find(text)?.let { m ->
-            ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()
-            ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()
-            perS = time
-            return true
-        }
-        PACKETS.find(text)?.let { m ->
-            val ch = m.groupValues[1].toInt()
-            if (ch in 0..1) count(ears[ch], time, m.groupValues[2].toLong())
-            return true
+        when {
+            text.contains("Encoding State-") -> STATE.find(text)?.let { m ->
+                val name = m.groupValues[1]
+                state = name
+                level = HQ.find(name)?.groupValues?.get(1)?.toIntOrNull()
+                lossless = name.contains("LOSSLESS")
+            }
+            text.contains("Profile-") -> PROFILE.find(text)?.let { profile = it.groupValues[1] }
+            text.contains("Bit rate-") -> BITRATE.find(text)?.let { bitrateBps = it.groupValues[1].toLong() }
+            text.contains("Payload size-") -> PAYLOAD.find(text)?.let { payloadBytes = it.groupValues[1].toInt() }
+            text.contains("QHS-") -> QHS.find(text)?.let { qhsLevel = it.groupValues[1].toInt() }
+            text.contains("BN-") -> BN.find(text)?.let { bn = it.groupValues[1].toInt() }
+            text.contains("Negotiated sample rate-") -> RATE.find(text)?.let { sampleRateHz = it.groupValues[1].toInt() }
+            text.contains("RSSI level-") -> RSSI_AVG.find(text)?.let { rssiAvgDbm = it.groupValues[1].toDoubleOrNull() }
+            text.contains("Wifi 2.4 GHz active-") -> WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
+            text.contains("stream 0 rssi") -> EAR_RSSI.find(text)?.let { m ->
+                ears[0].rssiDbm = m.groupValues[1].toInt()
+                ears[1].rssiDbm = m.groupValues[2].toInt()
+                rssiS = time
+            }
+            text.contains("WC LongPER") -> PER.find(text)?.let { m ->
+                ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()
+                ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()
+                perS = time
+            }
+            text.contains("Packet Stats for Channel") -> PACKETS.find(text)?.let { m ->
+                val ch = m.groupValues[1].toInt()
+                if (ch in 0..1) count(ears[ch], time, m.groupValues[2].toLong())
+            }
         }
         return true
     }
@@ -106,10 +122,41 @@ class QleaLinkStats {
     }
 
     private fun reset() {
-        state = null; level = null; lossless = null; bitrateBps = null; payloadBytes = null
-        qhsLevel = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
+        state = null; profile = null; level = null; lossless = null; bitrateBps = null; payloadBytes = null
+        qhsLevel = null; bn = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
         for (e in ears) { e.rssiDbm = null; e.retransmitPct = null; e.lastCount = null; e.total = 0; e.counts.clear() }
         rssiS = Double.NaN; perS = Double.NaN
+        txChunks.clear(); lastTxS = Double.NaN
+    }
+
+    /**
+     * Effective bitrate in bit/s: measured from actual per-frame encoder output
+     * bytes (SHZ_QLEA_TX over [LinkStats.WINDOW_S]) and adjusted for flushed
+     * PDUs reported by the controller over IMCL. Falls back to the nominal
+     * state-machine bitrate until a full measurement window is ready.
+     */
+    fun effectiveBitrateBps(now: Double = lastS): Long? {
+        if (txChunks.size >= 2 && !lastTxS.isNaN() && now - lastTxS <= LinkStats.FRESH_S) {
+            val span = txChunks.last().time - txChunks.first().time
+            if (span >= 0.3) {
+                var bytes = 0L
+                var frames = 0
+                for (i in 1 until txChunks.size) {
+                    bytes += txChunks[i].bytes
+                    frames += txChunks[i].frames
+                }
+                val rawBps = bytes * 8.0 / span
+                val lostPerS = listOfNotNull(lostPerSecond(0, now), lostPerSecond(1, now))
+                    .takeIf { it.isNotEmpty() }?.sum() ?: 0.0
+                val effectiveBn = bn ?: if ((qhsLevel ?: 5) >= 4) 2 else 1
+                val totalPduPerS = frames * 2.0 * effectiveBn / span
+                val delivery = if (totalPduPerS > 0.0 && lostPerS > 0.0) {
+                    (1.0 - lostPerS / totalPduPerS).coerceIn(0.0, 1.0)
+                } else 1.0
+                return (rawBps * delivery).toLong()
+            }
+        }
+        return bitrateBps
     }
 
     /** Whether the encoder logged a state recently (i.e. aptX Adaptive LE is streaming). */
@@ -138,6 +185,7 @@ class QleaLinkStats {
         val perFresh = !perS.isNaN() && now - perS <= LinkStats.FRESH_S
         return JSONObject()
             .put("state", state ?: JSONObject.NULL)
+            .put("profile", profile ?: JSONObject.NULL)
             .put("qhs_level", qhsLevel ?: JSONObject.NULL)
             .put("payload_bytes", payloadBytes ?: JSONObject.NULL)
             .put("sample_rate_hz", sampleRateHz ?: JSONObject.NULL)
@@ -155,12 +203,16 @@ class QleaLinkStats {
 
     companion object {
         const val LOSS_WINDOW_S = 2.0
+        const val TX_WINDOW_S = 1.5
         private val CONTEXT = Regex("^([0-9a-f]+):[0-9a-f]{2}:")
         private val STATE = Regex("QLEA: Encoding State- STATE_ENCLEVEL_([A-Z0-9_]+)")
+        private val PROFILE = Regex("QLEA: Profile- ([A-Z0-9_]+)")
         private val HQ = Regex("HQ(\\d+)")
         private val BITRATE = Regex("QLEA: Bit rate- (\\d+)")
         private val PAYLOAD = Regex("QLEA: Payload size- (\\d+)")
         private val QHS = Regex("QLEA: QHS- (\\d+)")
+        private val BN = Regex("QLEA: BN- (\\d+)")
+        private val TX_SUMMARY = Regex("^SHZ_QLEA_TX bytes=(\\d+) frames=(\\d+)")
         private val RATE = Regex("QLEA: Negotiated sample rate- (\\d+)")
         private val RSSI_AVG = Regex("QLEA: RSSI level- (-?[0-9.]+)")
         private val WIFI = Regex("QLEA: Wifi 2\\.4 GHz active- (\\d)")

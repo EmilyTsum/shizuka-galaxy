@@ -15,6 +15,7 @@ class QleaLinkStatsTest {
     private fun block(s: LinkStats, t: Double, state: String = "HQ5_LOSSLESS", bps: Long = 1_740_000, flushed: Pair<Long, Long> = 0L to 0L, prefix: String = p) {
         val qq = "${prefix}aptX Adaptive 3.0 QLEA: "
         s.feed(t, "${qq}Encoding State- STATE_ENCLEVEL_$state (179 packets)")
+        s.feed(t, "${qq}Profile- ${if (state.contains("LOSSLESS")) "APTX3_PROFILE_LOSSLESS_24BIT" else "APTX3_PROFILE_HIGH_QUALITY"}")
         s.feed(t, "${qq}Bit rate- $bps (${bps / 1000} kbps)")
         s.feed(t, "${qq}Payload size- 1632")
         s.feed(t, "${qq}QHS- 5")
@@ -39,8 +40,9 @@ class QleaLinkStatsTest {
         assertTrue(j.getBoolean("lossless"))
         assertEquals(-43, j.getInt("rssi_dbm"))
         assertEquals("imcl", j.getString("rssi_source"))
-        assertTrue(j.isNull("target_bps"))
+        assertEquals(1_740_000L, j.getLong("target_bps"))
         val ql = j.getJSONObject("qlea")
+        assertEquals("APTX3_PROFILE_LOSSLESS_24BIT", ql.getString("profile"))
         assertEquals(5, ql.getInt("qhs_level"))
         assertEquals(1632, ql.getInt("payload_bytes"))
         assertEquals(48000, ql.getInt("sample_rate_hz"))
@@ -116,5 +118,32 @@ class QleaLinkStatsTest {
         s.feed(1.0, "${q}ENTRY ax3ble_Encode function")
         assertFalse(s.active(1.0)) // no state yet
         assertTrue(s.toJson(1.0).isNull("qlea"))
+    }
+
+    @Test
+    fun measuredAndEffectiveBitrateFromTxSummary() {
+        val s = LinkStats()
+        // 15 ms frames @ 1632 B/ch * 2 ch = 3264 B/frame; 10 frames = 32640 B per 0.15 s -> 1,740,800 bps.
+        for (i in 0..10) {
+            val t = 400.0 + i * 0.15
+            block(s, t, "HQ5_LOSSLESS", 1_740_000L, 0L to 0L)
+            s.feed(t, "${q}BN- 2")
+            s.feed(t, "SHZ_QLEA_TX bytes=32640 frames=10")
+        }
+        val cleanBps = s.bitrateBps(401.5)!!
+        assertTrue("clean $cleanBps", cleanBps in 1_700_000L..1_780_000L)
+        assertEquals(1_740_000L, s.toJson(401.5).getLong("target_bps"))
+
+        // With ~26.7 flushed PDUs/s out of 266.7 PDUs/s (10% loss), effective bitrate drops by ~10%.
+        val s2 = LinkStats()
+        for (i in 0..20) {
+            val t = 500.0 + i * 0.15
+            val lostPerEar = (2L * i) // 2 PDUs per 0.15s = 13.33/s per ear -> 26.67/s total
+            block(s2, t, "HQ5_LOSSLESS", 1_740_000L, lostPerEar to lostPerEar)
+            s2.feed(t, "${q}BN- 2")
+            s2.feed(t, "SHZ_QLEA_TX bytes=32640 frames=10")
+        }
+        val degradedBps = s2.bitrateBps(503.0)!!
+        assertTrue("degraded $degradedBps", degradedBps in 1_500_000L..1_620_000L)
     }
 }

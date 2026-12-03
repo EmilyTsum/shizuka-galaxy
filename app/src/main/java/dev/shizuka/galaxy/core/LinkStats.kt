@@ -116,7 +116,7 @@ class LinkStats(private val historySize: Int = 200) {
 
     /** Encoder output in bit/s, fresh values only. */
     fun bitrateBps(now: Double = lastS): Long? {
-        if (qlea.active(now)) return qlea.bitrateBps
+        if (qlea.active(now)) return qlea.effectiveBitrateBps(now)
         if (packets.size >= 2 && now - lastPacketS <= FRESH_S) {
             val span = packets.last().first - packets.first().first
             // Bytes after the first packet, over the time they took.
@@ -155,7 +155,7 @@ class LinkStats(private val historySize: Int = 200) {
         history.addLast(Sample(
             rssi,
             bitrateBps(now).takeIf { streaming },
-            targetBps.takeIf { streaming && !le && now - targetS <= FRESH_S },
+            if (le) qlea.bitrateBps.takeIf { streaming } else targetBps.takeIf { streaming && now - targetS <= FRESH_S },
             if (le) listOfNotNull(qlea.lostPerSecond(0, now), qlea.lostPerSecond(1, now)).takeIf { it.isNotEmpty() }?.sum() else null,
         ))
         while (history.size > historySize) history.removeFirst()
@@ -168,11 +168,21 @@ class LinkStats(private val historySize: Int = 200) {
         fun <T> fresh(v: T?, at: Double) = if (v != null && streaming && now - at <= FRESH_S) v else JSONObject.NULL
         val rssi = if (streaming) effectiveRssi(now, streaming) else null
         val le = qlea.active(now)
+        val rssiArr = JSONArray()
+        val brArr = JSONArray()
+        val tgtArr = JSONArray()
+        val lostArr = JSONArray()
+        for (s in history) {
+            rssiArr.put(s.rssiDbm ?: JSONObject.NULL)
+            brArr.put(s.bitrateBps?.let { it / 1000 } ?: JSONObject.NULL)
+            tgtArr.put(s.targetBps?.let { it / 1000 } ?: JSONObject.NULL)
+            lostArr.put(s.lostPerS?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
+        }
         return JSONObject()
             .put("active", streaming)
             .put("codec", if (le) "qlea" else if (streaming) "a2dp" else JSONObject.NULL)
             .put("bitrate_bps", bitrateBps(now) ?: JSONObject.NULL)
-            .put("target_bps", if (le) JSONObject.NULL else fresh(targetBps, targetS))
+            .put("target_bps", if (le) qlea.bitrateBps ?: JSONObject.NULL else fresh(targetBps, targetS))
             .put("level", if (le) qlea.level ?: JSONObject.NULL else fresh(level, levelS))
             .put("level_source", if (le) "encoder" else fresh(levelSource, levelS))
             .put("lossless", if (le) qlea.lossless ?: JSONObject.NULL else fresh(lossless, levelS))
@@ -184,10 +194,10 @@ class LinkStats(private val historySize: Int = 200) {
             .put("bt_links", if (le) JSONObject.NULL else btLinks ?: JSONObject.NULL)
             .put("qlea", if (le) qlea.toJson(now) else JSONObject.NULL)
             .put("history", JSONObject()
-                .put("rssi_dbm", JSONArray(history.map { it.rssiDbm ?: JSONObject.NULL }))
-                .put("bitrate_kbps", JSONArray(history.map { s -> s.bitrateBps?.let { it / 1000 } ?: JSONObject.NULL }))
-                .put("target_kbps", JSONArray(history.map { s -> s.targetBps?.let { it / 1000 } ?: JSONObject.NULL }))
-                .put("lost_per_s", JSONArray(history.map { s -> s.lostPerS?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL })))
+                .put("rssi_dbm", rssiArr)
+                .put("bitrate_kbps", brArr)
+                .put("target_kbps", tgtArr)
+                .put("lost_per_s", lostArr))
     }
 
     companion object {
