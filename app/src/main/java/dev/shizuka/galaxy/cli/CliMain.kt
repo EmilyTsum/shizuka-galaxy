@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.cli
 
+import android.os.Handler
+import android.os.Looper
 import android.system.Os
 import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.LockMode
 import dev.shizuka.galaxy.core.QleaPriority
-import dev.shizuka.galaxy.core.QleaQhsMode
+import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.ModuleStatus
+import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
+import dev.shizuka.galaxy.root.BluetoothBridge
+import dev.shizuka.galaxy.root.ControllerRssi
 import dev.shizuka.galaxy.root.HelperMain
 import dev.shizuka.galaxy.root.LinkObserver
+import dev.shizuka.galaxy.root.StreamRestart
 import dev.shizuka.galaxy.patch.GslPatcher
 import dev.shizuka.galaxy.patch.GslProfiles
 import dev.shizuka.galaxy.patch.PatchException
@@ -47,8 +53,9 @@ commands:
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
   qlea priority <48k|96k|lc3>
              set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
-  qlea qhs <qhs5|qhs6_adaptive|qhs4|qhs3>
-             set QHS rate limit in aptxble-config.cfg (no Bluetooth restart)
+  qlea quality <auto6|auto5|lock5|lock4|lock3>
+             LE quality: adapt up to QHS 6 or 5, or lock at QHS 5, 4 or 3
+             (no Bluetooth restart; a playing LE stream reopens to apply it)
   qlea transport <le|a2dp> [address]
              switch Dual Mode earbuds between LE Audio and A2DP connection policy
   apply      apply the features that are on but not applied since the phone
@@ -63,8 +70,12 @@ developer:
              build a quality-lock libar-gsl.so (does not install it)
   dev qlock-state <pid>
              read the quality lock record from the audio HAL process
-  dev a2dp-restart [hold-ms]
-             suspend and resume A2DP so the HAL reopens the stream"""
+  dev a2dp-restart [hold-ms] | dev le-restart [hold-ms]
+             suspend and resume the A2DP or LE Audio stream so it reopens
+  dev refresh-codecs
+             ask Android to refresh the active device's selectable codecs
+  dev rssi <address>
+             read the controller's RSSI for a connected device"""
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -118,24 +129,40 @@ developer:
             else -> "no active Bluetooth audio device"
         })
         if (qleaObj != null) {
-            println("qlea     : priority ${qleaObj.optString("priority")}, qhs ${qleaObj.optString("qhs")}")
+            println("qlea     : priority ${qleaObj.optString("priority")}, quality ${qleaObj.optString("quality")}")
         }
-        val q = h.getJSONObject("quality_lock")
-        val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
-        val live = q.optInt("live_updates")
-        println("lock     : $mode, level ${q.getInt("level")}" + (if (q.getInt("level") == 0) " (off)" else "") +
-            ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}" +
-            if (live > 0) ", live $live" else "")
-        val hook = h.optJSONObject("hal_hook")
-        println("hal hook : " + if (hook == null) "not loaded" else
-            "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
-                "rate mismatch ${hook.getLong("rate_mismatch")}, failed ${hook.getLong("failed")}")
+        // The Classic quality lock; over LE Audio the qlea line above says what holds.
+        if (dev != null) {
+            val q = h.getJSONObject("quality_lock")
+            val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
+            val live = q.optInt("live_updates")
+            println("lock     : $mode, level ${q.getInt("level")}" + (if (q.getInt("level") == 0) " (off)" else "") +
+                ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}" +
+                if (live > 0) ", live $live" else "")
+        }
+        if (dev != null) {
+            val hook = h.optJSONObject("hal_hook")
+            println("hal hook : " + if (hook == null) "not loaded" else
+                "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
+                    "rate mismatch ${hook.getLong("rate_mismatch")}, failed ${hook.getLong("failed")}")
+        }
         h.optJSONObject("link")?.let { l ->
             fun v(k: String) = l.opt(k).takeIf { it != null && it != JSONObject.NULL }
+            // While the Classic lock holds, the encoder reports no level: it is the locked one.
+            val q = h.optJSONObject("quality_lock")
+            val locked = dev != null && q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
+            val level = v("level")?.let { "$it" + (v("level_source")?.let { s -> " ($s)" } ?: "") }
+                ?: if (locked) "${q!!.optInt("level")} (locked)" else "?"
+            val mode = when (v("lossless")) {
+                true -> ", Lossless"
+                false -> ", Lossy"
+                else -> ""
+            }
+            val prof = l.optJSONObject("qlea")?.optString("profile")?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
             println("link     : " + if (!l.optBoolean("active")) "not streaming" else
                 "bitrate ${v("bitrate_bps")?.let { "${(it as Number).toLong() / 1000} kbps" } ?: "?"}" +
                     (v("target_bps")?.let { ", target ${(it as Number).toLong() / 1000} kbps" } ?: "") +
-                    ", level ${v("level") ?: "?"}" + (v("level_source")?.let { " ($it)" } ?: "") +
+                    ", level $level$mode$prof" +
                     ", RSSI ${v("rssi_dbm")?.let { "$it dBm" } ?: "n/a"}")
         }
         h.optJSONObject("features")?.let { printFeatures(it) }
@@ -175,7 +202,7 @@ developer:
                 }
             }
             try {
-                Thread.sleep(20L)
+                Thread.sleep(50L)
             } catch (_: InterruptedException) {
                 return 0
             }
@@ -183,7 +210,7 @@ developer:
     }
 
     private fun printFeatures(f: JSONObject) {
-        for (name in f.keys().asSequence().sorted()) {
+        for (name in f.keys()) {
             val x = f.getJSONObject(name)
             val phase = x.getString("phase")
             val state = when {
@@ -194,7 +221,8 @@ developer:
                 else -> "off"
             }
             println("feature  : $name  $state")
-            if (!x.isNull("note") && phase != "trial") println("           ${x.getString("note")}")
+            // Why it went off (failed, crashed); not for a feature this phone cannot use anyway.
+            if (!x.isNull("note") && phase == "off" && x.optBoolean("available")) println("           ${x.getString("note")}")
         }
     }
 
@@ -242,7 +270,7 @@ developer:
         val features = helperStatus()?.optJSONObject("features") ?: JSONObject()
         val inTrial = features.keys().asSequence().filter { features.getJSONObject(it).optString("phase") == "trial" }.toList()
         if (args.isEmpty()) {
-            if (json) println(JSONObject().put("trials", org.json.JSONArray(inTrial)).toString())
+            if (json) println(JSONObject().put("trials", JSONArray(inTrial)).toString())
             else if (inTrial.isEmpty()) println("no trial running")
             else inTrial.forEach { println("$it: ${features.getJSONObject(it).optLong("trial_remaining_s")} s left") }
             return 0
@@ -291,7 +319,8 @@ developer:
     }
 
     private fun qlea(args: List<String>, json: Boolean): Int {
-        val usage = "usage: shizuka qlea [priority <48k|96k|lc3> | qhs <qhs5|qhs6_adaptive|qhs4|qhs3> | transport <le|a2dp> [address]]"
+        val usage = "usage: shizuka qlea [priority <48k|96k|lc3> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
+        fun bad(): Int { System.err.println(usage); return 64 }
         if (args.isEmpty()) {
             val s = QualityLockSettings.load().qlea
             val leDev = helperStatus()?.optJSONObject("qlea")?.optJSONObject("le_device")
@@ -299,33 +328,25 @@ developer:
                 println(s.toJson().put("le_device", leDev ?: JSONObject.NULL).toString())
             } else {
                 println("priority : ${s.priority.key}")
-                println("qhs      : ${s.qhs.key} (max_qhs=${s.qhs.maxQhs}${s.qhs.forceQhs?.let { ", force_qhs=$it" } ?: ", adaptive"})")
+                println("quality  : ${s.quality.key} (" + listOfNotNull(
+                    s.quality.minQhs?.let { "min_qhs=$it" }, "max_qhs=${s.quality.maxQhs}", s.quality.startQhs?.let { "force_qhs=$it" },
+                ).joinToString(", ") + ")")
                 println("le device: " + (leDev?.let { "${it.optString("name")} ${it.optString("address")}" } ?: "none"))
             }
             return 0
         }
         return when (args[0]) {
-            "priority" -> {
-                if (args.size != 2 || QleaPriority.parse(args[1]) == null) {
-                    System.err.println(usage); return 64
-                }
-                request(JSONObject().put("op", "qlea_config").put("priority", args[1]), json)
-            }
-            "qhs" -> {
-                if (args.size != 2 || QleaQhsMode.parse(args[1]) == null) {
-                    System.err.println(usage); return 64
-                }
-                request(JSONObject().put("op", "qlea_config").put("qhs", args[1]), json)
-            }
-            "transport" -> {
-                if (args.size !in 2..3 || args[1].lowercase() !in setOf("le", "a2dp")) {
-                    System.err.println(usage); return 64
-                }
+            "priority" -> if (args.size == 2 && QleaPriority.parse(args[1]) != null)
+                request(JSONObject().put("op", "qlea_config").put("priority", args[1]), json) else bad()
+            // "qhs": the name before 2026-12-03.
+            "quality", "qhs" -> if (args.size == 2 && QleaQuality.parse(args[1]) != null)
+                request(JSONObject().put("op", "qlea_config").put("quality", args[1]), json) else bad()
+            "transport" -> if (args.size in 2..3 && args[1].lowercase() in setOf("le", "a2dp")) {
                 val req = JSONObject().put("op", "transport_policy").put("mode", args[1].lowercase())
                 if (args.size == 3) req.put("address", args[2])
                 request(req, json)
-            }
-            else -> { System.err.println(usage); 64 }
+            } else bad()
+            else -> bad()
         }
     }
 
@@ -385,57 +406,69 @@ developer:
     }
 
     private fun dev(args: List<String>): Int {
-        if (args.firstOrNull() == "qlock-state" && args.size == 2) {
-            val state = runCatching { dev.shizuka.galaxy.core.QlockState.read(args[1].toInt()) }.getOrNull()
-            if (state == null) {
-                System.err.println("shizuka: no quality lock record in process ${args[1]}")
-                return 1
+        val usage = "usage: shizuka dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so> | qlock-state <pid> | " +
+            "a2dp-restart [hold-ms] | le-restart [hold-ms] | refresh-codecs | rssi <address>"
+        val cmd = args.firstOrNull()
+        return when {
+            cmd == "qlock-state" && args.size == 2 -> {
+                val state = args[1].toIntOrNull()?.let { pid -> runCatching { QlockState.read(pid) }.getOrNull() }
+                if (state == null) { System.err.println("shizuka: no quality lock record in process ${args[1]}"); 1 }
+                else { println(state.toJson().toString()); 0 }
             }
-            println(state.toJson().toString())
-            return 0
-        }
-        if (args.firstOrNull() == "refresh-codecs" && args.size == 1) {
-            android.os.Looper.prepareMainLooper()
-            val bridge = dev.shizuka.galaxy.root.BluetoothBridge.connect()
-            val handler = android.os.Handler(android.os.Looper.getMainLooper())
-            fun step(tries: Int) {
-                if (bridge.ensureProxy()) {
-                    println("refreshSelectableCodecs -> ${bridge.refreshSelectableCodecs()}")
-                    bridge.close()
-                    android.os.Looper.getMainLooper().quit()
-                } else if (tries > 20) {
-                    println("A2DP proxy timeout")
-                    android.os.Looper.getMainLooper().quit()
-                } else {
-                    handler.postDelayed({ step(tries + 1) }, 150)
+            (cmd == "a2dp-restart" || cmd == "le-restart") && args.size <= 2 -> {
+                val key = if (cmd == "le-restart") StreamRestart.LE_AUDIO else StreamRestart.A2DP
+                val (s, r) = StreamRestart.restart(args.getOrNull(1)?.toLongOrNull() ?: 300, key)
+                println("suspend $s resume $r phone_state ${StreamRestart.phoneState()}")
+                if (s == 0 && r == 0) 0 else 1
+            }
+            cmd == "refresh-codecs" && args.size == 1 -> refreshCodecs()
+            cmd == "rssi" && args.size == 2 -> {
+                Looper.prepareMainLooper()
+                val bridge = BluetoothBridge.connect()
+                val reader = ControllerRssi { bridge.adapter }
+                try {
+                    val rssi = reader.read(args[1])
+                    println(if (rssi != null) "$rssi dBm" else "unavailable")
+                    if (rssi != null) 0 else 1
+                } finally {
+                    reader.close()
                 }
             }
-            handler.post { step(0) }
-            android.os.Looper.loop()
-            return 0
+            cmd == "patch-gsl" && args.size == 5 -> patchGsl(args.drop(1))
+            cmd == "hci" && args.size == 3 -> {
+                val ocf = args[1].removePrefix("0x").removePrefix("0X").toIntOrNull(16)
+                if (ocf == null) { System.err.println("shizuka: invalid hex ocf '${args[1]}'"); 64 }
+                else request(JSONObject().put("op", "hci_vendor").put("ocf", ocf).put("hex", args[2]), false)
+            }
+            else -> { System.err.println(usage); 64 }
         }
-        if (args.firstOrNull() == "rssi" && args.size == 2) {
-            android.os.Looper.prepareMainLooper()
-            val bridge = dev.shizuka.galaxy.root.BluetoothBridge.connect()
-            val reader = dev.shizuka.galaxy.root.ControllerRssi { bridge.adapter }
-            try {
-                val rssi = reader.read(args[1])
-                println(if (rssi != null) "$rssi dBm" else "unavailable")
-                return if (rssi != null) 0 else 1
-            } finally {
-                reader.close()
+    }
+
+    /** Waits up to about 3 s for the A2DP proxy, then asks for a codec refresh. */
+    private fun refreshCodecs(): Int {
+        Looper.prepareMainLooper()
+        val bridge = BluetoothBridge.connect()
+        val handler = Handler(Looper.getMainLooper())
+        var code = 1
+        fun step(tries: Int) {
+            when {
+                bridge.ensureProxy() -> {
+                    println("refreshSelectableCodecs -> ${bridge.refreshSelectableCodecs()}")
+                    code = 0
+                    bridge.close()
+                    Looper.getMainLooper().quit()
+                }
+                tries > 20 -> { println("A2DP proxy timeout"); Looper.getMainLooper().quit() }
+                else -> handler.postDelayed({ step(tries + 1) }, 150)
             }
         }
-        if (args.firstOrNull() == "a2dp-restart" && args.size <= 2) {
-            val (s, r) = dev.shizuka.galaxy.root.A2dpRestart.restart(args.getOrNull(1)?.toLong() ?: 300)
-            println("suspend $s resume $r phone_state ${dev.shizuka.galaxy.root.A2dpRestart.phoneState()}")
-            return if (s == 0 && r == 0) 0 else 1
-        }
-        if (args.firstOrNull() != "patch-gsl" || args.size != 5) {
-            System.err.println("usage: shizuka dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so>")
-            return 64
-        }
-        val (stockPath, payloadPath, profilePath, outPath) = args.drop(1)
+        handler.post { step(0) }
+        Looper.loop()
+        return code
+    }
+
+    private fun patchGsl(paths: List<String>): Int {
+        val (stockPath, payloadPath, profilePath, outPath) = paths
         return try {
             val stock = File(stockPath).readBytes()
             val profile = GslProfiles.parse(File(profilePath).readText(), GslPatcher.sha256(stock))

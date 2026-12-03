@@ -10,6 +10,13 @@ import java.io.IOException
  * is a controller power cycle (RestartPlan.controller).
  */
 class RadioCycle(private val adapter: () -> BluetoothAdapter?) {
+    /** Why the controller cannot be power-cycled and read now (needs [halService] and the Bluetooth service), or null. */
+    fun notReadyReason(halService: String): String? = Sys.bluetoothNotReady() ?: when {
+        Sys.servicePid(halService) == null -> "the Bluetooth HAL is not running"
+        adapter() == null -> "the Bluetooth service is not reachable"
+        else -> null
+    }
+
     /** Vendor command [ocf]'s command-complete payload, retried while Bluetooth settles. */
     fun <T : Any> readController(ocf: Int, parse: (ByteArray) -> T?): T {
         var last: Throwable? = null

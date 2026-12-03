@@ -4,7 +4,7 @@ package dev.shizuka.galaxy.patch
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.FeatureRecord
 import dev.shizuka.galaxy.core.QleaPriority
-import dev.shizuka.galaxy.core.QleaQhsMode
+import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
 import dev.shizuka.galaxy.core.QualityLockSettings
 import java.io.File
@@ -97,12 +97,20 @@ class QleaProfileTest {
     @Test
     fun settingsAndOwnDigestRoundTrip() {
         val s = QualityLockSettings(emptyMap(), statusNotification = true,
-            qlea = QleaSettings(QleaPriority.HQ_96, QleaQhsMode.QHS6_ADAPTIVE))
+            qlea = QleaSettings(QleaPriority.HQ_96, QleaQuality.AUTO6))
         val parsed = QualityLockSettings.parse(s.toJson().toString())
         assertEquals(QleaPriority.HQ_96, parsed.qlea.priority)
-        assertEquals(QleaQhsMode.QHS6_ADAPTIVE, parsed.qlea.qhs)
-        assertTrue(QleaQhsMode.QHS5_STABLE.configText().contains("force_qhs = 5"))
-        assertFalse(QleaQhsMode.QHS6_ADAPTIVE.configText().contains("force_qhs"))
+        assertEquals(QleaQuality.AUTO6, parsed.qlea.quality)
+        assertTrue(QleaQuality.AUTO5.configText().contains("force_qhs = 5"))
+        assertFalse(QleaQuality.AUTO6.configText().contains("force_qhs"))
+        assertFalse(QleaQuality.AUTO6.configText().contains("min_qhs"))
+        // A lock pins the range at one level.
+        val lock = QleaQuality.LOCK4.configText()
+        assertTrue(lock.contains("min_qhs = 4") && lock.contains("max_qhs = 4") && lock.contains("force_qhs = 4"))
+        // Settings written before the rename keep their meaning.
+        assertEquals(QleaQuality.AUTO6, QleaSettings.parse(org.json.JSONObject().put("qhs", "qhs6_adaptive")).quality)
+        assertEquals(QleaQuality.LOCK3, QleaQuality.parse("qhs3"))
+        assertEquals(QleaQuality.DEFAULT, QleaSettings.parse(org.json.JSONObject()).quality)
 
         val m1 = FeatureMount("/a", "s", "/p1", "composed_sha_1", "lbl", listOf("zygote"), ownSha256 = "own_sha")
         val m2 = FeatureMount("/a", "s", "/p2", "composed_sha_2", "lbl", listOf("zygote"), ownSha256 = "own_sha")

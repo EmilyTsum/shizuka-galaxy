@@ -71,20 +71,61 @@ object Sys {
         else -> throw IOException("unknown mount namespace '$ns'")
     }
 
-    fun pidsOf(name: String): List<Int> =
-        run("pidof", name).text.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
+    private val pidCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun processName(pid: Int): String? {
+        val cmd = runCatching { File("/proc/$pid/cmdline").readBytes() }.getOrNull()
+        if (cmd != null && cmd.isNotEmpty()) {
+            val end = cmd.indexOf(0.toByte()).let { if (it < 0) cmd.size else it }
+            if (end > 0) {
+                val arg0 = String(cmd, 0, end, Charsets.UTF_8)
+                val slash = arg0.lastIndexOf('/')
+                return if (slash >= 0) arg0.substring(slash + 1) else arg0
+            }
+        }
+        return runCatching { File("/proc/$pid/comm").readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Finds all PIDs whose argv[0] basename or comm matches [name], without forking pidof. */
+    fun pidsOf(name: String): List<Int> {
+        val out = ArrayList<Int>(4)
+        val entries = File("/proc").list() ?: return out
+        for (entry in entries) {
+            val pid = entry.toIntOrNull() ?: continue
+            if (processName(pid) == name) out.add(pid)
+        }
+        return out
+    }
+
+    /**
+     * Fast cached lookup for a single long-lived process (e.g. system_server,
+     * zygote64, com.android.bluetooth). Verifies the cached PID with 1-2 /proc
+     * reads and only scans /proc when the process has restarted.
+     */
+    fun cachedPidOf(name: String, requiredParent: Int? = null): Int? {
+        val key = if (requiredParent != null) "$name@$requiredParent" else name
+        pidCache[key]?.let { pid ->
+            if (processName(pid) == name && (requiredParent == null || parentPid(pid) == requiredParent)) {
+                return pid
+            }
+            pidCache.remove(key, pid)
+        }
+        val found = pidsOf(name).firstOrNull { requiredParent == null || parentPid(it) == requiredParent }
+        if (found != null) pidCache[key] = found
+        return found
+    }
 
     fun parentPid(pid: Int): Int? = runCatching {
         File("/proc/$pid/stat").readText().substringAfterLast(") ").split(' ')[1].toInt()
     }.getOrNull()
 
     /** The primary zygote64 (started by init; Zygisk helpers and app zygotes have other parents). */
-    fun zygotePid(): Int? = pidsOf("zygote64").firstOrNull { parentPid(it) == 1 }
+    fun zygotePid(): Int? = cachedPidOf("zygote64", requiredParent = 1)
 
     /** The Bluetooth app process forked from zygote64. */
     fun bluetoothPid(): Int? {
         val z = zygotePid() ?: return null
-        return pidsOf("com.android.bluetooth").firstOrNull { parentPid(it) == z }
+        return cachedPidOf("com.android.bluetooth", requiredParent = z)
     }
 
     /**
@@ -146,6 +187,13 @@ object Sys {
     }
 
     /** "ON", "OFF", "BLE_ON", ... from bluetooth_manager. */
+    /** Why Bluetooth features cannot be brought live yet (boot not done, Bluetooth off), or null. */
+    fun bluetoothNotReady(): String? = when {
+        RootFiles.systemProperty("sys.boot_completed") != "1" -> "waiting for boot to complete"
+        bluetoothState() != "ON" -> "turn Bluetooth on first"
+        else -> null
+    }
+
     fun bluetoothState(): String? =
         Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE).find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
 

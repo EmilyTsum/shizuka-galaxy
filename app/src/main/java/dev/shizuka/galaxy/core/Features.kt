@@ -10,11 +10,12 @@ import org.json.JSONObject
  * the device (#7) and bind-mounted over the originals. A disabled feature is
  * never mounted.
  */
+/** In the order the app and the CLI list them: Classic (aptX, then its lock), the controller, LE Audio. */
 enum class FeatureId(val key: String) {
-    QUALITY_LOCK("quality_lock"),
     APTX("aptx"),
-    QHS("qhs"),
+    QUALITY_LOCK("quality_lock"),
     CONTROLLER_FW("controller_fw"),
+    QHS("qhs"),
     QLEA("qlea");
 
     companion object {
@@ -69,8 +70,10 @@ data class FeatureRecord(
     /** Payload digests the user confirmed on this device; enabling one of these again skips the trial. */
     val confirmed: Set<String> = emptySet(),
     val trialDeadlineMs: Long = 0,
-    /** Last outcome, for status ("rolled back: trial expired"). */
+    /** Why the feature last went off by itself ("rolled back: trial expired"); null after the user's own changes. */
     val note: String? = null,
+    /** When [note] was written (wall clock, ms). */
+    val noteMs: Long = 0,
 ) {
     /** Identifies exactly what is mounted: all payload hashes, in target order. */
     val digest: String get() = digestOf(mounts)
@@ -81,6 +84,7 @@ data class FeatureRecord(
         .put("confirmed", JSONArray(confirmed.sorted()))
         .put("trial_deadline_ms", trialDeadlineMs)
         .put("note", note ?: JSONObject.NULL)
+        .put("note_ms", noteMs)
 
     companion object {
         fun digestOf(mounts: List<FeatureMount>) =
@@ -94,6 +98,7 @@ data class FeatureRecord(
                 ?: emptySet(),
             trialDeadlineMs = j.optLong("trial_deadline_ms"),
             note = j.optString("note").takeIf { it.isNotEmpty() && !j.isNull("note") },
+            noteMs = j.optLong("note_ms"),
         )
     }
 }

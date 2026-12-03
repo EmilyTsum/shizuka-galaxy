@@ -19,44 +19,60 @@ enum class QleaPriority(val key: String) {
     }
 }
 
-/** QHS rate ceiling and force behavior written to /data/vendor/audio_dsp/aptxble-config.cfg. */
-enum class QleaQhsMode(val key: String, val maxQhs: Int, val forceQhs: Int?) {
-    /** Stable 1,740 kbps (816 B/PDU, unack=0). Default. */
-    QHS5_STABLE("qhs5", 5, 5),
-    /** Adaptive up to QHS 6 (2.1 Mbps), stepping down via genuine IMCL when RF drops. */
-    QHS6_ADAPTIVE("qhs6_adaptive", 6, null),
-    /** Capped at QHS 4 (1,390 kbps). */
-    QHS4_CAP("qhs4", 4, 4),
-    /** Capped at QHS 3 (1,032 kbps). */
-    QHS3_CAP("qhs3", 3, 3);
+/**
+ * aptX Adaptive LE quality: the QHS levels the DSP encoder may use, written to
+ * /data/vendor/audio_dsp/aptxble-config.cfg and read at each CreateEncoder.
+ * The encoder state follows the QHS level (HQ3 … HQ6_LOSSLESS; Lossless at 48 kHz
+ * from QHS 4). [minQhs] = [maxQhs] locks it, the LE counterpart of the quality lock.
+ *
+ * Checked on the SM-S931Z with the Air6 Pro: with no setting the encoder starts
+ * at QHS 3 and climbs about one level per 10 s; `min_qhs = 5` starts it at
+ * HQ5_LOSSLESS (1632 B) at once. QHS 6 (982 B PDUs) loses packets with the
+ * Air6 Pro, so no lock at 6 is offered.
+ */
+enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
+    /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */
+    AUTO6("auto6", null, 6, null, legacy = "qhs6_adaptive"),
+    /** Starts at QHS 5 (1,740 kbps) and adapts up to it. Default. */
+    AUTO5("auto5", null, 5, 5, legacy = "qhs5"),
+    LOCK5("lock5", 5, 5, 5),
+    LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
+    LOCK3("lock3", 3, 3, 3, legacy = "qhs3");
 
-    /** Content of /data/vendor/audio_dsp/aptxble-config.cfg read by the ADSP encoder at CreateEncoder. */
+    val locked get() = minQhs != null
+
+    /** Content of aptxble-config.cfg. */
     fun configText(): String = buildString {
         appendLine("# shizuka")
+        if (minQhs != null) appendLine("global_settings.min_qhs = $minQhs")
         appendLine("global_settings.max_qhs = $maxQhs")
-        if (forceQhs != null) appendLine("global_settings.force_qhs = $forceQhs")
+        if (startQhs != null) appendLine("global_settings.force_qhs = $startQhs")
     }
 
     companion object {
-        fun parse(s: String?): QleaQhsMode? =
-            s?.lowercase(Locale.ROOT)?.let { k -> entries.firstOrNull { it.key == k } }
+        val DEFAULT = AUTO5
+
+        /** Also takes the keys of older versions ("qhs5", "qhs6_adaptive", …). */
+        fun parse(s: String?): QleaQuality? =
+            s?.lowercase(Locale.ROOT)?.let { k -> entries.firstOrNull { it.key == k || it.legacy == k } }
     }
 }
 
 data class QleaSettings(
     val priority: QleaPriority = QleaPriority.LOSSLESS_48,
-    val qhs: QleaQhsMode = QleaQhsMode.QHS5_STABLE,
+    val quality: QleaQuality = QleaQuality.DEFAULT,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("priority", priority.key)
-        .put("qhs", qhs.key)
+        .put("quality", quality.key)
 
     companion object {
         fun parse(j: JSONObject?): QleaSettings {
             if (j == null) return QleaSettings()
             return QleaSettings(
                 priority = QleaPriority.parse(j.optString("priority")) ?: QleaPriority.LOSSLESS_48,
-                qhs = QleaQhsMode.parse(j.optString("qhs")) ?: QleaQhsMode.QHS5_STABLE,
+                // "qhs" before 2026-12-03.
+                quality = QleaQuality.parse(j.optString("quality").ifEmpty { j.optString("qhs") }) ?: QleaQuality.DEFAULT,
             )
         }
     }

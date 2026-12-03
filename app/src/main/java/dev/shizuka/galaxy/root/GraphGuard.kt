@@ -10,7 +10,7 @@ import dev.shizuka.galaxy.core.QlockState
  * current setting asks for, and either updates `br_level` live in place
  * ([Action.LIVE_UPDATE] via AGM when changing between locked levels 1..5 on an
  * already-armed graph) or asks for a stream restart ([Action.RESTART] via
- * [A2dpRestart]) when the IMCL link state itself must change (OFF <-> ON or
+ * [StreamRestart]) when the IMCL link state itself must change (OFF <-> ON or
  * rate mismatch).
  *
  * Only judged once the codec has been stable for [stableMs], so an INIT that

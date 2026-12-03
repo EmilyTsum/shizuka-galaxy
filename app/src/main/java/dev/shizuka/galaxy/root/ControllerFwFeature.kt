@@ -56,14 +56,7 @@ class ControllerFwFeature(
         return null
     }
 
-    override fun notReadyReason(): String? {
-        val p = fw ?: return null
-        if (RootFiles.systemProperty("sys.boot_completed") != "1") return "waiting for boot to complete"
-        if (Sys.bluetoothState() != "ON") return "turn Bluetooth on first"
-        if (Sys.servicePid(p.halService) == null) return "the Bluetooth HAL is not running"
-        if (adapter() == null) return "the Bluetooth service is not reachable"
-        return null
-    }
+    override fun notReadyReason(): String? = fw?.let { radio.notReadyReason(it.halService) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val p = fw ?: throw Unsupported("no controller firmware profile for this device")

@@ -49,14 +49,7 @@ class QhsFeature(
         return null
     }
 
-    override fun notReadyReason(): String? {
-        val q = qhs ?: return null
-        if (RootFiles.systemProperty("sys.boot_completed") != "1") return "waiting for boot to complete"
-        if (Sys.bluetoothState() != "ON") return "turn Bluetooth on first"
-        if (Sys.servicePid(q.halService) == null) return "the Bluetooth HAL is not running"
-        if (adapter() == null) return "the Bluetooth service is not reachable"
-        return null
-    }
+    override fun notReadyReason(): String? = qhs?.let { radio.notReadyReason(it.halService) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val q = qhs ?: throw Unsupported("no QHS profile for this device")

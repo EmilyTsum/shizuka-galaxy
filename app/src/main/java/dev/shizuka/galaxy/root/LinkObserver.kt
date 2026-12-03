@@ -31,26 +31,44 @@ class LinkObserver(
     @Volatile private var rssiThread: Thread? = null
     @Volatile private var deviceAddress: String? = null
     @Volatile private var backgroundWanted = false
+    @Volatile private var streaming = false
+    @Volatile private var appObservingCached = false
     private var retryAt = 0L
+    private var lastLoggedMode: String? = null
 
-    /** Whether the app recently requested live 10 Hz link observation. */
-    fun isAppObserving(now: Long = System.currentTimeMillis()): Boolean =
+    /** Whether the app recently requested live 10 Hz link observation (refreshed on [tick]). */
+    fun isAppObserving(): Boolean = appObservingCached
+
+    private fun checkAppObserving(now: Long): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
 
     /** Whether either the app or the playback status notification wants link observation. */
     fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
-        isAppObserving(now) || backgroundWanted
+        appObservingCached || backgroundWanted
 
     /** Keeps dsplog and controller RSSI running (at 1 Hz RSSI) while status notification is active. */
     fun setBackgroundWanted(wanted: Boolean) { backgroundWanted = wanted }
 
+    /**
+     * Whether Bluetooth audio is playing. audioadsprpcd only allocates the log ring
+     * dsplog reads while audio runs on the DSP, so idle starts would fail every time
+     * (exit 70). A new stream retries at once, whatever failed before it.
+     */
+    fun setStreaming(now: Boolean) {
+        if (now && !streaming) retryAt = 0L
+        streaming = now
+    }
+
     /** Call from the helper's tick (main looper) to start/stop background readers. */
     fun tick() {
         val now = System.currentTimeMillis()
-        val wanted = isObserving(now)
+        appObservingCached = checkAppObserving(now)
+        val wanted = appObservingCached || backgroundWanted
         val running = thread?.isAlive == true
-        if (wanted && !running && now >= retryAt) start()
-        if (wanted && controllerRssi != null && rssiThread?.isAlive != true) startRssi()
+        val wantRssi = wanted && controllerRssi != null && deviceAddress != null
+        if (wanted && streaming && !running && now >= retryAt) start()
+        if (wantRssi && rssiThread?.isAlive != true) startRssi()
+        if (!wantRssi && rssiThread != null) stopRssi()
         if (!wanted && (running || rssiThread != null)) stop()
     }
 
@@ -85,12 +103,16 @@ class LinkObserver(
         rssiThread = Thread({ runRssi(reader) }, "link-rssi").apply { isDaemon = true; start() }
     }
 
-    private fun stop() {
-        process?.destroy()
-        thread = null
+    private fun stopRssi() {
         val rt = rssiThread
         rssiThread = null
         rt?.interrupt()
+    }
+
+    private fun stop() {
+        process?.destroy()
+        thread = null
+        stopRssi()
         synchronized(lock) { stats.clearHistory() }
     }
 
@@ -125,7 +147,14 @@ class LinkObserver(
             p.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     if (thread !== Thread.currentThread()) { p.destroy(); break }
-                    synchronized(lock) { stats.feed(line) }
+                    val transition = synchronized(lock) {
+                        stats.feed(line)
+                        modeTag()
+                    }
+                    if (transition != null && transition != lastLoggedMode) {
+                        lastLoggedMode = transition
+                        log("link: $transition")
+                    }
                 }
             }
             val code = p.waitFor()
@@ -134,8 +163,10 @@ class LinkObserver(
             // A quick failure is retried later, a finished run right away.
             if (code != 0 && System.currentTimeMillis() - started < 10_000) retryAt = System.currentTimeMillis() + RETRY_MS
         } catch (t: Throwable) {
-            log("link: observer failed: ${t.message}")
-            retryAt = System.currentTimeMillis() + RETRY_MS
+            if (thread === Thread.currentThread()) {
+                log("link: observer failed: ${t.message}")
+                retryAt = System.currentTimeMillis() + RETRY_MS
+            }
         } finally {
             process = null
         }
@@ -159,6 +190,20 @@ class LinkObserver(
     }
 
     private fun monotonicS() = System.nanoTime() / 1e9
+
+    /** Concise mode label for transition logging ("Lossless" vs "Lossy"). Caller holds [lock]. */
+    private fun modeTag(): String? {
+        val now = monotonicS()
+        if (stats.qlea.active(now)) {
+            val st = stats.qlea.state ?: return null
+            val ll = stats.qlea.lossless ?: return null
+            val prof = stats.qlea.profile?.let { " ($it)" } ?: ""
+            return "qlea $st$prof -> ${if (ll) "Lossless" else "Lossy"}"
+        }
+        val ll = stats.lossless ?: return null
+        val lv = stats.level ?: return null
+        return "a2dp level $lv -> ${if (ll) "Lossless" else "Lossy"}"
+    }
 
     companion object {
         val REQUEST = File(Paths.STATE_DIR, "observe")

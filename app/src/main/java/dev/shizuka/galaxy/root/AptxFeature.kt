@@ -78,8 +78,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     }
 
     override fun notReadyReason(): String? {
-        if (RootFiles.systemProperty("sys.boot_completed") != "1") return "waiting for boot to complete"
-        if (Sys.bluetoothState() != "ON") return "turn Bluetooth on first"
+        Sys.bluetoothNotReady()?.let { return it }
         if (Sys.bluetoothPid() == null) return "the Bluetooth process is not running"
         if (Sys.zygotePid() == null) return "zygote64 is not running"
         return null

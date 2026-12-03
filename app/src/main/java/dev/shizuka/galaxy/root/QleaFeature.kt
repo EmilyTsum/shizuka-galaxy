@@ -7,7 +7,7 @@ import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.QleaPriority
-import dev.shizuka.galaxy.core.QleaQhsMode
+import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.QleaProfile
@@ -24,7 +24,7 @@ import java.io.IOException
  * - /apex/com.android.bt/etc/bluetooth/le_audio/audio_set_scenarios.json (zygote)
  * - /apex/com.android.bt/lib64/libbluetooth_jni.so (zygote, shared with AptxFeature via SharedTargetSpec)
  *
- * Also manages /data/vendor/audio_dsp/aptxble-config.cfg (QHS cap/force) and sends
+ * Also manages /data/vendor/audio_dsp/aptxble-config.cfg (the LE quality: QHS range) and sends
  * BTM_ConfigQHS (OCF 0x51: 01 00/01/02 03) whenever Bluetooth comes up.
  */
 class QleaFeature(
@@ -95,9 +95,8 @@ class QleaFeature(
     }
 
     override fun notReadyReason(): String? {
-        if (RootFiles.systemProperty("sys.boot_completed") != "1") return "waiting for boot to complete"
         if (!controllerFwEnabled()) return "turn controller_fw on first"
-        if (Sys.bluetoothState() != "ON") return "turn Bluetooth on first"
+        Sys.bluetoothNotReady()?.let { return it }
         if (Sys.bluetoothPid() == null) return "the Bluetooth process is not running"
         if (Sys.zygotePid() == null) return "zygote64 is not running"
         return null
@@ -162,7 +161,7 @@ class QleaFeature(
     override val restartPlan = RestartPlan(services = setOf(halService), bluetooth = true)
 
     override fun whileBluetoothOff(on: Boolean) {
-        if (on) writeDspConfig(settingsProvider().qhs) else removeDspConfig()
+        if (on) writeDspConfig(settingsProvider().quality) else removeDspConfig()
     }
 
     override fun namespacesOf(target: String): List<String>? {
@@ -203,7 +202,7 @@ class QleaFeature(
     }
 
     /** Writes /data/vendor/audio_dsp/aptxble-config.cfg (takes effect on next CreateEncoder without BT restart). */
-    fun writeDspConfig(qhs: QleaQhsMode) {
+    fun writeDspConfig(quality: QleaQuality) {
         val q = qlea ?: return
         val dst = File(q.dspConfigPath)
         val dir = dst.parentFile ?: return
@@ -211,7 +210,7 @@ class QleaFeature(
         val st = Os.stat(dir.path)
         val label = Sys.label(dir)
         val tmp = File(dir, ".${dst.name}.tmp")
-        tmp.writeText(qhs.configText())
+        tmp.writeText(quality.configText())
         Os.chown(tmp.path, st.st_uid, st.st_gid)
         Os.chmod(tmp.path, 0b110_100_100)
         RootFiles.setLabel(tmp, label)

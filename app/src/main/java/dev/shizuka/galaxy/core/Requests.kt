@@ -46,4 +46,9 @@ object Requests {
     fun answer(id: String, result: JSONObject) {
         RootFiles.writeAtomic(File(DIR, "$id.res"), result.toString(), 0b110_000_000)
     }
+
+    /** An answer: [ok] and a message for the person who asked. */
+    fun reply(ok: Boolean, message: String): JSONObject = JSONObject().put("ok", ok).put("message", message)
+    fun ok(message: String) = reply(true, message)
+    fun fail(message: String) = reply(false, message)
 }
