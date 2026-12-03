@@ -61,14 +61,24 @@ data class QlockState(
 
         /** Address of the record in [pid], or null if the hook is not loaded there. */
         fun locate(pid: Int): Long? {
-            val starts = File("/proc/$pid/maps").readLines().mapNotNull { line ->
-                val f = line.split(Regex("\\s+"), limit = 6)
-                if (f.size == 6 && f[1].startsWith("rw") && f[5].endsWith("/$LIB"))
-                    java.lang.Long.parseUnsignedLong(f[0].substringBefore('-'), 16) else null
+            val suffix = "/$LIB"
+            val starts = ArrayList<Long>(4)
+            File("/proc/$pid/maps").useLines { lines ->
+                for (line in lines) {
+                    if (!line.endsWith(suffix)) continue
+                    val sp1 = line.indexOf(' ')
+                    if (sp1 <= 0 || sp1 + 2 >= line.length) continue
+                    if (line[sp1 + 1] != 'r' || line[sp1 + 2] != 'w') continue
+                    val dash = line.indexOf('-')
+                    if (dash in 1 until sp1) {
+                        starts.add(java.lang.Long.parseUnsignedLong(line.substring(0, dash), 16))
+                    }
+                }
             }
+            if (starts.isEmpty()) return null
             RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
+                val b = ByteArray(8)
                 for (start in starts) {
-                    val b = ByteArray(8)
                     mem.seek(start)
                     if (mem.read(b) == 8 && b.contentEquals(MAGIC)) return start
                 }

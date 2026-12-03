@@ -219,7 +219,9 @@ object HelperMain {
                 log("control ${appliedDecision.line} ($tag, ${codec?.address ?: "no device"})")
             }
             val halPid = RootFiles.systemProperty("init.svc_debug_pid.${profile.audioHalService}").toIntOrNull()
-            val hook = halPid?.let { readHook(it) }
+            // Avoid opening /proc/<hal>/mem or scanning /proc/<hal>/maps every second when idle or quality_lock is off.
+            val needHook = halPid != null && features.isFeatureActive(FeatureId.QUALITY_LOCK) && (codec != null || link.isAppObserving())
+            val hook = if (needHook) readHook(halPid!!) else null
             link.setDeviceAddress(codec?.address)
             link.setFeedbackCut(decision.level > 0 && hook?.initArmed == true)
             if (switcher.state != CodecSwitch.State.PENDING && now >= recoveringUntilMs) {

@@ -26,7 +26,7 @@ object Requests {
                 res.delete()
                 return answer
             }
-            Thread.sleep(200)
+            Thread.sleep(50)
         }
         File(DIR, "$id.req").delete()
         return null
@@ -34,7 +34,9 @@ object Requests {
 
     /** Pending requests, oldest first. Each is removed once taken. */
     fun take(): List<Pair<String, JSONObject?>> {
-        val files = DIR.listFiles { f -> f.name.endsWith(".req") }?.sortedBy { it.lastModified() } ?: return emptyList()
+        val raw = DIR.listFiles { f -> f.name.endsWith(".req") }
+        if (raw.isNullOrEmpty()) return emptyList()
+        val files = if (raw.size > 1) raw.sortedBy { it.lastModified() } else raw.asList()
         return files.map { f ->
             val id = f.name.removeSuffix(".req")
             val body = runCatching { JSONObject(f.readText()) }.getOrNull()

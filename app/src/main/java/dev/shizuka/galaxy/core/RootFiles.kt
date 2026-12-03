@@ -27,13 +27,24 @@ object RootFiles {
         if (label != null) setLabel(dir, label)
     }
 
+    private val setFileContextMethod by lazy {
+        runCatching {
+            Class.forName("android.os.SELinux")
+                .getMethod("setFileContext", String::class.java, String::class.java)
+        }.getOrNull()
+    }
+
+    private val sysPropGetMethod by lazy {
+        runCatching {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+        }.getOrNull()
+    }
+
     /** android.os.SELinux is hidden; fall back to chcon. */
     fun setLabel(file: File, label: String) {
         val ok = runCatching {
-            Class.forName("android.os.SELinux")
-                .getMethod("setFileContext", String::class.java, String::class.java)
-                .invoke(null, file.path, label) as Boolean
-        }.getOrDefault(false)
+            setFileContextMethod?.invoke(null, file.path, label) as? Boolean
+        }.getOrNull() == true
         if (!ok) {
             val p = ProcessBuilder("chcon", label, file.path).redirectErrorStream(true).start()
             if (p.waitFor() != 0) throw java.io.IOException("chcon $label ${file.path} failed")
@@ -41,7 +52,6 @@ object RootFiles {
     }
 
     fun systemProperty(name: String): String = runCatching {
-        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
-            .invoke(null, name) as String
-    }.getOrDefault("")
+        sysPropGetMethod?.invoke(null, name) as? String
+    }.getOrNull().orEmpty()
 }
