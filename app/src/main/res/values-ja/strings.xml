@@ -210,6 +210,9 @@
     <string name="le_qhs5_lock">QHS 5・Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4・Lossless 1,390 kbps</string>
     <string name="le_qhs3_lock">QHS 3・非可逆</string>
+    <string name="le_qhs5_lock_96k">QHS 5・1,740 kbps</string>
+    <string name="le_qhs4_lock_96k">QHS 4・1,390 kbps</string>
+    <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
     <string name="signal_idle">再生中に表示します</string>
     <string name="signal_idle_title">再生していません</string>
     <string name="section_signal_now">現在</string>

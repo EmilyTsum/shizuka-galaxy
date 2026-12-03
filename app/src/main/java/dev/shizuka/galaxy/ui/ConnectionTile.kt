@@ -92,11 +92,16 @@ class ConnectionTile : TileService() {
         val le = qlea?.optJSONObject("le_device") ?: return null
         val qleaOn = h.optJSONObject("features")?.optJSONObject("qlea").isOn()
         val priority = qlea.optString("priority")
+        val linkRate = h.optJSONObject("link")?.takeIf { it.optBoolean("active") }
+            ?.optJSONObject("qlea")?.optInt("sample_rate_hz")?.takeIf { it > 0 }
         val codec = when {
             !qleaOn -> "LC3"
             priority == "lc3_ll" -> "LC3 Low Latency"
             priority == "lc3" -> "LC3"
-            else -> "aptX Adaptive LE"
+            else -> {
+                val hz = linkRate ?: if (priority == "96k") 96000 else 48000
+                "aptX Adaptive LE · ${CodecLabels.khz(hz)} kHz"
+            }
         }
         return State(le.optString("address"), le = true, codec = codec)
     }

@@ -30,7 +30,10 @@ class QleaLinkStats {
     var state: String? = null; private set
     var profile: String? = null; private set
     var level: Int? = null; private set
-    var lossless: Boolean? = null; private set
+    private var stateLossless: Boolean? = null
+    /** aptX Adaptive LE Lossless is 48 kHz only; 96 kHz is always lossy even at QHS 4/5. */
+    val lossless: Boolean?
+        get() = stateLossless?.let { it && (sampleRateHz == null || sampleRateHz!! <= 48000) }
     var bitrateBps: Long? = null; private set
     var payloadBytes: Int? = null; private set
     var qhsLevel: Int? = null; private set
@@ -79,7 +82,7 @@ class QleaLinkStats {
                 val name = m.groupValues[1]
                 state = name
                 level = HQ.find(name)?.groupValues?.get(1)?.toIntOrNull()
-                lossless = name.contains("LOSSLESS")
+                stateLossless = name.contains("LOSSLESS")
             }
             text.contains("Profile-") -> PROFILE.find(text)?.let { profile = it.groupValues[1] }
             text.contains("Bit rate-") -> BITRATE.find(text)?.let { bitrateBps = it.groupValues[1].toLong() }
@@ -122,7 +125,7 @@ class QleaLinkStats {
     }
 
     private fun reset() {
-        state = null; profile = null; level = null; lossless = null; bitrateBps = null; payloadBytes = null
+        state = null; profile = null; level = null; stateLossless = null; bitrateBps = null; payloadBytes = null
         qhsLevel = null; bn = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
         for (e in ears) { e.rssiDbm = null; e.retransmitPct = null; e.lastCount = null; e.total = 0; e.counts.clear() }
         rssiS = Double.NaN; perS = Double.NaN

@@ -93,7 +93,8 @@ internal class QualityFragment : ShizukaFragment() {
         setSubtitle(n.name)
         val lockFeature = n.feature("quality_lock")
         val a2dp = n.dev != null && lockFeature?.optBoolean("available") == true
-        val le = n.leDev != null && n.qleaOn
+        val lePriority = n.qlea?.stringOrNull("priority") ?: "48k"
+        val le = n.leDev != null && n.qleaOn && lePriority != "lc3" && lePriority != "lc3_ll"
         nowCategory.isVisible = n.connected
         a2dpCategory.isVisible = n.running && a2dp
         a2dpFooter.isVisible = a2dpCategory.isVisible
@@ -171,10 +172,18 @@ internal class QualityFragment : ShizukaFragment() {
             if (locked) "lock" else "auto", summary = if (working) getString(R.string.mode_switching) else null)
         leLevel.isEnabled = enabled
         leLevel.setTitle(if (locked) R.string.le_quality_level else R.string.le_quality_ceiling)
+        val is96k = n.qlea?.stringOrNull("priority") == "96k"
         leLevel.offer(
-            if (locked) listOf("5" to R.string.le_qhs5_lock, "4" to R.string.le_qhs4_lock, "3" to R.string.le_qhs3_lock)
-                .map { it.first to getString(it.second) }
-            else listOf("5" to R.string.le_qhs5_auto, "6" to R.string.le_qhs6_auto).map { it.first to getString(it.second) },
+            if (locked) {
+                val opts = if (is96k) {
+                    listOf("5" to R.string.le_qhs5_lock_96k, "4" to R.string.le_qhs4_lock_96k, "3" to R.string.le_qhs3_lock_96k)
+                } else {
+                    listOf("5" to R.string.le_qhs5_lock, "4" to R.string.le_qhs4_lock, "3" to R.string.le_qhs3_lock)
+                }
+                opts.map { it.first to getString(it.second) }
+            } else {
+                listOf("5" to R.string.le_qhs5_auto, "6" to R.string.le_qhs6_auto).map { it.first to getString(it.second) }
+            },
             level,
         )
     }

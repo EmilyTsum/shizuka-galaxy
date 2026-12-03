@@ -146,4 +146,15 @@ class QleaLinkStatsTest {
         val degradedBps = s2.bitrateBps(503.0)!!
         assertTrue("degraded $degradedBps", degradedBps in 1_500_000L..1_620_000L)
     }
+
+    @Test
+    fun hq5At96kIsNotLossless() {
+        val s = LinkStats()
+        s.feed(10.0, "${q}Encoding State- STATE_ENCLEVEL_HQ5_LOSSLESS (179 packets)")
+        s.feed(10.0, "${q}Negotiated sample rate- 96000")
+        val j = s.toJson(10.0)
+        assertEquals(5, j.getInt("level"))
+        assertFalse(j.getBoolean("lossless"))
+        assertEquals(96000, j.getJSONObject("qlea").getInt("sample_rate_hz"))
+    }
 }
