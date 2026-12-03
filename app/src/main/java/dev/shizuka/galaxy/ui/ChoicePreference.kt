@@ -25,13 +25,24 @@ class ChoicePreference(context: Context, private val onPick: (String) -> Unit) :
 
     /** Shows [choices] (value to label) with [value] checked; [summary] overrides the label shown. */
     fun offer(choices: List<Pair<String, CharSequence>>, value: String?, summary: CharSequence? = null) {
-        val labels = choices.map { it.second }
-        if (entries?.toList() != labels || entryValues?.map { it.toString() } != choices.map { it.first }) {
-            entries = labels.toTypedArray()
-            entryValues = choices.map { it.first }.toTypedArray()
+        val curEntries = entries
+        val curValues = entryValues
+        var changed = curEntries == null || curValues == null || curEntries.size != choices.size || curValues.size != choices.size
+        if (!changed) {
+            for (i in choices.indices) {
+                if (curEntries!![i] != choices[i].second || curValues!![i].toString() != choices[i].first) {
+                    changed = true
+                    break
+                }
+            }
+        }
+        if (changed) {
+            entries = Array(choices.size) { choices[it].second }
+            entryValues = Array<CharSequence>(choices.size) { choices[it].first }
         }
         if (value != null && value != this.value) this.value = value
-        this.summary = summary ?: choices.firstOrNull { it.first == value }?.second
+        val nextSummary = summary ?: choices.firstOrNull { it.first == value }?.second
+        if (this.summary != nextSummary) this.summary = nextSummary
     }
 
     companion object {

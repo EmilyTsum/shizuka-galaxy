@@ -85,12 +85,12 @@ internal class SignalFragment : ShizukaFragment() {
             g.rssiTitle = getString(R.string.link_graph_rssi)
             // Only the A2DP encoder has a target (the dashed line).
             g.bitrateTitle = getString(if (q != null) R.string.link_graph_bitrate_le else R.string.link_graph_bitrate)
-            g.rssi = series("rssi_dbm").map { it?.toInt() }
-            g.bitrate = series("bitrate_kbps").map { it?.toLong() }
-            g.target = series("target_kbps").map { it?.toLong() }
+            g.rssi = series("rssi_dbm")
+            g.bitrate = series("bitrate_kbps")
+            g.target = series("target_kbps")
             g.noRssi = noRssi
             g.lostTitle = getString(R.string.link_graph_lost)
-            g.lost = if (q != null) series("lost_per_s").map { it?.toDouble() } else emptyList()
+            g.lost = if (q != null) series("lost_per_s") else emptyList()
         }
     }
 }

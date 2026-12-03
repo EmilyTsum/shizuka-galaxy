@@ -447,7 +447,19 @@ int main(int argc, char **argv) {
             pause_poll();
             continue;
         }
-        memcpy(copy, mapping, CAPACITY);
+        size_t len = 0;
+        if (!first && pos < CAPACITY) {
+            /* Copy only the unread slice [last, pos) instead of the entire 256 KiB ring. */
+            if (pos > last) {
+                len = pos - last;
+                memcpy(copy, mapping + last, len);
+            } else {
+                size_t tail = CAPACITY - last;
+                memcpy(copy, mapping + last, tail);
+                if (pos) memcpy(copy + tail, mapping, pos);
+                len = tail + pos;
+            }
+        }
         uint32_t next = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
         sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
         if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) || pos >= CAPACITY) { fputs("bad ring position\n", stderr); result = 74; break; }
@@ -455,7 +467,8 @@ int main(int argc, char **argv) {
         if (first) { first = 0; last = pos; }
         else {
             double now = monotonic();
-            while (last != pos) { consume(&decoder, copy[last], now); last = (last + 1) % CAPACITY; }
+            for (size_t i = 0; i < len; ++i) consume(&decoder, copy[i], now);
+            last = pos;
         }
         if (ferror(stdout)) break;
         pause_poll();
