@@ -128,7 +128,7 @@ internal object StatusHub {
                 }
                 message?.let { Toasts.show(app, it) }
                 redraw()
-                refresh()
+                if (watchProcess == null) refresh()
             }
         }
     }

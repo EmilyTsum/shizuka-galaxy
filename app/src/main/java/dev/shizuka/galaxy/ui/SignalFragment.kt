@@ -16,6 +16,7 @@ import org.json.JSONObject
  * losses per earbud), then the last 20 seconds as 10 Hz graphs.
  */
 internal class SignalFragment : ShizukaFragment() {
+    override val highRefreshRate: Boolean get() = true
     private lateinit var text: StatusText
     private lateinit var nowCategory: PreferenceCategory
     private lateinit var rssiRow: Preference

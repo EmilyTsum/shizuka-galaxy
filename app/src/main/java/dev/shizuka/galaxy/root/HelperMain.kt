@@ -155,9 +155,10 @@ object HelperMain {
             log("feature tick failed: $t")
         }
         runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
-        if (link.isAppObserving() && fastLinkTask == null) {
+        val wantFast = link.isAppObserving() && link.isStreaming()
+        if (wantFast && fastLinkTask == null) {
             fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
-        } else if (!link.isAppObserving() && fastLinkTask != null) {
+        } else if (!wantFast && fastLinkTask != null) {
             fastLinkTask?.cancel(false)
             fastLinkTask = null
         }
@@ -322,9 +323,9 @@ object HelperMain {
         )
     }
 
-    /** Samples the link graph and flushes status.json at a steady 10 Hz off the main looper while the app is open. */
+    /** Samples the link graph and flushes status.json at a steady 10 Hz off the main looper while streaming with the app open. */
     private fun fastLinkTick() {
-        if (!link.isAppObserving()) return
+        if (!link.isAppObserving() || !link.isStreaming()) return
         runCatching {
             link.sampleOnce()
             writeStatus(lastCodec, lastDecision, lastHalPid, lastHook)

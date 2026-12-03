@@ -45,6 +45,7 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
 
     override fun onResume() {
         super.onResume()
+        lastDrawKey = null
         StatusHub.subscribe(requireContext(), this)
     }
 
@@ -53,9 +54,26 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
         StatusHub.unsubscribe(this)
     }
 
+    /** True only for screens that render 10 Hz live graphs; other screens throttle steady frames to 2 Hz. */
+    protected open val highRefreshRate: Boolean get() = false
+    private var lastDrawMs = 0L
+    private var lastDrawKey: String? = null
+
     final override fun onStatus(now: Now?) {
         if (!isAdded) return
-        if (now == null) showUnreachable() else show(now)
+        if (now == null) {
+            lastDrawKey = null
+            showUnreachable()
+            return
+        }
+        if (!highRefreshRate) {
+            val key = "${now.running}|${now.address}|${now.streaming}|${busy.size}|${busy.hashCode()}"
+            val t = android.os.SystemClock.elapsedRealtime()
+            if (key == lastDrawKey && t - lastDrawMs < 500L) return
+            lastDrawKey = key
+            lastDrawMs = t
+        }
+        show(now)
     }
 
     /** The subtitle last set, so a status frame (10 Hz) does not re-lay out the title bar for the same text. */

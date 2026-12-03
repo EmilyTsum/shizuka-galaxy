@@ -207,7 +207,10 @@ developer:
             val ino = runCatching { Os.stat(path).st_ino }.getOrDefault(0L)
             if (ino != lastIno || moduleTick || lastLine == null) {
                 lastIno = ino
-                val line = mod.toJson().put("helper_status", helperStatus() ?: JSONObject.NULL).toString()
+                val rawHelper = runCatching { HelperMain.STATUS_FILE.readText().trim() }
+                    .getOrNull()?.takeIf { it.startsWith("{") && it.endsWith("}") } ?: "null"
+                val modJson = mod.toJson().toString()
+                val line = modJson.dropLast(1) + ",\"helper_status\":" + rawHelper + "}"
                 if (line != lastLine) {
                     lastLine = line
                     println(line)
@@ -216,7 +219,7 @@ developer:
                 }
             }
             try {
-                Thread.sleep(50L)
+                Thread.sleep(100L)
             } catch (_: InterruptedException) {
                 return 0
             }

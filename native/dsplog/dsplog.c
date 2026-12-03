@@ -78,13 +78,7 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
  * are cumulative, so nothing is lost by skipping.
  */
 #define QLEA_PERIOD 0.1
-static const char *const qlea_fields[] = {
-    "QLEA: Encoding State- ", "QLEA: Profile- ", "QLEA: Bit rate- ", "QLEA: Payload size- ", "QLEA: QHS- ",
-    "QLEA: BN- ", "QLEA: Negotiated sample rate- ", "QLEA: RSSI level- ", "QLEA: Wifi 2.4 GHz active- ",
-    "WC LongPER is left ", "SPF_AX3_BLE_ENC: stream 0 rssi ",
-    "Packet Stats for Channel [0]", "Packet Stats for Channel [1]",
-};
-#define QLEA_FIELDS (sizeof(qlea_fields) / sizeof(qlea_fields[0]))
+#define QLEA_FIELDS 13
 static double qlea_last[QLEA_FIELDS];
 static unsigned long qlea_tx_bytes;
 static unsigned int qlea_tx_frames;
@@ -106,26 +100,73 @@ static void qlea_flush_tx(double time) {
 
 /* 1 to pass, 0 to drop, -1 if `text` is not a QLEA encoder message. */
 static int qlea_relevant(const char *text, double time) {
-    if (!strstr(text, "QLEA: ") && !strstr(text, "SPF_AX3_BLE_ENC: ") && !strstr(text, "ax3ble_")) return -1;
-    const char *out = strstr(text, "out_stream_ptr->buf_ptr [ 0 ].actual_data_len at process() exit is");
-    if (out) {
-        out += 66;
-        while (*out == ' ') ++out;
-        long bytes = strtol(out, NULL, 10);
-        if (bytes > 0 && bytes <= 8192) {
-            qlea_tx_bytes += (unsigned long)bytes * 2UL;
-            qlea_tx_frames += 1U;
-            qlea_flush_tx(time);
+    /* Fast path: split by prefix instead of scanning all 13 fields on every one of ~18,000 msg/s. */
+    const char *p = strstr(text, "QLEA: ");
+    if (p) {
+        p += 6;
+        /* Indices 0..8 match strings starting immediately after "QLEA: ", 11..12 after "New ". */
+        int idx = -1;
+        switch (p[0]) {
+        case 'E': if (!strncmp(p, "Encoding State- ", 16)) idx = 0; break;
+        case 'P':
+            if (!strncmp(p, "Profile- ", 9)) idx = 1;
+            else if (!strncmp(p, "Payload size- ", 14)) idx = 3;
+            break;
+        case 'B':
+            if (!strncmp(p, "Bit rate- ", 10)) idx = 2;
+            else if (!strncmp(p, "BN- ", 4)) idx = 5;
+            break;
+        case 'Q': if (!strncmp(p, "QHS- ", 5)) idx = 4; break;
+        case 'N':
+            if (!strncmp(p, "Negotiated sample rate- ", 24)) idx = 6;
+            else if (!strncmp(p, "New Packet Stats for Channel [", 30)) {
+                if (p[30] == '0' && p[31] == ']') idx = 11;
+                else if (p[30] == '1' && p[31] == ']') idx = 12;
+            }
+            break;
+        case 'R': if (!strncmp(p, "RSSI level- ", 12)) idx = 7; break;
+        case 'W': if (!strncmp(p, "Wifi 2.4 GHz active- ", 21)) idx = 8; break;
+        default: break;
+        }
+        if (idx < 0) return 0;
+        if (qlea_last[idx] != 0 && time - qlea_last[idx] < QLEA_PERIOD) return 0;
+        qlea_last[idx] = time;
+        return 1;
+    }
+
+    p = strstr(text, "SPF_AX3_BLE_ENC: ");
+    if (p) {
+        p += 17;
+        const char *out = strstr(p, "out_stream_ptr->buf_ptr [ 0 ].actual_data_len at process() exit is");
+        if (out) {
+            out += 66;
+            while (*out == ' ') ++out;
+            long bytes = strtol(out, NULL, 10);
+            if (bytes > 0 && bytes <= 8192) {
+                qlea_tx_bytes += (unsigned long)bytes * 2UL;
+                qlea_tx_frames += 1U;
+                qlea_flush_tx(time);
+            }
+            return 0;
+        }
+        if (!strncmp(p, "stream 0 rssi ", 14)) {
+            if (qlea_last[10] != 0 && time - qlea_last[10] < QLEA_PERIOD) return 0;
+            qlea_last[10] = time;
+            return 1;
         }
         return 0;
     }
-    for (size_t i = 0; i < QLEA_FIELDS; ++i) {
-        if (!strstr(text, qlea_fields[i])) continue;
-        if (qlea_last[i] != 0 && time - qlea_last[i] < QLEA_PERIOD) return 0;
-        qlea_last[i] = time;
-        return 1;
+
+    p = strstr(text, "ax3ble_");
+    if (p) {
+        if (strstr(p + 7, "WC LongPER is left ")) {
+            if (qlea_last[9] != 0 && time - qlea_last[9] < QLEA_PERIOD) return 0;
+            qlea_last[9] = time;
+            return 1;
+        }
+        return 0;
     }
-    return 0;
+    return -1;
 }
 
 /* Messages the link view uses; everything else stays out of the pipe. */

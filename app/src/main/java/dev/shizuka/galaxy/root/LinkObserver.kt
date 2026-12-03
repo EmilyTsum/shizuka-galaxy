@@ -39,6 +39,9 @@ class LinkObserver(
     /** Whether the app recently requested live 10 Hz link observation (refreshed on [tick]). */
     fun isAppObserving(): Boolean = appObservingCached
 
+    /** Whether Bluetooth audio is currently streaming. */
+    fun isStreaming(): Boolean = streaming
+
     private fun checkAppObserving(now: Long): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
 
