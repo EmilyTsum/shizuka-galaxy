@@ -29,16 +29,36 @@ data class ControllerFwProfile(
     val ocf: Int,
     val qhsByte: Int,
     val qhsMask: Int,
+    val alternatives: List<SourceSet> = emptyList(),
 ) {
     /** One replaced file: [target] on the device, [source] the user's copy in [sourceDir]. */
     data class Replaced(val target: String, val stockSha256: String, val source: String, val sourceSha256: String)
 
-    /** The NVM to mount: [source] fitted with [stock]'s board tags. Throws if either is not the profiled file. */
+    /** One matched (firmware, NVM) release pair; never mix firmware from one build with NVM from another. */
+    data class SourceSet(
+        val sourceName: String,
+        val build: String,
+        val firmwareSha256: String,
+        val nvmSha256: String,
+        val mergedNvmSha256: String,
+    )
+
+    /** All accepted (firmware, NVM) pairs, primary first. */
+    val sources: List<SourceSet>
+        get() = listOf(SourceSet(sourceName, build, firmware.sourceSha256, nvm.sourceSha256, mergedNvmSha256)) + alternatives
+
+    /** Finds the profiled release pair matching both [fwSha256] and [nvmSha256], or null. */
+    fun matchSources(fwSha256: String, nvmSha256: String): SourceSet? =
+        sources.firstOrNull { it.firmwareSha256 == fwSha256 && it.nvmSha256 == nvmSha256 }
+
+    /** The NVM to mount: [source] fitted with [stock]'s board tags. Throws if either is not a profiled file. */
     fun mergeNvm(stock: ByteArray, source: ByteArray): ByteArray {
         if (sha256(stock) != nvm.stockSha256) throw PatchException("${nvm.target} is not the profiled NVM")
-        if (sha256(source) != nvm.sourceSha256) throw PatchException("${nvm.source} is not the profiled NVM")
+        val srcSha = sha256(source)
+        val matched = sources.firstOrNull { it.nvmSha256 == srcSha }
+            ?: throw PatchException("${nvm.source} is not a profiled NVM")
         val out = merge(stock, source)
-        if (sha256(out) != mergedNvmSha256) throw PatchException("merged NVM does not match the profile")
+        if (sha256(out) != matched.mergedNvmSha256) throw PatchException("merged NVM does not match the profile")
         return out
     }
 
@@ -59,6 +79,17 @@ data class ControllerFwProfile(
             val nv = j.getJSONObject("nvm")
             val soc = j.getJSONObject("soc")
             val cf = j.getJSONObject("controller_features")
+            val altsJson = j.optJSONArray("alternatives")
+            val alts = if (altsJson == null) emptyList() else List(altsJson.length()) { i ->
+                val a = altsJson.getJSONObject(i)
+                SourceSet(
+                    sourceName = a.getString("source_name"),
+                    build = a.optString("build"),
+                    firmwareSha256 = a.getString("firmware_source_sha256"),
+                    nvmSha256 = a.getString("nvm_source_sha256"),
+                    mergedNvmSha256 = a.getString("nvm_merged_sha256"),
+                )
+            }
             fun file(o: JSONObject) =
                 Replaced(o.getString("target"), o.getString("stock_sha256"), o.getString("source"), o.getString("source_sha256"))
             return ControllerFwProfile(
@@ -74,6 +105,7 @@ data class ControllerFwProfile(
                 ocf = cf.getInt("ocf"),
                 qhsByte = cf.getInt("qhs_byte"),
                 qhsMask = cf.getString("qhs_mask").toInt(16),
+                alternatives = alts,
             )
         }
 

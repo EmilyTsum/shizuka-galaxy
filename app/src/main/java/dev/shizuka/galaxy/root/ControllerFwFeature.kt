@@ -43,9 +43,13 @@ class ControllerFwFeature(
         for (f in listOf(p.firmware, p.nvm)) {
             val src = source(f.source)
             if (!src.isFile) return "copy ${f.source} from ${p.sourceName} to ${p.sourceDir}"
-            if (Sys.sha256(src) != f.sourceSha256) return "${src.path} is not the profiled file"
             val stock = Sys.initView(f.target)
             if (!stock.isFile) return "${f.target} not found"
+        }
+        val fwSha = Sys.sha256(source(p.firmware.source))
+        val nvSha = Sys.sha256(source(p.nvm.source))
+        if (p.matchSources(fwSha, nvSha) == null) {
+            return "${p.sourceDir} does not contain a matched profiled ${p.firmware.source}/${p.nvm.source} pair"
         }
         // Mounted: ours while applied (FeatureManager refuses targets another feature holds).
         if (listOf(p.firmware, p.nvm).all { Sys.mountedInInit(it.target) }) return null
@@ -64,17 +68,19 @@ class ControllerFwFeature(
         val fwStock = Sys.initView(p.firmware.target)
         if (Sys.sha256(fwStock) != p.firmware.stockSha256) throw Unsupported("${p.firmware.target} is not the profiled stock file")
         val fwBytes = source(p.firmware.source).readBytes()
-        if (Sys.sha256(fwBytes) != p.firmware.sourceSha256) throw Unsupported("${p.firmware.source} is not the profiled file")
+        val nvBytes = source(p.nvm.source).readBytes()
+        val matched = p.matchSources(Sys.sha256(fwBytes), Sys.sha256(nvBytes))
+            ?: throw Unsupported("${p.sourceDir} does not contain a matched profiled ${p.firmware.source}/${p.nvm.source} pair")
         val nvStock = Sys.initView(p.nvm.target)
-        val merged = runCatching { p.mergeNvm(nvStock.readBytes(), source(p.nvm.source).readBytes()) }
+        val merged = runCatching { p.mergeNvm(nvStock.readBytes(), nvBytes) }
             .getOrElse { throw Unsupported(it.message ?: "NVM mismatch") }
         val fwLabel = Sys.label(fwStock)
         val nvLabel = Sys.label(nvStock)
         val fwOut = writePayload(outDir, p.firmware.target.substringAfterLast('/'), fwBytes, fwLabel)
         val nvOut = writePayload(outDir, p.nvm.target.substringAfterLast('/'), merged, nvLabel)
         return listOf(
-            FeatureMount(p.firmware.target, p.firmware.stockSha256, fwOut.path, p.firmware.sourceSha256, fwLabel),
-            FeatureMount(p.nvm.target, p.nvm.stockSha256, nvOut.path, p.mergedNvmSha256, nvLabel),
+            FeatureMount(p.firmware.target, p.firmware.stockSha256, fwOut.path, matched.firmwareSha256, fwLabel),
+            FeatureMount(p.nvm.target, p.nvm.stockSha256, nvOut.path, matched.mergedNvmSha256, nvLabel),
         )
     }
 

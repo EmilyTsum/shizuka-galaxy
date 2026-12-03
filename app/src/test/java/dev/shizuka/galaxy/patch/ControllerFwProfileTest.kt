@@ -61,6 +61,20 @@ class ControllerFwProfileTest {
     private fun reply(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
 
     @Test
+    fun matchesPrimaryAndAlternativePairsWithoutMixing() {
+        assertEquals(2, profile.sources.size)
+        val xm17 = profile.sources[0]
+        val xm14 = profile.sources[1]
+        assertTrue(xm17.build.contains("2.0.3-00035"))
+        assertTrue(xm14.build.contains("2.0.1-00355"))
+        assertEquals(xm17, profile.matchSources(xm17.firmwareSha256, xm17.nvmSha256))
+        assertEquals(xm14, profile.matchSources(xm14.firmwareSha256, xm14.nvmSha256))
+        // Never mix firmware from one release with NVM from another.
+        assertNull(profile.matchSources(xm17.firmwareSha256, xm14.nvmSha256))
+        assertNull(profile.matchSources(xm14.firmwareSha256, xm17.nvmSha256))
+    }
+
+    @Test
     fun readsTheQhsBits() {
         assertTrue(profile.qhsOn(reply(0, 25, 0, 1, 0, 0x1c, 0x7d, 0x7f, 0xfc, 0x31))!!)
         assertFalse(profile.qhsOn(reply(0, 25, 0, 1, 0, 0x1c, 0x7d, 0x7f, 0xcc, 0x31))!!)
