@@ -98,6 +98,22 @@ class BluetoothBridge private constructor(private val context: Context, val adap
         return "${device.address}: switched policy to $mode ($updated profiles)"
     }
 
+    /** Disconnects the LE Audio profile for [address] without changing connection policy. */
+    fun disconnectLeAudio(address: String): Boolean {
+        val proxy = proxies[PROFILE_LE_AUDIO] ?: return false
+        if (!adapter.isEnabled) return false
+        val device = adapter.getRemoteDevice(address.uppercase())
+        return runCatching { call(proxy, "disconnect", arrayOf(BluetoothDevice::class.java), device) }.isSuccess
+    }
+
+    /** Connects the LE Audio profile for [address] without changing connection policy. */
+    fun connectLeAudio(address: String): Boolean {
+        val proxy = proxies[PROFILE_LE_AUDIO] ?: return false
+        if (!adapter.isEnabled) return false
+        val device = adapter.getRemoteDevice(address.uppercase())
+        return runCatching { call(proxy, "connect", arrayOf(BluetoothDevice::class.java), device) }.isSuccess
+    }
+
     /** The single active A2DP device's current codec, or null (none, several, BT off, no proxy). */
     fun activeCodec(): ActiveCodec? {
         val proxy = a2dp ?: return null

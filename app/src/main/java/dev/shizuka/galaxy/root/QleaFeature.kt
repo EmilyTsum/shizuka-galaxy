@@ -313,6 +313,8 @@ class QleaFeature(
         }
     }
 
+    @Volatile private var lastQhsSentBtPid: Int? = null
+
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val hal = Sys.servicePid(halService) ?: return false
         val end = System.currentTimeMillis() + 20_000
@@ -320,9 +322,14 @@ class QleaFeature(
         while (System.currentTimeMillis() < end) {
             bt = Sys.bluetoothPid()?.takeIf { Sys.maps(it, "/libbluetooth_jni.so") }
             if (bt != null) break
-            Thread.sleep(500)
+            Thread.sleep(100)
         }
         if (bt == null) return false
+        // Send QHS enable HCI before hashing large .so files so it beats LE auto-reconnect.
+        adapter()?.let { a ->
+            runCatching { sendQhsEnableHci(a, btPid = bt) }
+                .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
+        }
         for (m in mounts) {
             val pid = if (FeatureMount.ZYGOTE in m.namespaces) bt else hal
             if (Sys.sha256(Sys.view(pid, m.target)) != m.payloadSha256) return false
@@ -331,9 +338,11 @@ class QleaFeature(
             Sys.mapsFile(if (FeatureMount.ZYGOTE in m.namespaces) bt else hal, m.target, File(m.payload))
         }
         if (!mappedOk) return false
-        adapter()?.let { a ->
-            runCatching { sendQhsEnableHci(a) }
-                .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
+        if (lastQhsSentBtPid != bt) {
+            adapter()?.let { a ->
+                runCatching { sendQhsEnableHci(a, btPid = bt) }
+                    .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
+            }
         }
         return true
     }
@@ -364,9 +373,10 @@ class QleaFeature(
     }
 
     /** Sends BTM_ConfigQHS (OCF 0x51: 01 00/01/02 03) before LE connection so QHS 5/6 is enabled. */
-    fun sendQhsEnableHci(btAdapter: BluetoothAdapter): Boolean {
+    fun sendQhsEnableHci(btAdapter: BluetoothAdapter, btPid: Int? = Sys.bluetoothPid(), force: Boolean = false): Boolean {
         val q = qlea ?: return false
         if (!btAdapter.isEnabled) return false
+        if (!force && btPid != null && btPid == lastQhsSentBtPid) return false
         var allOk = true
         for (cmd in q.qhsHciCommands) {
             var lastErr: Throwable? = null
@@ -389,7 +399,10 @@ class QleaFeature(
                 allOk = false
             }
         }
-        if (allOk) log("qlea: sent QHS enable HCI (fc51 01 00/01/02 03)")
+        if (allOk) {
+            if (btPid != null) lastQhsSentBtPid = btPid
+            log("qlea: sent QHS enable HCI (fc51 01 00/01/02 03)")
+        }
         return allOk
     }
 

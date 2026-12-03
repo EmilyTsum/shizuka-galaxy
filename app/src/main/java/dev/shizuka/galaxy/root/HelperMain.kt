@@ -178,7 +178,7 @@ object HelperMain {
                 return
             }
             b.ensureProxy()
-            maybeSendQhsHci(b.adapter)
+            maybeSendQhsHci(b)
             lastLeDevice = runCatching { b.activeLeAudioDevice() }.getOrNull()
             val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
             if (switcher.state != CodecSwitch.State.PENDING && StreamRestart.phoneState() == 0 && acceptorRecovery.step(codec, now)) {
@@ -332,17 +332,30 @@ object HelperMain {
     }
 
     /** Sends BTM_ConfigQHS (fc51 01 00/01/02 03) once per com.android.bluetooth lifetime when QLEA is active. */
-    private fun maybeSendQhsHci(btAdapter: BluetoothAdapter) {
+    private fun maybeSendQhsHci(b: BluetoothBridge) {
         val btPid = Sys.bluetoothPid()
-        if (btPid == null || !btAdapter.isEnabled) {
+        if (btPid == null || !b.adapter.isEnabled) {
             lastQhsHciBtPid = null
             return
         }
         if (!features.isFeatureActive(FeatureId.QLEA)) return
         if (btPid == lastQhsHciBtPid) return
+        val preConnectedLe = runCatching { b.activeLeAudioDevice()?.first }.getOrNull()
         lastQhsHciBtPid = btPid
-        runCatching { qleaFeature.sendQhsEnableHci(btAdapter) }
+        val sent = runCatching { qleaFeature.sendQhsEnableHci(b.adapter, btPid = btPid) }
             .onFailure { log("qlea: QHS HCI enable failed: ${it.message}") }
+            .getOrDefault(false)
+        // If an LE Audio device auto-reconnected before QHS HCI was sent, its ACL handle
+        // does not have QHS enabled; cycle the LE profile once so CIS establishment succeeds.
+        if (sent && preConnectedLe != null && StreamRestart.phoneState() == 0) {
+            log("qlea: $preConnectedLe connected before QHS HCI; cycling LE Audio once")
+            if (b.disconnectLeAudio(preConnectedLe)) {
+                handler.postDelayed({
+                    runCatching { bridge?.connectLeAudio(preConnectedLe) }
+                        .onFailure { log("qlea: reconnect LE Audio failed: ${it.message}") }
+                }, 1_500L)
+            }
+        }
     }
 
     private fun handleOtherRequest(req: JSONObject): JSONObject = when (req.optString("op")) {
@@ -438,7 +451,7 @@ object HelperMain {
             ?: lastCodec?.address
             ?: return fail("no connected Bluetooth audio device")
         if (preferLe && features.isFeatureActive(FeatureId.QLEA)) {
-            runCatching { qleaFeature.sendQhsEnableHci(b.adapter) }
+            runCatching { qleaFeature.sendQhsEnableHci(b.adapter, force = true) }
         }
         return runCatching { b.setTransportPolicy(address, preferLe) }.fold(
             { msg -> log("transport: $msg"); ok(msg) },
