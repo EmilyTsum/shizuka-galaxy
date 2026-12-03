@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // dsplog: reads the aptX Adaptive encoder's FARF logs from the stock DSP log
-// ring, for the app's link view (design #10, #20). Ported from the old
-// repository's dsp_capture.c.
+// ring for the app's link view.
 //
 //   dsplog <seconds>   (5..600)
 //

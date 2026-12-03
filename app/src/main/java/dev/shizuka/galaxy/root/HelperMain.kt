@@ -395,7 +395,7 @@ object HelperMain {
             if (req.isNull(key)) current else parse(req.optString(key))
         val priority = field("priority", QleaPriority::parse, cur.priority)
             ?: return fail("invalid QLEA priority '${req.optString("priority")}'")
-        // "qhs": the key before 2026-12-03.
+        // Legacy alias for "quality".
         val qualityKey = if (req.has("quality")) "quality" else "qhs"
         val quality = field(qualityKey, QleaQuality::parse, cur.quality)
             ?: return fail("invalid QLEA quality '${req.optString(qualityKey)}'")

@@ -76,7 +76,7 @@ data class QleaSettings(
             if (j == null) return QleaSettings()
             return QleaSettings(
                 priority = QleaPriority.parse(j.optString("priority")) ?: QleaPriority.LOSSLESS_48,
-                // "qhs" before 2026-12-03.
+                // Legacy alias for "quality".
                 quality = QleaQuality.parse(j.optString("quality").ifEmpty { j.optString("qhs") }) ?: QleaQuality.DEFAULT,
             )
         }

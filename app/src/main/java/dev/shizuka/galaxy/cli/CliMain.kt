@@ -355,7 +355,7 @@ developer:
         return when (args[0]) {
             "priority" -> if (args.size == 2 && QleaPriority.parse(args[1]) != null)
                 request(JSONObject().put("op", "qlea_config").put("priority", args[1]), json) else bad()
-            // "qhs": the name before 2026-12-03.
+            // Legacy alias for "quality".
             "quality", "qhs" -> if (args.size == 2 && QleaQuality.parse(args[1]) != null)
                 request(JSONObject().put("op", "qlea_config").put("quality", args[1]), json) else bad()
             "transport" -> if (args.size in 2..3 && args[1].lowercase() in setOf("le", "a2dp")) {

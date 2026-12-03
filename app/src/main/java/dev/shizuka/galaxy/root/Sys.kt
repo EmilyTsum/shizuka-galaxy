@@ -193,7 +193,6 @@ object Sys {
         throw IOException("$service did not restart within ${timeoutMs / 1000} s")
     }
 
-    /** "ON", "OFF", "BLE_ON", ... from bluetooth_manager. */
     /** Why Bluetooth features cannot be brought live yet (boot not done, Bluetooth off), or null. */
     fun bluetoothNotReady(): String? = when {
         RootFiles.systemProperty("sys.boot_completed") != "1" -> "waiting for boot to complete"
@@ -201,6 +200,7 @@ object Sys {
         else -> null
     }
 
+    /** "ON", "OFF", "BLE_ON", ... from bluetooth_manager. */
     fun bluetoothState(): String? =
         BT_STATE_RE.find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
 

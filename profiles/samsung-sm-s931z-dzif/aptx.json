@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "backend": "samsung-dzif",
-  "notes": "aptX Adaptive for SM-S931Z S931ZSCU1DZIF, ported from the old repo (tools/shizuka/backends/samsung_dzif.py). Hook sites are function entries: the first 8 bytes become `bti c; b s25_<name>` and a trampoline in the payload runs them and jumps back. 'before' bytes are filled from the stock files by tools/build-aptx.sh extract. tested_patched_sha256 is the library that was deployed and used on the device. Each target's 'signatures' (written by extract) and 'lib' (the payload's s25_lib table) let AptxPort.kt move the patch to another build of the library.",
+  "notes": "aptX Adaptive for SM-S931Z S931ZSCU1DZIF. Hook sites are function entries: the first 8 bytes become `bti c; b s25_<name>` and a trampoline in the payload runs them and jumps back. 'before' bytes are filled from the stock files by tools/build-aptx.sh extract. tested_patched_sha256 is the library verified on device. Each target's 'signatures' (written by extract) and 'lib' (the payload's s25_lib table) let AptxPort.kt port the patch to other builds of the library.",
   "build": {
     "rate": 96000,
     "mode": 4096,

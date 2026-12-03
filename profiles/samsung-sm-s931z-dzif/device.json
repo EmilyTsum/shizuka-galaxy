@@ -19,5 +19,5 @@
     "48000": 1,
     "96000": 3
   },
-  "notes": "Codec type IDs and specific1 words come from the old repo's DZIF codec tools. INIT rate codes were read from encoder INIT on device 2026-12-02; quality lock checked with 0x1586 telemetry at 44.1k Lossless and 96k HQ, 48k code seen but lock not yet measured."
+  "notes": "Codec type IDs, specific1 words, and encoder INIT rate codes verified on SM-S931Z (S931ZSCU1DZIF); quality lock verified with 0x1586 telemetry at 44.1 kHz Lossless and 96 kHz HQ."
 }

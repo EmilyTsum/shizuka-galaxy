@@ -13,9 +13,9 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * A2DP and LE Audio access for a root app_process (no app Context): a system context
- * with the shell package, as the old repo's codec tools do. Several calls are
- * system APIs, so they go through reflection. Call from the main looper.
+ * A2DP and LE Audio access for a root app_process (no app Context), using a
+ * system context with the shell package. Several calls are system APIs, so
+ * they go through cached reflection. Call from the main looper.
  */
 class BluetoothBridge private constructor(private val context: Context, val adapter: BluetoothAdapter) {
     private val proxies = ConcurrentHashMap<Int, BluetoothProfile>()

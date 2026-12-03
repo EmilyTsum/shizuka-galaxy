@@ -14,7 +14,6 @@
  *                                      match the ACK to our own wait
  *
  * No thread, no callback registration, no new GPR port. Freestanding: no libc.
- * Ported from the relay-free spike (old repo, spike/quality-lock-no-relay).
  */
 #include <stddef.h>
 #include <stdint.h>

@@ -10,8 +10,8 @@ Runs inside the container from tools/aptx/Dockerfile (tools/build-aptx.sh).
 aptx.json is everything the device needs to patch its own stock files
 (AppendPatcher.kt): per target the stock sha, every byte edit as
 {vaddr, before, after} and the payload ELF whose PT_LOAD segments are
-appended. Ported from the old repo's tools/shizuka/backends/samsung_dzif.py;
-the output must stay byte-identical to what was tested on the device.
+appended. The output layout is kept deterministic and byte-identical to
+the verified device build.
 
 Each target also carries "port" (AptxPort.kt), for another build of the same
 library: the signature windows extract wrote from the stock file, the payload's

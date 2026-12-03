@@ -31,9 +31,7 @@ data class AppendTarget(
 
 /**
  * Patches a stock library with byte edits and appends a payload linked at a
- * fixed address inside the library's address space (native/aptx). Same
- * layout as the old repo's samsung_dzif.py, so the output is byte-identical
- * to the tested build:
+ * fixed address inside the library's address space (native/aptx):
  *
  *   [stock with edits][pad][16 KB page: new program header table][payload LOADs, each 16 KB aligned]
  *
