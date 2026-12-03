@@ -15,14 +15,22 @@ import java.util.concurrent.atomic.AtomicReference
  * Vendor-specific HCI commands through the hidden
  * BluetoothAdapter.sendBluetoothHciVendorSpecificCommand API. The Bluetooth
  * service allows one callback registration per process, so the helper's
- * users (controller RSSI, the feature-bit reads of qhs and controller_fw)
+ * users (controller RSSI, feature-bit reads, and QLEA QHS configuration)
  * share this one, registered on first use and kept, one command at a time.
- *
- * Only read commands are sent: OCF 0x1d (controller features, empty
- * payload) and 0x3ff sub-opcode 01 (raw RSSI).
  */
 object HciVendor {
     private val api = Class.forName("android.bluetooth.BluetoothAdapter\$BluetoothHciVendorSpecificCallback")
+    private val registerMethod by lazy {
+        BluetoothAdapter::class.java.getMethod(
+            "registerBluetoothHciVendorSpecificCallback", Set::class.java, Executor::class.java, api)
+    }
+    private val sendMethod by lazy {
+        BluetoothAdapter::class.java.getMethod(
+            "sendBluetoothHciVendorSpecificCommand", Int::class.javaPrimitiveType, ByteArray::class.java)
+    }
+    private val unregisterMethod by lazy {
+        BluetoothAdapter::class.java.getMethod("unregisterBluetoothHciVendorSpecificCallback", api)
+    }
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "hci-vendor").apply { isDaemon = true } }
     private val waiting = AtomicReference<Pending?>()
 
@@ -68,20 +76,14 @@ object HciVendor {
         if (!adapter.isEnabled) throw IllegalStateException("Bluetooth is not on")
         if (registered !== adapter) {
             unregister()
-            val register = BluetoothAdapter::class.java.getMethod(
-                "registerBluetoothHciVendorSpecificCallback", Set::class.java, Executor::class.java, api)
-            invoke { register.invoke(adapter, emptySet<Int>(), executor, callback) }
+            invoke { registerMethod.invoke(adapter, emptySet<Int>(), executor, callback) }
             registered = adapter
         }
         val p = Pending(ocf)
         waiting.set(p)
         try {
             try {
-                invoke {
-                    BluetoothAdapter::class.java
-                        .getMethod("sendBluetoothHciVendorSpecificCommand", Int::class.javaPrimitiveType, ByteArray::class.java)
-                        .invoke(adapter, ocf, payload)
-                }
+                invoke { sendMethod.invoke(adapter, ocf, payload) }
             } catch (e: Throwable) {
                 // A Bluetooth restart drops our registration: register again next time.
                 registered = null
@@ -99,7 +101,7 @@ object HciVendor {
         val adapter = registered ?: return
         registered = null
         runCatching {
-            invoke { BluetoothAdapter::class.java.getMethod("unregisterBluetoothHciVendorSpecificCallback", api).invoke(adapter, callback) }
+            invoke { unregisterMethod.invoke(adapter, callback) }
         }
     }
 

@@ -33,8 +33,7 @@ class DexPatcherTest {
         assumeTrue("SHIZUKA_STOCK_DIR not set", apkFile?.isFile == true)
         val stock = apkFile!!.readBytes()
         val edits = DexPatcher.parse(File(root, "profiles/samsung-sm-s931z-dzif/bluetooth-apk.json").readText())
-        val dex = DexPatcher.patch(ApkRewriter.read(stock, "classes.dex"), edits, createTempDir())
-        // Same libraries and inputs as the host check that compared all classes with the old apktool build.
+        val dex = DexPatcher.patch(ApkRewriter.read(stock, "classes.dex"), edits, kotlin.io.path.createTempDirectory().toFile())
         assertEquals("03a614f8d29abb11503b94517e4909eea547007f89c4832a629dbc7772fbbded", AppendPatcher.sha256(dex))
 
         val apk = ApkRewriter.rewrite(stock, mapOf("classes.dex" to dex))
@@ -53,7 +52,7 @@ class DexPatcherTest {
         }
 
         // Semantic patcher must also patch and assemble all 7 classes cleanly on real stock Bluetooth.apk.
-        val semanticDex = DexPatcher.patchSemantic(ApkRewriter.read(stock, "classes.dex"), createTempDir())
+        val semanticDex = DexPatcher.patchSemantic(ApkRewriter.read(stock, "classes.dex"), kotlin.io.path.createTempDirectory().toFile())
         assertEquals("dex\n", String(semanticDex, 0, 4, Charsets.US_ASCII))
     }
 

@@ -52,22 +52,27 @@ internal class FeaturesFragment : ShizukaFragment() {
         val phase = x?.optString("phase") ?: "off"
         val available = x?.optBoolean("available") == true
         val working = Busy.feature(f.key) in busy
-        sw.isChecked = phase != "off"
-        sw.isEnabled = running && available && !working
-        // Why it went off by itself (failed, rolled back, crashed), with when.
-        val note = x?.stringOrNull("note")?.let { text ->
-            val t = FeatureLabels.humanize(requireContext(), text)
-            x.longOrNull("note_ms")?.takeIf { it > 0 }?.let { getString(R.string.feature_note, timeText(it), t) } ?: t
-        }
-        sw.summary = when {
+        val checked = phase != "off"
+        val enabled = running && available && !working
+        if (sw.isChecked != checked) sw.isChecked = checked
+        if (sw.isEnabled != enabled) sw.isEnabled = enabled
+        val nextSummary = when {
             working -> getString(R.string.feature_working)
             x == null -> getString(f.summary)
             phase == "trial" -> x.optLong("trial_remaining_s").let { getString(R.string.feature_trial_left, it / 60, it % 60) }
             !available -> unavailableText(x.optString("unsupported_reason"))
             x.optBoolean("pending_apply") -> getString(R.string.feature_pending)
-            phase == "off" && note != null -> getString(f.summary) + "\n" + note
+            phase == "off" -> {
+                // Why it went off by itself (failed, rolled back, crashed), with when.
+                val note = x.stringOrNull("note")?.let { text ->
+                    val t = FeatureLabels.humanize(requireContext(), text)
+                    x.longOrNull("note_ms")?.takeIf { it > 0 }?.let { getString(R.string.feature_note, timeText(it), t) } ?: t
+                }
+                if (note != null) getString(f.summary) + "\n" + note else getString(f.summary)
+            }
             else -> getString(f.summary)
         }
+        if (sw.summary != nextSummary) sw.summary = nextSummary
     }
 
     /** Why a feature cannot be turned on: in the user's words where there is something to do, else the helper's. */

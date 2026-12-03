@@ -24,7 +24,6 @@ internal class DiagnosticsFragment : ShizukaFragment() {
     private lateinit var features: Section
     private lateinit var lock: Section
     private lateinit var hook: Section
-    private var copyText = ""
 
     override fun build() {
         module = Section(category(R.string.diag_module))
@@ -32,8 +31,11 @@ internal class DiagnosticsFragment : ShizukaFragment() {
         lock = Section(category(R.string.diag_lock))
         hook = Section(category(R.string.diag_hook))
         row(category(), R.string.diag_copy) {
+            val text = listOf(module, features, lock, hook).joinToString("\n\n") { s ->
+                "[${s.category.title}]\n" + s.rows.entries.filter { it.value.isVisible }.joinToString("\n") { "${it.key}: ${it.value.summary}" }
+            }
             val cm = requireContext().getSystemService(ClipboardManager::class.java)
-            cm?.setPrimaryClip(ClipData.newPlainText("Shizuka", copyText))
+            cm?.setPrimaryClip(ClipData.newPlainText("Shizuka", text))
             Toasts.show(requireContext(), R.string.diag_copied)
         }
     }
@@ -55,9 +57,6 @@ internal class DiagnosticsFragment : ShizukaFragment() {
         })
         fill(lock, h?.optJSONObject("quality_lock")?.let { q -> q.keys().asSequence().map { it to shown(q.opt(it)) }.toList() }.orEmpty())
         fill(hook, h?.optJSONObject("hal_hook")?.let { k -> k.keys().asSequence().sorted().map { it to shown(k.opt(it)) }.toList() }.orEmpty())
-        copyText = listOf(module, features, lock, hook).joinToString("\n\n") { s ->
-            "[${s.category.title}]\n" + s.rows.entries.filter { it.value.isVisible }.joinToString("\n") { "${it.key}: ${it.value.summary}" }
-        }
     }
 
     /** A JSON value as text; a missing one as a dash rather than "null". */
@@ -65,8 +64,9 @@ internal class DiagnosticsFragment : ShizukaFragment() {
 
     /** Shows [values] in [s], adding rows as new keys appear and hiding the ones gone. */
     private fun fill(s: Section, values: List<Pair<String, String>>) {
-        val keys = values.map { it.first }.toSet()
+        val keys = HashSet<String>(values.size * 2)
         for ((key, value) in values) {
+            keys.add(key)
             val row = s.rows.getOrPut(key) {
                 Preference(preferenceManager.context).apply {
                     title = key
@@ -74,10 +74,11 @@ internal class DiagnosticsFragment : ShizukaFragment() {
                     s.category.addPreference(this)
                 }
             }
-            row.summary = value
-            row.isVisible = true
+            if (row.summary != value) row.summary = value
+            if (!row.isVisible) row.isVisible = true
         }
-        s.rows.forEach { (key, row) -> if (key !in keys) row.isVisible = false }
-        s.category.isVisible = values.isNotEmpty()
+        s.rows.forEach { (key, row) -> if (key !in keys && row.isVisible) row.isVisible = false }
+        val nonEmpty = values.isNotEmpty()
+        if (s.category.isVisible != nonEmpty) s.category.isVisible = nonEmpty
     }
 }

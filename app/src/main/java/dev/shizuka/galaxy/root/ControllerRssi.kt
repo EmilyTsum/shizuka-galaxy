@@ -29,11 +29,11 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         }
         val handle = resolveHandle(address) ?: return null
         val first = query(adapter, handle)
-        if (first != null) return first.rssi
+        if (first != null) return first
         // Handle may have changed after a reconnect; refresh once and retry.
         invalidateHandle()
         val refreshed = resolveHandle(address, force = true) ?: return null
-        return if (refreshed != handle) query(adapter, refreshed)?.rssi else null
+        return if (refreshed != handle) query(adapter, refreshed) else null
     }
 
     @Synchronized
@@ -41,14 +41,11 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         invalidateHandle()
     }
 
-    private data class Reply(val rssi: Int?)
-
-    /** Returns Reply(rssi) on status 0, or null on error/timeout so caller can refresh handle. */
-    private fun query(adapter: BluetoothAdapter, handle: Int): Reply? {
+    /** Returns raw RSSI in dBm on status 0, or null on error/timeout so caller can refresh handle. */
+    private fun query(adapter: BluetoothAdapter, handle: Int): Int? {
         val payload = byteArrayOf(SUBOP_READ_RAW_RSSI, (handle and 0xff).toByte(), ((handle ushr 8) and 0xff).toByte())
         val bytes = runCatching { HciVendor.command(adapter, OCF_RAW_RSSI, payload, TIMEOUT_MS) }.getOrNull() ?: return null
-        val rssi = parseRawRssi(bytes, handle) ?: return null
-        return Reply(rssi)
+        return parseRawRssi(bytes, handle)
     }
 
     private fun invalidateHandle() {
@@ -95,7 +92,7 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
 
         /**
          * Finds the active BR/EDR ACL handle for [address] in `dumpsys bluetooth_manager`,
-         * matching `shim::acl remote_addr:xx:xx:xx:xx:c4:ad[public][BT_TRANSPORT_BR_EDR] handle:0x0003`.
+         * matching `shim::acl remote_addr:xx:xx:xx:xx:ee:ff[public][BT_TRANSPORT_BR_EDR] handle:0x0003`.
          */
         fun parseAclHandle(dumpsys: String, address: String): Int? {
             val parts = address.lowercase().split(":")
