@@ -29,7 +29,16 @@ data class DeviceProfile(
     val losslessType: Int,
     val adaptiveHq: Long,
     val initRateCodes: Map<Int, Int>,
+    /** Base profile directory to consult for shared profile definitions when [id] is generic. */
+    val fallbackId: String? = null,
 ) {
+    /** Resolves a profile file under `profiles/<id>/` with fallback to `profiles/<fallbackId>/`. */
+    fun file(moduleDir: File, name: String): File {
+        val own = File(moduleDir, "profiles/$id/$name")
+        if (own.isFile || fallbackId == null) return own
+        return File(moduleDir, "profiles/$fallbackId/$name")
+    }
+
     /** Which quality-lock slot a codec configuration uses, or null if it is never locked. */
     fun modeOf(c: ActiveCodec): LockMode? = when {
         c.type == losslessType && c.sampleRateHz == 44100 -> LockMode.LOSSLESS
@@ -42,6 +51,9 @@ data class DeviceProfile(
     fun hookSees(c: ActiveCodec): Boolean = c.type == adaptiveType || c.type == losslessType
 
     companion object {
+        const val GENERIC_QCOM_ID = "samsung-qcom-generic"
+        private const val DEFAULT_FALLBACK_ID = "samsung-sm-s931z-dzif"
+
         fun parse(text: String): DeviceProfile {
             val j = JSONObject(text)
             require(j.getInt("schema") == 1) { "unsupported device profile schema" }
@@ -57,16 +69,60 @@ data class DeviceProfile(
             )
         }
 
-        /** Picks the profile whose match properties equal this device's. */
-        fun detect(moduleDir: File, property: (String) -> String = RootFiles::systemProperty): DeviceProfile? {
-            val dirs = File(moduleDir, "profiles").listFiles()?.sortedBy { it.name } ?: return null
+        /**
+         * Picks the profile whose match properties equal this device's, or falls
+         * back to a generic Snapdragon Samsung Galaxy profile when the device is
+         * a Qualcomm-based Samsung phone so dynamic features work across models
+         * and firmware updates.
+         */
+        fun detect(
+            moduleDir: File,
+            property: (String) -> String = RootFiles::systemProperty,
+        ): DeviceProfile? = detect(moduleDir, property) { File(it).isFile }
+
+        fun detect(
+            moduleDir: File,
+            property: (String) -> String,
+            fileExists: (String) -> Boolean,
+        ): DeviceProfile? {
+            val dirs = File(moduleDir, "profiles").listFiles()?.sortedBy { it.name }.orEmpty()
             for (dir in dirs) {
                 val f = File(dir, "device.json")
                 if (!f.isFile) continue
                 val match = JSONObject(f.readText()).optJSONObject("match") ?: continue
                 if (match.keys().asSequence().all { property(it) == match.getString(it) }) return parse(f.readText())
             }
-            return null
+            return detectGenericQcom(moduleDir, property, fileExists)
+        }
+
+        private fun detectGenericQcom(
+            moduleDir: File,
+            property: (String) -> String,
+            fileExists: (String) -> Boolean,
+        ): DeviceProfile? {
+            if (!property("ro.product.manufacturer").equals("samsung", ignoreCase = true)) return null
+            val isQcom = property("ro.hardware").equals("qcom", ignoreCase = true) ||
+                property("persist.vendor.qcom.bluetooth.soc").isNotEmpty() ||
+                property("ro.hardware.egl").equals("adreno", ignoreCase = true) ||
+                fileExists("/proc/1/root/vendor/lib64/libar-gsl.so") ||
+                fileExists("/vendor/lib64/libar-gsl.so")
+            if (!isQcom) return null
+            val audioHal = when {
+                property("init.svc.vendor.audio-hal-aidl").isNotEmpty() -> "vendor.audio-hal-aidl"
+                property("init.svc.vendor.audio-hal").isNotEmpty() -> "vendor.audio-hal"
+                else -> "vendor.audio-hal-aidl"
+            }
+            val fallback = File(moduleDir, "profiles/$DEFAULT_FALLBACK_ID/device.json")
+                .takeIf { it.isFile }?.let { DEFAULT_FALLBACK_ID }
+            return DeviceProfile(
+                id = GENERIC_QCOM_ID,
+                audioHalService = audioHal,
+                adaptiveType = 7,
+                losslessType = 12,
+                adaptiveHq = 4096L,
+                initRateCodes = mapOf(44100 to 2, 48000 to 1, 96000 to 3),
+                fallbackId = fallback,
+            )
         }
     }
 }

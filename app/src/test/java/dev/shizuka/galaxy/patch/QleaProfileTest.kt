@@ -153,6 +153,20 @@ class QleaProfileTest {
         assertEquals(p.jni.testedPatchedSha256, AppendPatcher.sha256(qleaJni))
         val qleaBtao = p.patchElf(p.btao, stockBtao, checkStockSha = true)
         assertEquals(p.btao.testedPatchedSha256, AppendPatcher.sha256(qleaBtao))
+        // Dynamic BtaoQleaPatcher must locate all 3 hook sites and produce the exact same bytes on stock btaudio_offload_if.so.
+        val dynSites = BtaoQleaPatcher.analyze(stockBtao)
+        assertEquals(listOf(0x14cccL to 8, 0x14f10L to 8), dynSites.fmtSites)
+        assertEquals(0x15024L, dynSites.cfgBranchSite)
+        assertEquals(0x137d0L, dynSites.cfgReturnTarget)
+        assertEquals(20, dynSites.cfgBaseReg)
+        assertEquals(0x90, dynSites.frameDurSpOffset)
+        val dynBtao = BtaoQleaPatcher.patch(stockBtao)
+        val diffs = qleaBtao.indices.filter { qleaBtao[it] != dynBtao[it] }
+        assertEquals(
+            "first diffs: ${diffs.take(8).map { "0x${it.toString(16)}: want=%02x got=%02x".format(qleaBtao[it], dynBtao[it]) }}",
+            p.btao.testedPatchedSha256,
+            AppendPatcher.sha256(dynBtao),
+        )
 
         // Compose QLEA (layer 10) + AptxFeature (layer 20) on libbluetooth_jni.so!
         val nativeDir = File(root, "build/native")

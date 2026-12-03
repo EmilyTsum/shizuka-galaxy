@@ -6,15 +6,17 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
-/** Device constants for one libar-gsl.so build (profiles/<device>/gsl-quality-lock.json). */
+/** Device constants for one libar-gsl.so build (profiled or dynamically analyzed by [GslAnalyzer]). */
 data class GslProfile(
     val stockSha256: String,
     /** Return address of the `bl acdb_ioctl` that fills a graph's SPF data. */
     val spfFillReturnRva: Long,
     /** Subgraph that holds the encoder IMCL link. */
     val encoderSg: Long,
-    /** Offset of the GPR source port in the graph object that is in x28 at the fill call. */
+    /** Offset of the GPR source port in the graph object held in [graphRegister] at the fill call. */
     val graphPortOffset: Long,
+    /** Callee-saved register (19..28, default 28 = x28) holding `struct gsl_graph *` at the fill call. */
+    val graphRegister: Int = 28,
 )
 
 /**
@@ -144,22 +146,25 @@ object GslPatcher {
         w.putShort(0x38, count.toShort())
         w.putShort(0x3c, (old.shnum + extra.size).toShort())
 
-        // PLT: each hooked entry is adrp x16 / ldr x17,[x16,#got] / add / br x17.
+        // PLT: each hooked entry is [optional bti c] adrp x16 / ldr x17,[x16,#got] / add / br x17 (16 or 24 B stride).
         val rela = old.section(".rela.plt") ?: throw PatchException("stock has no .rela.plt")
         val plt = old.section(".plt") ?: throw PatchException("stock has no .plt")
+        val relas = old.relas(rela)
+        val stride = if (relas.isNotEmpty()) ((plt.size - 32) / relas.size).takeIf { it == 16L || it == 24L } ?: 24L else 24L
         val dynsym = old.symbols(old.sections[rela.link])
         val gotByName = mutableMapOf<String, Long>()
         val pltByName = mutableMapOf<String, Long>()
         val edits = mutableListOf<Edit>()
-        old.relas(rela).forEachIndexed { i, r ->
+        relas.forEachIndexed { i, r ->
             val name = dynsym[r.sym].name
             gotByName[name] = r.offset
             if (name !in HOOKS && name != GOT_ALLOC && name != GOT_FREE) return@forEachIndexed
-            val entry = plt.addr + 32 + i * 24L
-            require(pltGot(old, entry) == r.offset) { "PLT entry for $name does not load its GOT slot" }
+            val entry = plt.addr + 32 + i * stride
+            val bodyStart = if (old.u32(old.fileOffset(entry, 4)) == 0xd503245fL) entry + 4 else entry
+            require(pltGot(old, bodyStart) == r.offset) { "PLT entry for $name does not load its GOT slot" }
             pltByName[name] = entry
             val gateway = HOOKS[name] ?: return@forEachIndexed
-            val brAddr = entry + 12
+            val brAddr = bodyStart + 12
             val off = old.fileOffset(brAddr, 4)
             require(old.u32(off) == BR_X17) { "PLT entry for $name does not end in br x17" }
             val target = psym(gateway) + delta
@@ -175,6 +180,17 @@ object GslPatcher {
         val call = old.u32(old.fileOffset(callAddr, 4))
         require(blTarget(callAddr, call) == pltByName["acdb_ioctl"]) {
             "0x${callAddr.toString(16)} is not a call to acdb_ioctl"
+        }
+
+        // Adapt `mov x7, x28` in shz_acdb_gateway when another build keeps `struct gsl_graph *` in a different x19..x28.
+        if (profile.graphRegister != 28) {
+            require(profile.graphRegister in 19..28) { "unsupported graph register x${profile.graphRegister}" }
+            val gwSym = psym("shz_acdb_gateway")
+            val movOff = (segOffsets[0] + gwSym - segs[0].vaddr + 12).toInt()
+            require(w.getInt(movOff).toLong() and 0xffffffffL == 0xaa1c03e7L) {
+                "shz_acdb_gateway + 12 is not mov x7, x28"
+            }
+            w.putInt(movOff, (0xaa0003e7L or (profile.graphRegister.toLong() shl 16)).toInt())
         }
 
         // Fill the payload's profile block.

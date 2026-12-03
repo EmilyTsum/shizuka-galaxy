@@ -5,8 +5,10 @@ import android.os.Handler
 import android.os.Looper
 import android.system.Os
 import dev.shizuka.galaxy.BuildConfig
+import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.LockMode
+import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.Requests
@@ -19,9 +21,16 @@ import dev.shizuka.galaxy.root.ControllerRssi
 import dev.shizuka.galaxy.root.HelperMain
 import dev.shizuka.galaxy.root.LinkObserver
 import dev.shizuka.galaxy.root.StreamRestart
+import dev.shizuka.galaxy.root.Sys
+import dev.shizuka.galaxy.patch.ApkRewriter
+import dev.shizuka.galaxy.patch.BtaoQleaPatcher
+import dev.shizuka.galaxy.patch.DexPatcher
+import dev.shizuka.galaxy.patch.GslAnalyzer
 import dev.shizuka.galaxy.patch.GslPatcher
 import dev.shizuka.galaxy.patch.GslProfiles
 import dev.shizuka.galaxy.patch.PatchException
+import dev.shizuka.galaxy.patch.QualcommNvm
+import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -75,7 +84,8 @@ developer:
   dev refresh-codecs
              ask Android to refresh the active device's selectable codecs
   dev rssi <address>
-             read the controller's RSSI for a connected device"""
+             read the controller's RSSI for a connected device
+  dev probe  check dynamic patcher compatibility on this Galaxy device"""
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -407,7 +417,7 @@ developer:
 
     private fun dev(args: List<String>): Int {
         val usage = "usage: shizuka dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so> | qlock-state <pid> | " +
-            "a2dp-restart [hold-ms] | le-restart [hold-ms] | refresh-codecs | rssi <address>"
+            "a2dp-restart [hold-ms] | le-restart [hold-ms] | refresh-codecs | rssi <address> | probe"
         val cmd = args.firstOrNull()
         return when {
             cmd == "qlock-state" && args.size == 2 -> {
@@ -440,8 +450,95 @@ developer:
                 if (ocf == null) { System.err.println("shizuka: invalid hex ocf '${args[1]}'"); 64 }
                 else request(JSONObject().put("op", "hci_vendor").put("ocf", ocf).put("hex", args[2]), false)
             }
+            cmd == "probe" && args.size == 1 -> probeDevice()
             else -> { System.err.println(usage); 64 }
         }
+    }
+
+    /** Read-only compatibility probe for any Snapdragon Galaxy device. */
+    private fun probeDevice(): Int {
+        val moduleDir = File(Paths.MODULE_DIR)
+        val mfr = RootFiles.systemProperty("ro.product.manufacturer")
+        val model = RootFiles.systemProperty("ro.product.model")
+        val hw = RootFiles.systemProperty("ro.hardware")
+        val plat = RootFiles.systemProperty("ro.board.platform")
+        val btSoc = RootFiles.systemProperty("persist.vendor.qcom.bluetooth.soc")
+        val profile = DeviceProfile.detect(moduleDir)
+        println("device       : $mfr $model (hardware=$hw, platform=$plat, bt_soc=$btSoc)")
+        println("profile      : ${profile?.let { "${it.id} (audio_hal=${it.audioHalService})" } ?: "unsupported"}")
+
+        // 1. libar-gsl.so (quality_lock)
+        val gslFile = Sys.initView("/vendor/lib64/libar-gsl.so")
+        println("quality_lock : " + when {
+            !gslFile.isFile -> "missing /vendor/lib64/libar-gsl.so"
+            Sys.mountedInInit("/vendor/lib64/libar-gsl.so") -> "mounted (already active)"
+            else -> runCatching {
+                val g = GslAnalyzer.analyze(gslFile.readBytes())
+                "OK (dynamic: spfFill=0x${g.spfFillReturnRva.toString(16)}, reg=x${g.graphRegister}, portOff=0x${g.graphPortOffset.toString(16)}, sha=${g.stockSha256.take(12)})"
+            }.getOrElse { "FAIL (${it.message})" }
+        })
+
+        // 2. Qualcomm NVM (qhs & controller_fw)
+        val nvms = Sys.initView("/vendor/firmware").listFiles()
+            ?.filter { it.isFile && it.name.startsWith("hmtnv20.b") }
+            ?.sortedBy { it.name }.orEmpty()
+        println("nvm (qhs/fw) : " + if (nvms.isEmpty()) "no hmtnv20.b* found (bt_soc=$btSoc)" else {
+            nvms.joinToString(", ") { f ->
+                val p = "/vendor/firmware/${f.name}"
+                if (Sys.mountedInInit(p)) "${f.name}=mounted"
+                else runCatching { QualcommNvm.enableQhs(f.readBytes()); "${f.name}=OK" }.getOrElse { "${f.name}=${it.message}" }
+            }
+        })
+
+        // 3. btaudio_offload_if.so (QLEA HAL)
+        val btao = Sys.initView("/vendor/lib64/btaudio_offload_if.so")
+        println("qlea btao    : " + when {
+            !btao.isFile -> "missing /vendor/lib64/btaudio_offload_if.so"
+            Sys.mountedInInit("/vendor/lib64/btaudio_offload_if.so") -> "mounted (already active)"
+            else -> runCatching {
+                val s = BtaoQleaPatcher.analyze(btao.readBytes())
+                "OK (dynamic: fmt=${s.fmtSites.map { "0x${it.first.toString(16)}" }}, cfg=0x${s.cfgBranchSite.toString(16)}, sp+0x${s.frameDurSpOffset.toString(16)})"
+            }.getOrElse { "FAIL (${it.message})" }
+        })
+
+        // 4. LE Audio configs & usecaseKvManager.xml
+        val cfg = listOf(
+            "/apex/com.android.bt/etc/bluetooth/le_audio/audio_set_configurations.json",
+            "/apex/com.android.btservices/etc/bluetooth/le_audio/audio_set_configurations.json",
+        ).firstOrNull { Sys.initView(it).isFile }
+        val scn = listOf(
+            "/apex/com.android.bt/etc/bluetooth/le_audio/audio_set_scenarios.json",
+            "/apex/com.android.btservices/etc/bluetooth/le_audio/audio_set_scenarios.json",
+        ).firstOrNull { Sys.initView(it).isFile }
+        println("le audio cfg : cfg=${cfg ?: "missing"}, scn=${scn ?: "missing"}")
+
+        // 5. Bluetooth.apk (semantic smali)
+        val apkPath = listOf("/apex/com.android.bt/app", "/apex/com.android.btservices/app").firstNotNullOfOrNull { apex ->
+            Sys.initView(apex).listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("Bluetooth") }
+                ?.let { dir -> File(dir, "Bluetooth.apk").takeIf { it.isFile }?.let { "$apex/${dir.name}/Bluetooth.apk" } }
+        }
+        println("bluetooth.apk: " + if (apkPath == null) "not found" else {
+            val tmp = File("/data/local/tmp/.shz_probe_dex")
+            val res = runCatching {
+                DexPatcher.patchSemantic(ApkRewriter.read(Sys.initView(apkPath).readBytes(), "classes.dex"), tmp)
+                "OK (semantic 7/7 classes, path=$apkPath)"
+            }.getOrElse { "FAIL (${it.message})" }
+            tmp.deleteRecursively()
+            res
+        })
+
+        // 6. Native .so fingerprints (aptx & qlea JNI)
+        for (p in listOf(
+            "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+            "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
+            "/vendor/lib64/libsehbluetooth_audio_session_aidl.so",
+        )) {
+            val f = Sys.initView(p)
+            if (f.isFile) {
+                println("binary       : $p sha256=${Sys.sha256(f)}")
+            }
+        }
+        return 0
     }
 
     /** Waits up to about 3 s for the A2DP proxy, then asks for a codec refresh. */

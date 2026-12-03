@@ -31,9 +31,28 @@ class QhsFeature(
     override val id = FeatureId.QHS
     override val watches = listOf<Watch>(BluetoothWatch)
 
-    private val profileFile = File(moduleDir, "profiles/${profile.id}/qhs.json")
+    private val profileFile = profile.file(moduleDir, "qhs.json")
     private val qhs: QhsProfile? = runCatching { QhsProfile.parse(profileFile.readText()) }.getOrNull()
     private val radio = RadioCycle(adapter)
+
+    private fun halService(q: QhsProfile): String = when {
+        RootFiles.systemProperty("init.svc.${q.halService}").isNotEmpty() -> q.halService
+        RootFiles.systemProperty("init.svc.vendor.bluetooth-aidl-qti").isNotEmpty() -> "vendor.bluetooth-aidl-qti"
+        RootFiles.systemProperty("init.svc.vendor.bluetooth-1-1-qti").isNotEmpty() -> "vendor.bluetooth-1-1-qti"
+        else -> q.halService
+    }
+
+    /** Discovers all board NVM files for this controller (e.g. /vendor/firmware/hmtnv20.b*). */
+    private fun nvmTargets(q: QhsProfile): List<String> {
+        val dir = File(q.target).parent ?: return listOf(q.target)
+        val prefix = File(q.target).name.substringBeforeLast('.') + ".b"
+        val found = Sys.initView(dir).listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) }
+            ?.map { "$dir/${it.name}" }
+            ?.sorted()
+            .orEmpty()
+        return if (found.isNotEmpty()) found else listOf(q.target)
+    }
 
     override fun unsupportedReason(): String? {
         val q = qhs ?: return if (profileFile.isFile) "qhs.json is unreadable" else "no QHS profile for this device"
@@ -41,35 +60,48 @@ class QhsFeature(
         // controller_fw swaps in firmware and an NVM that already has QHS on.
         if (Sys.mountedInInit(q.firmwarePath)) return "already on with controller_fw (its NVM turns QHS on)"
         val fw = Sys.initView(q.firmwarePath)
-        if (!fw.isFile || Sys.sha256(fw) != q.firmwareSha256) return "${q.firmwarePath} is not the profiled controller firmware"
-        val nvm = Sys.initView(q.target)
-        if (!nvm.isFile) return "${q.target} not found"
-        if (Sys.mountedInInit(q.target)) return null // ours while applied
-        if (Sys.sha256(nvm) != q.stockSha256) return "${q.target} is not the profiled NVM"
+        if (!fw.isFile) return "${q.firmwarePath} not found"
+        val targets = nvmTargets(q)
+        if (targets.none { Sys.initView(it).isFile }) return "${q.target} not found"
+        if (targets.any { Sys.mountedInInit(it) }) return null // ours while applied
+        // Verify at least one stock NVM parses cleanly and can have QHS enabled.
+        val anyPatchable = targets.any { path ->
+            val f = Sys.initView(path)
+            f.isFile && runCatching { q.patch(f.readBytes()) }.isSuccess
+        }
+        if (!anyPatchable) return "no patchable Qualcomm TLV NVM found in ${File(q.target).parent}"
         return null
     }
 
-    override fun notReadyReason(): String? = qhs?.let { radio.notReadyReason(it.halService) }
+    override fun notReadyReason(): String? = qhs?.let { radio.notReadyReason(halService(it)) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val q = qhs ?: throw Unsupported("no QHS profile for this device")
-        if (Sys.mountedInInit(q.target)) throw Unsupported("${q.target} already has a mount")
-        val stockFile = Sys.initView(q.target)
-        val stock = stockFile.readBytes()
-        val patched = runCatching { q.patch(stock) }.getOrElse { throw Unsupported(it.message ?: "NVM mismatch") }
-        val label = Sys.label(stockFile)
-        val out = writePayload(outDir, q.target.substringAfterLast('/'), patched, label)
-        return listOf(FeatureMount(q.target, q.stockSha256, out.path, q.patchedSha256, label))
+        val targets = nvmTargets(q)
+        for (t in targets) if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
+        val mounts = mutableListOf<FeatureMount>()
+        for (t in targets) {
+            val stockFile = Sys.initView(t)
+            if (!stockFile.isFile) continue
+            val stock = stockFile.readBytes()
+            val patched = runCatching { q.patch(stock) }.getOrNull() ?: continue
+            val label = Sys.label(stockFile)
+            val out = writePayload(outDir, t.substringAfterLast('/'), patched, label)
+            mounts += FeatureMount(t, Sys.sha256(stock), out.path, Sys.sha256(patched), label)
+        }
+        if (mounts.isEmpty()) throw Unsupported("no patchable Qualcomm TLV NVM found")
+        return mounts
     }
 
     override val restartPlan = RestartPlan(bluetooth = true, controller = true)
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val q = qhs ?: return false
-        val hal = Sys.servicePid(q.halService) ?: return false
+        val hal = Sys.servicePid(halService(q)) ?: return false
         if (mounts.any { Sys.sha256(Sys.view(hal, it.target)) != it.payloadSha256 }) return false
-        val hex = controllerFeatures() ?: return false
-        if (hex != q.enabledHex) throw IOException("controller features read $hex, not ${q.enabledHex}")
+        if (!radio.readController(q.ocf) { q.features(it).qhsOn }) {
+            throw IOException("controller does not report QHS after loading the patched NVM")
+        }
         return true
     }
 

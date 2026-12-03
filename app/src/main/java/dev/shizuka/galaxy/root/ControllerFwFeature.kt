@@ -31,11 +31,30 @@ class ControllerFwFeature(
     override val id = FeatureId.CONTROLLER_FW
     override val watches = listOf<Watch>(BluetoothWatch)
 
-    private val profileFile = File(moduleDir, "profiles/${profile.id}/controller-fw.json")
+    private val profileFile = profile.file(moduleDir, "controller-fw.json")
     private val fw: ControllerFwProfile? = runCatching { ControllerFwProfile.parse(profileFile.readText()) }.getOrNull()
     private val radio = RadioCycle(adapter)
 
     private fun source(name: String) = File(fw!!.sourceDir, name)
+
+    private fun halService(p: ControllerFwProfile): String = when {
+        RootFiles.systemProperty("init.svc.${p.halService}").isNotEmpty() -> p.halService
+        RootFiles.systemProperty("init.svc.vendor.bluetooth-aidl-qti").isNotEmpty() -> "vendor.bluetooth-aidl-qti"
+        RootFiles.systemProperty("init.svc.vendor.bluetooth-1-1-qti").isNotEmpty() -> "vendor.bluetooth-1-1-qti"
+        else -> p.halService
+    }
+
+    /** Discovers all board NVM files for this controller (e.g. /vendor/firmware/hmtnv20.b*). */
+    private fun nvmTargets(p: ControllerFwProfile): List<String> {
+        val dir = File(p.nvm.target).parent ?: return listOf(p.nvm.target)
+        val prefix = File(p.nvm.target).name.substringBeforeLast('.') + ".b"
+        val found = Sys.initView(dir).listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) }
+            ?.map { "$dir/${it.name}" }
+            ?.sorted()
+            .orEmpty()
+        return if (found.isNotEmpty()) found else listOf(p.nvm.target)
+    }
 
     override fun unsupportedReason(): String? {
         val p = fw ?: return if (profileFile.isFile) "controller-fw.json is unreadable" else "no controller firmware profile for this device"
@@ -43,45 +62,55 @@ class ControllerFwFeature(
         for (f in listOf(p.firmware, p.nvm)) {
             val src = source(f.source)
             if (!src.isFile) return "copy ${f.source} from ${p.sourceName} to ${p.sourceDir}"
-            val stock = Sys.initView(f.target)
-            if (!stock.isFile) return "${f.target} not found"
         }
+        val fwStock = Sys.initView(p.firmware.target)
+        if (!fwStock.isFile) return "${p.firmware.target} not found"
+        val targets = nvmTargets(p)
+        if (targets.none { Sys.initView(it).isFile }) return "${p.nvm.target} not found"
         val fwSha = Sys.sha256(source(p.firmware.source))
         val nvSha = Sys.sha256(source(p.nvm.source))
         if (p.matchSources(fwSha, nvSha) == null) {
             return "${p.sourceDir} does not contain a matched profiled ${p.firmware.source}/${p.nvm.source} pair"
         }
         // Mounted: ours while applied (FeatureManager refuses targets another feature holds).
-        if (listOf(p.firmware, p.nvm).all { Sys.mountedInInit(it.target) }) return null
-        for (f in listOf(p.firmware, p.nvm)) {
-            if (Sys.mountedInInit(f.target)) return "${f.target} already has a mount (turn qhs off first)"
-            if (Sys.sha256(Sys.initView(f.target)) != f.stockSha256) return "${f.target} is not the profiled stock file"
+        if (Sys.mountedInInit(p.firmware.target) && targets.any { Sys.mountedInInit(it) }) return null
+        if (Sys.mountedInInit(p.firmware.target) || targets.any { Sys.mountedInInit(it) }) {
+            return "${p.nvm.target} already has a mount (turn qhs off first)"
         }
         return null
     }
 
-    override fun notReadyReason(): String? = fw?.let { radio.notReadyReason(it.halService) }
+    override fun notReadyReason(): String? = fw?.let { radio.notReadyReason(halService(it)) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val p = fw ?: throw Unsupported("no controller firmware profile for this device")
-        for (f in listOf(p.firmware, p.nvm)) if (Sys.mountedInInit(f.target)) throw Unsupported("${f.target} already has a mount")
+        val targets = nvmTargets(p)
+        if (Sys.mountedInInit(p.firmware.target)) throw Unsupported("${p.firmware.target} already has a mount")
+        for (t in targets) if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
         val fwStock = Sys.initView(p.firmware.target)
-        if (Sys.sha256(fwStock) != p.firmware.stockSha256) throw Unsupported("${p.firmware.target} is not the profiled stock file")
+        if (!fwStock.isFile) throw Unsupported("${p.firmware.target} not found")
+        val fwStockSha = Sys.sha256(fwStock)
         val fwBytes = source(p.firmware.source).readBytes()
         val nvBytes = source(p.nvm.source).readBytes()
         val matched = p.matchSources(Sys.sha256(fwBytes), Sys.sha256(nvBytes))
             ?: throw Unsupported("${p.sourceDir} does not contain a matched profiled ${p.firmware.source}/${p.nvm.source} pair")
-        val nvStock = Sys.initView(p.nvm.target)
-        val merged = runCatching { p.mergeNvm(nvStock.readBytes(), nvBytes) }
-            .getOrElse { throw Unsupported(it.message ?: "NVM mismatch") }
         val fwLabel = Sys.label(fwStock)
-        val nvLabel = Sys.label(nvStock)
         val fwOut = writePayload(outDir, p.firmware.target.substringAfterLast('/'), fwBytes, fwLabel)
-        val nvOut = writePayload(outDir, p.nvm.target.substringAfterLast('/'), merged, nvLabel)
-        return listOf(
-            FeatureMount(p.firmware.target, p.firmware.stockSha256, fwOut.path, matched.firmwareSha256, fwLabel),
-            FeatureMount(p.nvm.target, p.nvm.stockSha256, nvOut.path, matched.mergedNvmSha256, nvLabel),
+        val mounts = mutableListOf(
+            FeatureMount(p.firmware.target, fwStockSha, fwOut.path, matched.firmwareSha256, fwLabel),
         )
+        for (t in targets) {
+            val nvStock = Sys.initView(t)
+            if (!nvStock.isFile) continue
+            val nvStockBytes = nvStock.readBytes()
+            val merged = runCatching { p.mergeNvm(nvStockBytes, nvBytes) }
+                .getOrElse { throw Unsupported("$t: ${it.message ?: "NVM mismatch"}") }
+            val nvLabel = Sys.label(nvStock)
+            val nvOut = writePayload(outDir, t.substringAfterLast('/'), merged, nvLabel)
+            mounts += FeatureMount(t, Sys.sha256(nvStockBytes), nvOut.path, Sys.sha256(merged), nvLabel)
+        }
+        if (mounts.size < 2) throw Unsupported("no mergeable board NVM found for ${p.socValue}")
+        return mounts
     }
 
     override val restartPlan = RestartPlan(bluetooth = true, controller = true)
@@ -93,7 +122,7 @@ class ControllerFwFeature(
      */
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val p = fw ?: return false
-        val hal = Sys.servicePid(p.halService) ?: return false
+        val hal = Sys.servicePid(halService(p)) ?: return false
         if (mounts.any { Sys.sha256(Sys.view(hal, it.target)) != it.payloadSha256 }) return false
         if (!radio.readController(p.ocf) { p.qhsOn(it) }) throw IOException("the controller does not report QHS after loading the new NVM")
         return true

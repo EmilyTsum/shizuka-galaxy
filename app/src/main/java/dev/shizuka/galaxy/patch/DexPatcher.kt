@@ -87,9 +87,13 @@ object DexPatcher {
         val sources = edits.mapIndexed { i, f ->
             val cls = classes[f.type] ?: throw PatchException("${f.type} is not in classes.dex")
             val text = disassemble(cls, api)
-            require(AppendPatcher.sha256(text.toByteArray()) == f.beforeSha256) { "${f.path} differs from the reviewed class" }
-            val patched = applyLines(text, f.edits)
-            require(AppendPatcher.sha256(patched.toByteArray()) == f.afterSha256) { "${f.path}: edit result mismatch" }
+            val patched = if (AppendPatcher.sha256(text.toByteArray()) == f.beforeSha256) {
+                applyLines(text, f.edits).also {
+                    require(AppendPatcher.sha256(it.toByteArray()) == f.afterSha256) { "${f.path}: edit result mismatch" }
+                }
+            } else {
+                SemanticDexPatcher.patchClass(f.type, text)
+            }
             File(workDir, "c$i.smali").apply { writeText(patched) }
         }
         val out = File(workDir, "edited.dex")
@@ -98,6 +102,40 @@ object DexPatcher {
             require(Smali.assemble(so, sources.map { it.path })) { "smali could not assemble the edited classes" }
             val edited = DexBackedDexFile(opcodes, out.readBytes()).classes.associateBy { it.type }
             require(edited.keys == edits.map { it.type }.toSet()) { "assembled classes differ from the edited ones" }
+
+            val pool = DexPool(opcodes)
+            for (cls in file.classes) pool.internClass(edited[cls.type] ?: cls)
+            val store = MemoryDataStore()
+            pool.writeTo(store)
+            return store.data.copyOf(store.size)
+        } finally {
+            sources.forEach { it.delete() }
+            out.delete()
+        }
+    }
+
+    /** Patches all classes in [SemanticDexPatcher.ALL] using semantic anchors only (for unprofiled builds/OTAs). */
+    fun patchSemantic(dex: ByteArray, workDir: File): ByteArray {
+        val version = String(dex, 4, 3, Charsets.US_ASCII).toIntOrNull()
+        require(String(dex, 0, 4, Charsets.US_ASCII) == "dex\n" && version != null) { "not a dex file" }
+        val opcodes = Opcodes.forDexVersion(version!!)
+        val api = opcodes.api
+        val file = DexBackedDexFile(opcodes, dex)
+        val classes = file.classes.associateBy { it.type }
+
+        workDir.mkdirs()
+        val sources = SemanticDexPatcher.ALL.mapIndexed { i, p ->
+            val cls = classes[p.type] ?: throw PatchException("${p.type} is not in classes.dex")
+            val text = disassemble(cls, api)
+            val patched = p.apply(text)
+            File(workDir, "s$i.smali").apply { writeText(patched) }
+        }
+        val out = File(workDir, "semantic.dex")
+        try {
+            val so = SmaliOptions().apply { apiLevel = api; outputDexFile = out.path; jobs = 1 }
+            require(Smali.assemble(so, sources.map { it.path })) { "smali could not assemble the semantically edited classes" }
+            val edited = DexBackedDexFile(opcodes, out.readBytes()).classes.associateBy { it.type }
+            require(edited.keys == SemanticDexPatcher.ALL.map { it.type }.toSet()) { "assembled classes differ from the edited ones" }
 
             val pool = DexPool(opcodes)
             for (cls in file.classes) pool.internClass(edited[cls.type] ?: cls)

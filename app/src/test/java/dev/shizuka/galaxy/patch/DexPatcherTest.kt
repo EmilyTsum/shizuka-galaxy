@@ -51,6 +51,10 @@ class DexPatcherTest {
             val x = (apk[o + 28].toInt() and 0xff) or ((apk[o + 29].toInt() and 0xff) shl 8)
             assertEquals(e.name, 0, (o + 30 + n + x) % 4)
         }
+
+        // Semantic patcher must also patch and assemble all 7 classes cleanly on real stock Bluetooth.apk.
+        val semanticDex = DexPatcher.patchSemantic(ApkRewriter.read(stock, "classes.dex"), createTempDir())
+        assertEquals("dex\n", String(semanticDex, 0, 4, Charsets.US_ASCII))
     }
 
     private fun unzip(b: ByteArray): LinkedHashMap<String, ByteArray> {

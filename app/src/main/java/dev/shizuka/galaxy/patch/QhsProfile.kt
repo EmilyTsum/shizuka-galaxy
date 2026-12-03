@@ -24,20 +24,27 @@ data class QhsProfile(
 ) {
     data class Edit(val offset: Int, val before: Byte, val after: Byte)
 
-    /** Applies the edits to the stock NVM. Throws if the input or the result is not the profiled file. */
+    /**
+     * Patches the stock NVM to enable QHS. Uses the profiled byte offsets &
+     * expected SHA-256 when [stock] matches the profiled file, and falls back
+     * to tag-based Qualcomm TLV patching (Tags 161 & 162) on other board
+     * revisions or firmware builds.
+     */
     fun patch(stock: ByteArray): ByteArray {
-        require(sha256(stock) == stockSha256) { "$target is not the profiled NVM" }
-        val out = stock.copyOf()
-        for (e in edits) {
-            require(e.offset in out.indices && out[e.offset] == e.before) { "unexpected byte at ${e.offset}" }
-            out[e.offset] = e.after
+        if (sha256(stock) == stockSha256) {
+            val out = stock.copyOf()
+            for (e in edits) {
+                require(e.offset in out.indices && out[e.offset] == e.before) { "unexpected byte at ${e.offset}" }
+                out[e.offset] = e.after
+            }
+            check(sha256(out) == patchedSha256) { "patched NVM does not match the profile" }
+            return out
         }
-        check(sha256(out) == patchedSha256) { "patched NVM does not match the profile" }
-        return out
+        return QualcommNvm.enableQhs(stock)
     }
 
     /** Controller feature bits from a vendor command-complete payload (Hamilton layout). */
-    data class Features(val status: Int, val hex: String?) {
+    data class Features(val status: Int, val hex: String?, val qhsOn: Boolean? = null) {
         val valid get() = hex != null
     }
 
@@ -45,7 +52,10 @@ data class QhsProfile(
         val status = reply.firstOrNull()?.toInt()?.and(0xff) ?: return Features(-1, null)
         val valid = status == 0 && reply.size == 10 && reply[1].toInt() == 25 && reply[2].toInt() == 0 &&
             reply[3].toInt() == 1 && reply[4].toInt() == 0
-        return Features(status, if (valid) hex(reply.copyOfRange(5, 10)) else null)
+        if (!valid) return Features(status, null)
+        // Byte 8 (reply[5 + 3]) bits 0x30 are Hamilton's QHS feature bits.
+        val qhs = (reply[8].toInt() and 0x30) == 0x30
+        return Features(status, hex(reply.copyOfRange(5, 10)), qhs)
     }
 
     companion object {

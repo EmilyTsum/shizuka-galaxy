@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.patch
 
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import org.json.JSONObject
 
 /**
@@ -51,14 +48,20 @@ data class ControllerFwProfile(
     fun matchSources(fwSha256: String, nvmSha256: String): SourceSet? =
         sources.firstOrNull { it.firmwareSha256 == fwSha256 && it.nvmSha256 == nvmSha256 }
 
-    /** The NVM to mount: [source] fitted with [stock]'s board tags. Throws if either is not a profiled file. */
+    /**
+     * The NVM to mount: [source] fitted with [stock]'s board-specific tags.
+     * Verifies [source] against the profiled releases; if [stock] matches the
+     * profiled stock NVM, also cross-checks [SourceSet.mergedNvmSha256], while
+     * allowing dynamic merging onto any valid board revision NVM.
+     */
     fun mergeNvm(stock: ByteArray, source: ByteArray): ByteArray {
-        if (sha256(stock) != nvm.stockSha256) throw PatchException("${nvm.target} is not the profiled NVM")
         val srcSha = sha256(source)
         val matched = sources.firstOrNull { it.nvmSha256 == srcSha }
             ?: throw PatchException("${nvm.source} is not a profiled NVM")
         val out = merge(stock, source)
-        if (sha256(out) != matched.mergedNvmSha256) throw PatchException("merged NVM does not match the profile")
+        if (sha256(stock) == nvm.stockSha256 && sha256(out) != matched.mergedNvmSha256) {
+            throw PatchException("merged NVM does not match the profile")
+        }
         return out
     }
 
@@ -109,37 +112,7 @@ data class ControllerFwProfile(
             )
         }
 
-        private class Entry(val tag: Int, val raw: ByteArray)
-
-        /** Entries of a Qualcomm NVM: 1 type byte, 3-byte body length, then <tag u16, len u16, ptr u32, flags u32, value>. */
-        private fun entries(d: ByteArray): List<Entry> {
-            if (d.size < 4) throw PatchException("NVM too short")
-            val bodyLen = (d[1].toInt() and 0xff) or (d[2].toInt() and 0xff shl 8) or (d[3].toInt() and 0xff shl 16)
-            if (bodyLen != d.size - 4) throw PatchException("NVM length ${d.size - 4} does not match its header $bodyLen")
-            val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
-            val out = mutableListOf<Entry>()
-            var o = 4
-            while (o < d.size) {
-                if (o + 12 > d.size) throw PatchException("NVM entry header cut off at $o")
-                val tag = b.getShort(o).toInt() and 0xffff
-                val len = b.getShort(o + 2).toInt() and 0xffff
-                if (o + 12 + len > d.size) throw PatchException("NVM tag $tag cut off at $o")
-                out += Entry(tag, d.copyOfRange(o, o + 12 + len))
-                o += 12 + len
-            }
-            return out
-        }
-
-        fun merge(stock: ByteArray, source: ByteArray): ByteArray {
-            val src = entries(source)
-            val have = src.map { it.tag }.toSet()
-            val body = ByteArrayOutputStream()
-            for (e in src) body.write(e.raw)
-            for (e in entries(stock)) if (e.tag !in have) body.write(e.raw)
-            val n = body.size()
-            if (n >= 1 shl 24) throw PatchException("merged NVM too large")
-            return byteArrayOf(source[0], n.toByte(), (n shr 8).toByte(), (n shr 16).toByte()) + body.toByteArray()
-        }
+        fun merge(stock: ByteArray, source: ByteArray): ByteArray = QualcommNvm.merge(stock, source)
 
         fun sha256(b: ByteArray): String = QhsProfile.sha256(b)
     }

@@ -11,6 +11,7 @@ import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
 import dev.shizuka.galaxy.core.RootFiles
+import dev.shizuka.galaxy.patch.BtaoQleaPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import java.io.IOException
@@ -41,9 +42,52 @@ class QleaFeature(
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
-    private val profileFile = File(moduleDir, "profiles/${profile.id}/qlea.json")
+    private val profileFile = resolveQleaProfileFile(moduleDir, profile)
     private val qlea: QleaProfile? = runCatching { QleaProfile.parse(profileFile.readText()) }.getOrNull()
     private val gmapPropFile = File(Paths.STATE_DIR, "qlea-properties.json")
+
+    /**
+     * Picks a `qlea.json` whose `jni.stock_sha256` matches the device's actual
+     * `libbluetooth_jni.so` across all bundled `profiles/` directories (so Galaxy
+     * models sharing the same Bluetooth APEX match automatically), falling back to
+     * the device profile's own `qlea.json`.
+     */
+    private fun resolveQleaProfileFile(moduleDir: File, profile: DeviceProfile): File {
+        val jniSha = listOf(
+            "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+            "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
+        ).firstNotNullOfOrNull { p ->
+            val f = Sys.initView(p)
+            if (f.isFile) runCatching { Sys.sha256(f) }.getOrNull() else null
+        }
+        if (jniSha != null) {
+            File(moduleDir, "profiles").listFiles()?.sortedBy { it.name }?.forEach { dir ->
+                val f = File(dir, "qlea.json")
+                if (f.isFile) {
+                    val parsed = runCatching { QleaProfile.parse(f.readText()) }.getOrNull()
+                    if (parsed?.jni?.stockSha256 == jniSha) return f
+                }
+            }
+        }
+        return profile.file(moduleDir, "qlea.json")
+    }
+
+    private fun resolveBtApexPath(path: String): String {
+        if (Sys.initView(path).isFile) return path
+        val alt = path.replace("/apex/com.android.bt/", "/apex/com.android.btservices/")
+        return if (Sys.initView(alt).isFile) alt else path
+    }
+
+    private fun resolveUsecaseKvPath(fallback: String): String {
+        if (Sys.initView(fallback).isFile) return fallback
+        val audioDir = Sys.initView("/vendor/etc/audio")
+        audioDir.listFiles()?.sortedBy { it.name }?.forEach { sub ->
+            if (sub.isDirectory && File(sub, "usecaseKvManager.xml").isFile) {
+                return "/vendor/etc/audio/${sub.name}/usecaseKvManager.xml"
+            }
+        }
+        return fallback
+    }
 
     override val sharedTargets: Set<String> get() = qlea?.let { setOf(it.jni.path) } ?: emptySet()
 
@@ -72,26 +116,41 @@ class QleaFeature(
     override fun unsupportedReason(): String? {
         val q = qlea ?: return if (profileFile.isFile) "qlea.json is unreadable" else "no QLEA profile for this device"
         // Zygote-only targets are never mounted in init, so initView always sees stock.
-        for ((path, sha) in listOf(
-            q.jni.path to q.jni.stockSha256,
-            q.configurations.path to q.configurations.stockSha256,
-            q.scenarios.path to q.scenarios.stockSha256,
-        )) {
-            val f = Sys.initView(path)
-            if (!f.isFile) return "$path not found"
-            if (Sys.mountedInInit(path)) return "$path is mounted in init (unmount external patch first)"
-            if (Sys.sha256(f) != sha) return "$path is not the profiled build"
+        val jniPath = resolveBtApexPath(q.jni.path)
+        val jniFile = Sys.initView(jniPath)
+        if (!jniFile.isFile) return "$jniPath not found"
+        if (Sys.mountedInInit(jniPath)) return "$jniPath is mounted in init (unmount external patch first)"
+        if (Sys.sha256(jniFile) != q.jni.stockSha256) return "$jniPath is not the profiled build"
+
+        val cfgPath = resolveBtApexPath(q.configurations.path)
+        val cfgFile = Sys.initView(cfgPath)
+        if (!cfgFile.isFile) return "$cfgPath not found"
+        if (Sys.mountedInInit(cfgPath)) return "$cfgPath is mounted in init (unmount external patch first)"
+        runCatching { q.patchAudioSetConfigurations(cfgFile.readText()) }.exceptionOrNull()?.let {
+            return "$cfgPath is incompatible: ${it.message}"
         }
+
+        val scnPath = resolveBtApexPath(q.scenarios.path)
+        val scnFile = Sys.initView(scnPath)
+        if (!scnFile.isFile) return "$scnPath not found"
+        if (Sys.mountedInInit(scnPath)) return "$scnPath is mounted in init (unmount external patch first)"
+        runCatching { q.patchAudioSetScenarios(scnFile.readText(), settingsProvider().priority) }.exceptionOrNull()?.let {
+            return "$scnPath is incompatible: ${it.message}"
+        }
+
         val btao = Sys.initView(q.btao.path)
         if (!btao.isFile) return "${q.btao.path} not found"
         if (!Sys.mountedInInit(q.btao.path) && Sys.sha256(btao) != q.btao.stockSha256) {
-            return "${q.btao.path} is not the profiled build"
+            runCatching { BtaoQleaPatcher.analyze(btao.readBytes()) }.exceptionOrNull()?.let {
+                return "${q.btao.path} cannot be analyzed: ${it.message}"
+            }
         }
-        val xml = Sys.initView(q.usecaseKv.path)
-        if (!xml.isFile) return "${q.usecaseKv.path} not found"
-        if (!Sys.mountedInInit(q.usecaseKv.path)) {
+        val xmlPath = resolveUsecaseKvPath(q.usecaseKv.path)
+        val xml = Sys.initView(xmlPath)
+        if (!xml.isFile) return "$xmlPath not found"
+        if (!Sys.mountedInInit(xmlPath)) {
             runCatching { q.patchUsecaseKvManager(xml.readText()) }.exceptionOrNull()?.let {
-                return it.message ?: "${q.usecaseKv.path} does not match QLEA IMCL block"
+                return it.message ?: "$xmlPath does not match QLEA IMCL block"
             }
         }
         return null
@@ -111,23 +170,29 @@ class QleaFeature(
         val mounts = mutableListOf<FeatureMount>()
 
         // 1. usecaseKvManager.xml (init) - 1-line IMCL fix
-        if (Sys.mountedInInit(q.usecaseKv.path)) throw Unsupported("${q.usecaseKv.path} already has a mount")
-        val xmlFile = Sys.initView(q.usecaseKv.path)
+        val xmlPath = resolveUsecaseKvPath(q.usecaseKv.path)
+        if (Sys.mountedInInit(xmlPath)) throw Unsupported("$xmlPath already has a mount")
+        val xmlFile = Sys.initView(xmlPath)
         val xmlStockBytes = xmlFile.readBytes()
         val xmlStockSha = Sys.sha256(xmlStockBytes)
         val xmlPatched = q.patchUsecaseKvManager(String(xmlStockBytes, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
         val xmlLabel = Sys.label(xmlFile)
-        val xmlOut = writePayload(outDir, q.usecaseKv.path.substringAfterLast('/'), xmlPatched, xmlLabel)
-        mounts += FeatureMount(q.usecaseKv.path, xmlStockSha, xmlOut.path, Sys.sha256(xmlPatched), xmlLabel, q.usecaseKv.namespaces)
+        val xmlOut = writePayload(outDir, xmlPath.substringAfterLast('/'), xmlPatched, xmlLabel)
+        mounts += FeatureMount(xmlPath, xmlStockSha, xmlOut.path, Sys.sha256(xmlPatched), xmlLabel, q.usecaseKv.namespaces)
 
-        // 2. btaudio_offload_if.so (init)
+        // 2. btaudio_offload_if.so (init): profiled bytes when matched, else dynamic BtaoQleaPatcher.
         if (Sys.mountedInInit(q.btao.path)) throw Unsupported("${q.btao.path} already has a mount")
         val btaoFile = Sys.initView(q.btao.path)
         val btaoStock = btaoFile.readBytes()
-        val btaoPatched = q.patchElf(q.btao, btaoStock, checkStockSha = true)
+        val btaoStockSha = Sys.sha256(btaoStock)
+        val btaoPatched = if (btaoStockSha == q.btao.stockSha256) {
+            q.patchElf(q.btao, btaoStock, checkStockSha = true)
+        } else {
+            BtaoQleaPatcher.patch(btaoStock)
+        }
         val btaoLabel = Sys.label(btaoFile)
         val btaoOut = writePayload(outDir, q.btao.path.substringAfterLast('/'), btaoPatched, btaoLabel)
-        mounts += FeatureMount(q.btao.path, q.btao.stockSha256, btaoOut.path, Sys.sha256(btaoPatched), btaoLabel, q.btao.namespaces)
+        mounts += FeatureMount(q.btao.path, btaoStockSha, btaoOut.path, Sys.sha256(btaoPatched), btaoLabel, q.btao.namespaces)
 
         // 3. audio_set_configurations.json & 4. audio_set_scenarios.json (zygote)
         mounts += buildZygoteConfigs(outDir, q, settings)
@@ -143,21 +208,23 @@ class QleaFeature(
 
     private fun buildZygoteConfigs(outDir: File, q: QleaProfile, settings: QleaSettings): List<FeatureMount> {
         val mounts = mutableListOf<FeatureMount>()
-        val cfgFile = Sys.initView(q.configurations.path)
+        val cfgPath = resolveBtApexPath(q.configurations.path)
+        val cfgFile = Sys.initView(cfgPath)
         val cfgStock = cfgFile.readBytes()
-        if (Sys.sha256(cfgStock) != q.configurations.stockSha256) throw Unsupported("${q.configurations.path} is not the profiled build")
+        val cfgStockSha = Sys.sha256(cfgStock)
         val cfgPatched = q.patchAudioSetConfigurations(String(cfgStock, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
         val cfgLabel = Sys.label(cfgFile)
-        val cfgOut = writePayload(outDir, q.configurations.path.substringAfterLast('/'), cfgPatched, cfgLabel)
-        mounts += FeatureMount(q.configurations.path, q.configurations.stockSha256, cfgOut.path, Sys.sha256(cfgPatched), cfgLabel, q.configurations.namespaces)
+        val cfgOut = writePayload(outDir, cfgPath.substringAfterLast('/'), cfgPatched, cfgLabel)
+        mounts += FeatureMount(cfgPath, cfgStockSha, cfgOut.path, Sys.sha256(cfgPatched), cfgLabel, q.configurations.namespaces)
 
-        val scnFile = Sys.initView(q.scenarios.path)
+        val scnPath = resolveBtApexPath(q.scenarios.path)
+        val scnFile = Sys.initView(scnPath)
         val scnStock = scnFile.readBytes()
-        if (Sys.sha256(scnStock) != q.scenarios.stockSha256) throw Unsupported("${q.scenarios.path} is not the profiled build")
+        val scnStockSha = Sys.sha256(scnStock)
         val scnPatched = q.patchAudioSetScenarios(String(scnStock, Charsets.UTF_8), settings.priority).toByteArray(Charsets.UTF_8)
         val scnLabel = Sys.label(scnFile)
-        val scnOut = writePayload(outDir, q.scenarios.path.substringAfterLast('/'), scnPatched, scnLabel)
-        mounts += FeatureMount(q.scenarios.path, q.scenarios.stockSha256, scnOut.path, Sys.sha256(scnPatched), scnLabel, q.scenarios.namespaces)
+        val scnOut = writePayload(outDir, scnPath.substringAfterLast('/'), scnPatched, scnLabel)
+        mounts += FeatureMount(scnPath, scnStockSha, scnOut.path, Sys.sha256(scnPatched), scnLabel, q.scenarios.namespaces)
         return mounts
     }
 
@@ -207,11 +274,11 @@ class QleaFeature(
     override fun namespacesOf(target: String): List<String>? {
         val q = qlea ?: return null
         return when (target) {
-            q.jni.path -> q.jni.namespaces
+            q.jni.path, resolveBtApexPath(q.jni.path) -> q.jni.namespaces
             q.btao.path -> q.btao.namespaces
-            q.configurations.path -> q.configurations.namespaces
-            q.scenarios.path -> q.scenarios.namespaces
-            q.usecaseKv.path -> q.usecaseKv.namespaces
+            q.configurations.path, resolveBtApexPath(q.configurations.path) -> q.configurations.namespaces
+            q.scenarios.path, resolveBtApexPath(q.scenarios.path) -> q.scenarios.namespaces
+            q.usecaseKv.path, resolveUsecaseKvPath(q.usecaseKv.path) -> q.usecaseKv.namespaces
             else -> null
         }
     }

@@ -7,7 +7,9 @@ import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.RootFiles
+import dev.shizuka.galaxy.patch.GslAnalyzer
 import dev.shizuka.galaxy.patch.GslPatcher
+import dev.shizuka.galaxy.patch.GslProfile
 import dev.shizuka.galaxy.patch.GslProfiles
 import java.io.File
 import java.io.IOException
@@ -120,34 +122,43 @@ class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec 
     private val service = profile.audioHalService
     override val watches = listOf<Watch>(ServiceWatch(service))
 
-    private val profileFile = File(moduleDir, "profiles/${profile.id}/gsl-quality-lock.json")
+    private val profileFile = profile.file(moduleDir, "gsl-quality-lock.json")
     private val payloadFile = File(moduleDir, "native/qlock.elf")
-    private val target: String? = runCatching { JSONObject(profileFile.readText()).getString("target") }.getOrNull()
+    private val profileJson: JSONObject? = runCatching { JSONObject(profileFile.readText()) }.getOrNull()
+    private val target: String = profileJson?.optString("target")?.ifEmpty { null } ?: "/vendor/lib64/libar-gsl.so"
+    private val encoderSg: Long = profileJson?.optString("encoder_sg")?.takeIf { it.isNotEmpty() }
+        ?.let { java.lang.Long.decode(it) } ?: GslAnalyzer.DEFAULT_ENCODER_SG
+
+    private fun resolveGsl(stock: ByteArray, sha: String): GslProfile {
+        profileJson?.let { j ->
+            runCatching { GslProfiles.parse(j.toString(), sha) }.getOrNull()?.let { return it }
+        }
+        return GslAnalyzer.analyze(stock, encoderSg)
+    }
 
     override fun unsupportedReason(): String? {
-        val t = target ?: return "no quality-lock profile for this device"
         if (!payloadFile.isFile) return "native/qlock.elf is missing from the module"
-        val stock = Sys.initView(t)
-        if (!stock.isFile) return "$t not found"
-        if (Sys.mountedInInit(t)) return null // ours while applied; checked again before building
-        val sha = Sys.sha256(stock)
-        return runCatching { GslProfiles.parse(profileFile.readText(), sha) }.exceptionOrNull()?.let {
-            "$t ${sha.take(16)}… is not a profiled build"
+        val stock = Sys.initView(target)
+        if (!stock.isFile) return "$target not found"
+        if (Sys.mountedInInit(target)) return null // ours while applied; checked again before building
+        val bytes = runCatching { stock.readBytes() }.getOrElse { return "$target is unreadable" }
+        val sha = Sys.sha256(bytes)
+        return runCatching { resolveGsl(bytes, sha) }.exceptionOrNull()?.let {
+            "$target ${sha.take(16)}… cannot be analyzed: ${it.message}"
         }
     }
 
     override fun build(outDir: File): List<FeatureMount> {
-        val t = target ?: throw Unsupported("no quality-lock profile for this device")
-        if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
-        val stockFile = Sys.initView(t)
+        if (Sys.mountedInInit(target)) throw Unsupported("$target already has a mount")
+        val stockFile = Sys.initView(target)
         val stock = stockFile.readBytes()
         val stockSha = Sys.sha256(stock)
-        val gsl = runCatching { GslProfiles.parse(profileFile.readText(), stockSha) }
-            .getOrElse { throw Unsupported("$t ${stockSha.take(16)}… is not a profiled build") }
+        val gsl = runCatching { resolveGsl(stock, stockSha) }
+            .getOrElse { throw Unsupported("$target ${stockSha.take(16)}…: ${it.message}") }
         val result = GslPatcher.patch(stock, payloadFile.readBytes(), gsl)
         val label = Sys.label(stockFile)
-        val out = writePayload(outDir, t.substringAfterLast('/'), result.bytes, label)
-        return listOf(FeatureMount(t, stockSha, out.path, result.report.patchedSha256, label))
+        val out = writePayload(outDir, target.substringAfterLast('/'), result.bytes, label)
+        return listOf(FeatureMount(target, stockSha, out.path, result.report.patchedSha256, label))
     }
 
     override val restartPlan = RestartPlan(services = setOf(service))

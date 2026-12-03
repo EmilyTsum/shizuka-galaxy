@@ -39,6 +39,21 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
 
+    /** Resolves Bluetooth.apk across APEX version directories (e.g. Bluetooth@CP2A... or com.android.btservices). */
+    private fun bluetoothApkPath(fallback: String): String {
+        if (Sys.initView(fallback).isFile) return fallback
+        for (apex in listOf("/apex/com.android.bt/app", "/apex/com.android.btservices/app")) {
+            val found = Sys.initView(apex).listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("Bluetooth") }
+                ?.sortedBy { it.name }
+                ?.firstNotNullOfOrNull { dir ->
+                    File(dir, "Bluetooth.apk").takeIf { it.isFile }?.let { "$apex/${dir.name}/Bluetooth.apk" }
+                }
+            if (found != null) return found
+        }
+        return fallback
+    }
+
     override val sharedTargets: Set<String> get() = jniTarget?.let { setOf(it.path) } ?: emptySet()
 
     override fun layerOrder(target: String): Int = 20
@@ -66,14 +81,15 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         for (t in a.targets) {
             if (!File(moduleDir, "native/${t.payload}").isFile) return "native/${t.payload} is missing from the module"
         }
-        if (!File(moduleDir, "profiles/${profile.id}/${a.apk.edits}").isFile) return "${a.apk.edits} is missing from the module"
-        val files = a.targets.map { it.path to it.stockSha256 } + (a.apk.path to a.apk.stockSha256)
-        for ((path, sha) in files) {
-            val f = Sys.initView(path)
-            if (!f.isFile) return "$path not found"
-            if (Sys.mountedInInit(path)) continue // ours while applied
-            if (Sys.sha256(f) != sha) return "$path is not the profiled build"
+        if (!profile.file(moduleDir, a.apk.edits).isFile) return "${a.apk.edits} is missing from the module"
+        for (t in a.targets) {
+            val f = Sys.initView(t.path)
+            if (!f.isFile) return "${t.path} not found"
+            if (Sys.mountedInInit(t.path)) continue // ours while applied
+            if (Sys.sha256(f) != t.stockSha256) return "${t.path} is not the profiled build"
         }
+        val apkPath = bluetoothApkPath(a.apk.path)
+        if (!Sys.initView(apkPath).isFile) return "$apkPath not found"
         return null
     }
 
@@ -110,13 +126,19 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
             val out = writePayload(outDir, t.path.substringAfterLast('/'), result.bytes, label)
             mounts += FeatureMount(t.path, t.stockSha256, out.path, result.sha256, label, t.namespaces)
         }
-        val apkStock = stock(a.apk.path, a.apk.stockSha256, a.apk.namespaces)
-        val edits = DexPatcher.parse(File(moduleDir, "profiles/${profile.id}/${a.apk.edits}").readText())
+        val apkPath = bluetoothApkPath(a.apk.path)
+        for (ns in a.apk.namespaces) {
+            val pid = if (ns == FeatureMount.ZYGOTE) zygote else 1
+            if (Sys.mountedIn(pid, apkPath)) throw Unsupported("$apkPath already has a mount ($ns)")
+        }
+        val apkStock = Sys.initView(apkPath).readBytes()
+        val apkStockSha = Sys.sha256(apkStock)
+        val edits = DexPatcher.parse(profile.file(moduleDir, a.apk.edits).readText())
         val dex = DexPatcher.patch(ApkRewriter.read(apkStock, "classes.dex"), edits, File(outDir, "work"))
         val apk = ApkRewriter.rewrite(apkStock, mapOf("classes.dex" to dex))
-        val label = Sys.label(Sys.initView(a.apk.path))
-        val out = writePayload(outDir, a.apk.path.substringAfterLast('/'), apk, label)
-        mounts += FeatureMount(a.apk.path, a.apk.stockSha256, out.path, Sys.sha256(apk), label, a.apk.namespaces)
+        val label = Sys.label(Sys.initView(apkPath))
+        val out = writePayload(outDir, apkPath.substringAfterLast('/'), apk, label)
+        mounts += FeatureMount(apkPath, apkStockSha, out.path, Sys.sha256(apk), label, a.apk.namespaces)
         return mounts
     }
 
@@ -128,7 +150,8 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     override fun namespacesOf(target: String): List<String>? {
         val a = aptx ?: return null
-        return a.targets.firstOrNull { it.path == target }?.namespaces ?: a.apk.namespaces.takeIf { a.apk.path == target }
+        return a.targets.firstOrNull { it.path == target }?.namespaces
+            ?: a.apk.namespaces.takeIf { target == a.apk.path || target == bluetoothApkPath(a.apk.path) }
     }
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
