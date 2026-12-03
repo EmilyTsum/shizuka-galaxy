@@ -50,15 +50,16 @@ data class ControllerFwProfile(
 
     /**
      * The NVM to mount: [source] fitted with [stock]'s board-specific tags.
-     * Verifies [source] against the profiled releases; if [stock] matches the
-     * profiled stock NVM, also cross-checks [SourceSet.mergedNvmSha256], while
-     * allowing dynamic merging onto any valid board revision NVM.
+     * [reference] is the device's own NVM for the board [source] was made for
+     * ([nvm] target, e.g. `hmtnv20.b39`); tags where [stock] differs from it stay
+     * [stock]'s (see [QualcommNvm.mergeBoard]). Verifies [source] against the profiled
+     * releases and, when [stock] is the profiled stock NVM, the merged result too.
      */
-    fun mergeNvm(stock: ByteArray, source: ByteArray): ByteArray {
+    fun mergeNvm(stock: ByteArray, source: ByteArray, reference: ByteArray = stock): ByteArray {
         val srcSha = sha256(source)
         val matched = sources.firstOrNull { it.nvmSha256 == srcSha }
             ?: throw PatchException("${nvm.source} is not a profiled NVM")
-        val out = merge(stock, source)
+        val out = QualcommNvm.mergeBoard(stock, reference, source)
         if (sha256(stock) == nvm.stockSha256 && sha256(out) != matched.mergedNvmSha256) {
             throw PatchException("merged NVM does not match the profile")
         }

@@ -37,6 +37,50 @@ class ControllerFwProfileTest {
         assertArrayEquals(nvm(3, entry(161, 3, 0), entry(162, 1), entry(6, 1, 2), entry(45, 9), entry(45, 8)), out)
     }
 
+    @Test
+    fun keepsTheTagsWhereAnotherBoardDiffersFromTheReference() {
+        // reference board (b39) and another board (b20) differ in tag 35 and in whether tag 40 exists.
+        val reference = nvm(2, entry(6, 1), entry(35, 1), entry(161, 2), entry(220, 5))
+        val board = nvm(2, entry(6, 1), entry(35, 7), entry(40, 4), entry(161, 2), entry(220, 5))
+        val source = nvm(3, entry(35, 2), entry(161, 3), entry(162, 1), entry(220, 6))
+        val out = QualcommNvm.mergeBoard(board, reference, source)
+        // 35: board's own value; 161/162: QHS from source; 220: same on both boards, so source; 6/40: appended from board.
+        assertArrayEquals(nvm(3, entry(35, 7), entry(161, 3), entry(162, 1), entry(220, 6), entry(6, 1), entry(40, 4)), out)
+        // The reference board itself gets exactly the plain merge.
+        assertArrayEquals(QualcommNvm.merge(reference, source), QualcommNvm.mergeBoard(reference, reference, source))
+    }
+
+    /**
+     * Needs SHIZUKA_STOCK_NVM (DZIF hmtnv20.b39), SHIZUKA_SOURCE_NVM (Xiaomi 17 hmtnv20.b39) and
+     * SHIZUKA_BOARD_NVMS (other DZIF boards, e.g. hmtnv20.b20 and .b3c, separated by ':'); skipped otherwise.
+     */
+    @Test
+    fun otherBoardsKeepTheirOwnCalibration() {
+        val stock = System.getenv("SHIZUKA_STOCK_NVM")?.let(::File)
+        val source = System.getenv("SHIZUKA_SOURCE_NVM")?.let(::File)
+        val boards = System.getenv("SHIZUKA_BOARD_NVMS")?.split(':')?.map(::File).orEmpty()
+        assumeTrue("SHIZUKA_STOCK_NVM / SOURCE_NVM / BOARD_NVMS not set", stock?.isFile == true && source?.isFile == true && boards.isNotEmpty())
+        val ref = stock!!.readBytes()
+        val src = source!!.readBytes()
+        val refTags = QualcommNvm.entries(ref).associateBy { it.tag }
+        val srcTags = QualcommNvm.entries(src).associateBy { it.tag }
+        for (f in boards) {
+            val board = f.readBytes()
+            val out = QualcommNvm.entries(profile.mergeNvm(board, src, ref)).associateBy { it.tag }
+            for ((tag, e) in QualcommNvm.entries(board).associateBy { it.tag }) {
+                val differs = !(e.raw contentEquals refTags[tag]?.raw)
+                val want = when {
+                    tag == QualcommNvm.TAG_QHS_CAP || tag == QualcommNvm.TAG_QHS_ENABLE -> srcTags[tag] ?: e
+                    differs || tag !in srcTags -> e
+                    else -> srcTags.getValue(tag)
+                }
+                assertArrayEquals("${f.name} tag $tag", want.raw, out.getValue(tag).raw)
+            }
+            assertEquals(true, QualcommNvm.entries(profile.mergeNvm(board, src, ref)).any { it.tag == QualcommNvm.TAG_QHS_ENABLE })
+        }
+        assertEquals(profile.mergedNvmSha256, ControllerFwProfile.sha256(profile.mergeNvm(ref, src, ref)))
+    }
+
     @Test(expected = PatchException::class)
     fun refusesATruncatedNvm() {
         val good = nvm(2, entry(6, 1, 2))

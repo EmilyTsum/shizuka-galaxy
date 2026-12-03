@@ -42,12 +42,37 @@ object QualcommNvm {
     }
 
     /** Appends every stock entry whose tag is absent from [source], preserving stock order. */
-    fun merge(stock: ByteArray, source: ByteArray): ByteArray {
+    fun merge(stock: ByteArray, source: ByteArray): ByteArray = mergeBoard(stock, stock, source)
+
+    /**
+     * Merges [source] onto [stock], a board-revision NVM (e.g. `hmtnv20.b20`) whose
+     * sibling [reference] (e.g. `hmtnv20.b39`) is the board [source] was made for.
+     *
+     * Tags whose entries differ between [stock] and [reference] are this board's own
+     * calibration, so they keep [stock]'s entry (or stay absent if [stock] lacks them)
+     * instead of taking [source]'s. Every other tag comes from [source], and stock tags
+     * [source] lacks are appended as in [merge]. QHS tags always come from [source].
+     * With [stock] == [reference] this is exactly [merge].
+     */
+    fun mergeBoard(stock: ByteArray, reference: ByteArray, source: ByteArray): ByteArray {
         val src = entries(source)
+        val stockList = entries(stock)
+        // A tag may repeat, so compare every entry carrying it.
+        val own = stockList.groupBy { it.tag }
+        val ref = entries(reference).groupBy { it.tag }
+        fun same(a: List<Entry>?, b: List<Entry>?) =
+            a.orEmpty().size == b.orEmpty().size && a.orEmpty().zip(b.orEmpty()).all { (x, y) -> x.raw contentEquals y.raw }
+        val boardTags = (own.keys + ref.keys).filter { tag ->
+            tag != TAG_QHS_CAP && tag != TAG_QHS_ENABLE && !same(own[tag], ref[tag])
+        }.toSet()
         val have = src.map { it.tag }.toSet()
+        val written = mutableSetOf<Int>()
         val body = ByteArrayOutputStream()
-        for (e in src) body.write(e.raw)
-        for (e in entries(stock)) if (e.tag !in have) body.write(e.raw)
+        for (e in src) {
+            if (e.tag !in boardTags) body.write(e.raw)
+            else if (written.add(e.tag)) own[e.tag]?.forEach { body.write(it.raw) }
+        }
+        for (e in stockList) if (e.tag !in have) body.write(e.raw)
         val n = body.size()
         if (n >= 1 shl 24) throw PatchException("merged NVM too large")
         return byteArrayOf(source[0], n.toByte(), (n shr 8).toByte(), (n shr 16).toByte()) + body.toByteArray()

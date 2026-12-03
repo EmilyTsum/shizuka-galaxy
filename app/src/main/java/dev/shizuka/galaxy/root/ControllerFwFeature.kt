@@ -99,11 +99,13 @@ class ControllerFwFeature(
         val mounts = mutableListOf(
             FeatureMount(p.firmware.target, fwStockSha, fwOut.path, matched.firmwareSha256, fwLabel),
         )
+        // The device's NVM for the board the source was made for; other boards keep the tags where they differ from it.
+        val reference = Sys.initView(p.nvm.target).takeIf { it.isFile }?.readBytes()
         for (t in targets) {
             val nvStock = Sys.initView(t)
             if (!nvStock.isFile) continue
             val nvStockBytes = nvStock.readBytes()
-            val merged = runCatching { p.mergeNvm(nvStockBytes, nvBytes) }
+            val merged = runCatching { p.mergeNvm(nvStockBytes, nvBytes, reference ?: nvStockBytes) }
                 .getOrElse { throw Unsupported("$t: ${it.message ?: "NVM mismatch"}") }
             val nvLabel = Sys.label(nvStock)
             val nvOut = writePayload(outDir, t.substringAfterLast('/'), merged, nvLabel)
