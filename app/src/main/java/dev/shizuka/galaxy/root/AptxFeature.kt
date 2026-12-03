@@ -8,6 +8,8 @@ import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.ApkRewriter
 import dev.shizuka.galaxy.patch.AppendPatcher
+import dev.shizuka.galaxy.patch.AppendTarget
+import dev.shizuka.galaxy.patch.AptxPort
 import dev.shizuka.galaxy.patch.AptxProfile
 import dev.shizuka.galaxy.patch.DexPatcher
 import java.io.File
@@ -27,6 +29,10 @@ import org.json.JSONObject
  * Bringing it live: Bluetooth off, restart the audio HAL, stop the Bluetooth
  * process (it is forked again from zygote64 with the mounts), Bluetooth on.
  * Like every feature, after a reboot it waits until the user applies it.
+ *
+ * On the profiled build the libraries get exactly the reviewed edits. Another
+ * build of them (another Snapdragon Galaxy model, an OTA) gets the same patch
+ * moved by [AptxPort], or the feature stays unsupported if it does not match.
  */
 class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.APTX
@@ -38,6 +44,50 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     private val propsFile = File(Paths.STATE_DIR, "aptx-properties.json")
 
     private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
+
+    /** This device's path of [t]: libbluetooth_jni.so is in com.android.bt or com.android.btservices. */
+    private fun pathOf(t: AppendTarget): String {
+        if (!t.path.startsWith("/apex/com.android.bt/") || Sys.initView(t.path).isFile) return t.path
+        val alt = t.path.replace("/apex/com.android.bt/", "/apex/com.android.btservices/")
+        return if (Sys.initView(alt).isFile) alt else t.path
+    }
+
+    private val jniPath: String? get() = jniTarget?.let(::pathOf)
+
+    private fun payloadOf(t: AppendTarget) = File(moduleDir, "native/${t.payload}").readBytes()
+
+    /**
+     * The stock SHA-256 of a target and, when it is not the profiled build, whether
+     * [AptxPort] can move the patch to it (and the SHA-256 of the result).
+     */
+    private class StockCheck(val stockSha256: String, val error: String?, val portedSha256: String?)
+    private val checks = HashMap<String, StockCheck>()
+
+    private fun check(t: AppendTarget, bytes: ByteArray): StockCheck = synchronized(checks) {
+        val sha = Sys.sha256(bytes)
+        checks[t.key]?.takeIf { it.stockSha256 == sha }?.let { return it }
+        val a = aptx!!
+        val c = if (sha == t.stockSha256) {
+            StockCheck(sha, null, null)
+        } else {
+            runCatching { AptxPort.patch(bytes, payloadOf(t), t, a.metadataVa) }.fold(
+                { StockCheck(sha, null, it.sha256) },
+                { StockCheck(sha, it.message ?: "cannot port the aptX patch", null) },
+            )
+        }
+        checks[t.key] = c
+        return c
+    }
+
+    /** [check] of the stock file; zygote-only targets are never mounted in init, so init's view is stock. */
+    private fun check(t: AppendTarget): StockCheck = check(t, Sys.initView(pathOf(t)).readBytes())
+
+    /** [stock] patched: the reviewed edits on the profiled build, ported ones on any other. */
+    private fun patchTarget(t: AppendTarget, stock: ByteArray): AppendPatcher.Result {
+        val a = aptx!!
+        return if (Sys.sha256(stock) == t.stockSha256) AppendPatcher.patch(stock, payloadOf(t), t, a.metadataVa)
+        else AptxPort.patch(stock, payloadOf(t), t, a.metadataVa)
+    }
 
     /** Resolves Bluetooth.apk across APEX version directories (e.g. Bluetooth@CP2A... or com.android.btservices). */
     private fun bluetoothApkPath(fallback: String): String {
@@ -54,26 +104,31 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         return fallback
     }
 
-    override val sharedTargets: Set<String> get() = jniTarget?.let { setOf(it.path) } ?: emptySet()
+    override val sharedTargets: Set<String> get() = jniPath?.let { setOf(it) } ?: emptySet()
 
     override fun layerOrder(target: String): Int = 20
 
-    override fun sharedStockSha256(target: String): String =
-        jniTarget?.takeIf { it.path == target }?.stockSha256 ?: throw Unsupported("not a shared target: $target")
+    private fun sharedTarget(target: String): AppendTarget =
+        jniTarget?.takeIf { target == jniPath } ?: throw Unsupported("not a shared target: $target")
 
-    override fun sharedNamespaces(target: String): List<String> =
-        jniTarget?.takeIf { it.path == target }?.namespaces ?: throw Unsupported("not a shared target: $target")
+    override fun sharedStockSha256(target: String): String = check(sharedTarget(target)).stockSha256
+
+    override fun sharedNamespaces(target: String): List<String> = sharedTarget(target).namespaces
 
     override fun ownContributionSha256(target: String): String {
-        val t = jniTarget?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
-        return t.testedPatchedSha256 ?: t.payloadSha256
+        val t = sharedTarget(target)
+        return check(t).portedSha256 ?: t.testedPatchedSha256 ?: t.payloadSha256
     }
 
     override fun applySharedLayer(target: String, bytes: ByteArray): ByteArray {
         val a = aptx ?: throw Unsupported("no aptX patch for this device")
-        val t = jniTarget?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
-        val payload = File(moduleDir, "native/${t.payload}").readBytes()
-        return AppendPatcher.patch(bytes, payload, t, a.metadataVa, checkStockSha = false).bytes
+        val t = sharedTarget(target)
+        // [bytes] may already carry a lower layer (QLEA), so the profiled-build test is on the stock file.
+        if (check(t).stockSha256 == t.stockSha256) {
+            return AppendPatcher.patch(bytes, payloadOf(t), t, a.metadataVa, checkStockSha = false).bytes
+        }
+        val p = AptxPort.port(bytes, payloadOf(t), t, a.metadataVa)
+        return AppendPatcher.patch(bytes, p.payload, p.target, a.metadataVa, checkStockSha = false).bytes
     }
 
     override fun unsupportedReason(): String? {
@@ -83,10 +138,10 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         }
         if (!profile.file(moduleDir, a.apk.edits).isFile) return "${a.apk.edits} is missing from the module"
         for (t in a.targets) {
-            val f = Sys.initView(t.path)
-            if (!f.isFile) return "${t.path} not found"
-            if (Sys.mountedInInit(t.path)) continue // ours while applied
-            if (Sys.sha256(f) != t.stockSha256) return "${t.path} is not the profiled build"
+            val path = pathOf(t)
+            if (!Sys.initView(path).isFile) return "$path not found"
+            if (Sys.mountedInInit(path)) continue // ours while applied
+            check(t).error?.let { return "$path: $it" }
         }
         val apkPath = bluetoothApkPath(a.apk.path)
         if (!Sys.initView(apkPath).isFile) return "$apkPath not found"
@@ -104,27 +159,26 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         val a = aptx ?: throw Unsupported("no aptX patch for this device")
         val zygote = Sys.zygotePid() ?: throw Unsupported("zygote64 is not running")
         val mounts = mutableListOf<FeatureMount>()
-        fun stock(path: String, sha: String, namespaces: List<String>): ByteArray {
+        fun stock(path: String, namespaces: List<String>): ByteArray {
             for (ns in namespaces) {
                 val pid = if (ns == FeatureMount.ZYGOTE) zygote else 1
                 if (Sys.mountedIn(pid, path)) throw Unsupported("$path already has a mount ($ns)")
             }
-            if (FeatureMount.ZYGOTE in namespaces && Sys.sha256(Sys.view(zygote, path)) != sha) {
+            val bytes = Sys.initView(path).readBytes()
+            if (FeatureMount.ZYGOTE in namespaces && Sys.sha256(Sys.view(zygote, path)) != Sys.sha256(bytes)) {
                 throw Unsupported("$path differs between init and zygote64")
             }
-            val bytes = Sys.initView(path).readBytes()
-            if (Sys.sha256(bytes) != sha) throw Unsupported("$path is not the profiled build")
             return bytes
         }
         for (t in a.targets) {
-            if (t.path in sharedTargets) continue
-            val result = AppendPatcher.patch(
-                stock(t.path, t.stockSha256, t.namespaces),
-                File(moduleDir, "native/${t.payload}").readBytes(), t, a.metadataVa,
-            )
-            val label = Sys.label(Sys.initView(t.path))
-            val out = writePayload(outDir, t.path.substringAfterLast('/'), result.bytes, label)
-            mounts += FeatureMount(t.path, t.stockSha256, out.path, result.sha256, label, t.namespaces)
+            val path = pathOf(t)
+            if (path in sharedTargets) continue
+            val bytes = stock(path, t.namespaces)
+            check(t, bytes).error?.let { throw Unsupported("$path: $it") }
+            val result = patchTarget(t, bytes)
+            val label = Sys.label(Sys.initView(path))
+            val out = writePayload(outDir, path.substringAfterLast('/'), result.bytes, label)
+            mounts += FeatureMount(path, Sys.sha256(bytes), out.path, result.sha256, label, t.namespaces)
         }
         val apkPath = bluetoothApkPath(a.apk.path)
         for (ns in a.apk.namespaces) {
@@ -150,7 +204,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     override fun namespacesOf(target: String): List<String>? {
         val a = aptx ?: return null
-        return a.targets.firstOrNull { it.path == target }?.namespaces
+        return a.targets.firstOrNull { it.path == target || pathOf(it) == target }?.namespaces
             ?: a.apk.namespaces.takeIf { target == a.apk.path || target == bluetoothApkPath(a.apk.path) }
     }
 

@@ -23,6 +23,9 @@ import dev.shizuka.galaxy.root.LinkObserver
 import dev.shizuka.galaxy.root.StreamRestart
 import dev.shizuka.galaxy.root.Sys
 import dev.shizuka.galaxy.patch.ApkRewriter
+import dev.shizuka.galaxy.patch.AppendPatcher
+import dev.shizuka.galaxy.patch.AptxPort
+import dev.shizuka.galaxy.patch.AptxProfile
 import dev.shizuka.galaxy.patch.BtaoQleaPatcher
 import dev.shizuka.galaxy.patch.DexPatcher
 import dev.shizuka.galaxy.patch.GslAnalyzer
@@ -553,7 +556,33 @@ developer:
             }.getOrElse { "FAIL (${it.message})" }
         })
 
-        // 7. Native .so fingerprints (aptx & qlea JNI)
+        // 7. aptX targets (profiled edits, or moved by AptxPort)
+        val aptxJson = File(moduleDir, "native/aptx.json").takeIf { it.isFile }
+        val aptx = aptxJson?.let { runCatching { AptxProfile.parse(it.readText()) }.getOrNull() }
+        if (aptx == null) println("aptx         : " + if (aptxJson == null) "no aptx.json in the module" else "aptx.json is unreadable")
+        for (t in aptx?.targets.orEmpty()) {
+            val meta = aptx!!.metadataVa
+            val path = if (t.key == "jni") jniPath ?: t.path else t.path
+            println("aptx ${t.key.padEnd(8)}: " + when {
+                !Sys.initView(path).isFile -> "$path not found"
+                Sys.mountedInInit(path) -> "$path is mounted (aptX applied); turn it off to probe"
+                else -> runCatching {
+                    val bytes = Sys.initView(path).readBytes()
+                    val payload = File(moduleDir, "native/${t.payload}").readBytes()
+                    val t0 = System.nanoTime()
+                    val out = AptxPort.patch(bytes, payload, t, meta)
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    if (Sys.sha256(bytes) == t.stockSha256) {
+                        val same = out.sha256 == AppendPatcher.patch(bytes, payload, t, meta).sha256
+                        "OK (profiled build; port ${if (same) "identical" else "DIFFERS"}, ${ms} ms)"
+                    } else {
+                        "OK (ported: ${t.port?.windows?.size} windows matched, patched sha=${out.sha256.take(12)}, ${ms} ms)"
+                    }
+                }.getOrElse { "FAIL (${it.message})" }
+            })
+        }
+
+        // 8. Native .so fingerprints (aptx & qlea JNI)
         for (p in listOf(
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",

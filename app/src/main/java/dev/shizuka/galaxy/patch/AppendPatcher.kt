@@ -25,6 +25,8 @@ data class AppendTarget(
     val payload: String,
     val payloadSha256: String,
     val edits: List<ByteEdit>,
+    /** How to move this target to another build of the library ([AptxPort]), or null. */
+    val port: AptxPort.Spec? = null,
 )
 
 /**

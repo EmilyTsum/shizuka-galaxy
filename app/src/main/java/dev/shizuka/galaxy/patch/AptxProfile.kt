@@ -42,6 +42,21 @@ data class AptxProfile(
         }
         private fun strings(o: JSONObject, key: String) = o.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
 
+        private fun port(p: JSONObject): AptxPort.Spec {
+            fun range(x: JSONObject) = AptxPort.Range(x.optString("what", "lib table"), hex(x.getString("vaddr")), x.optInt("words", x.optInt("count")))
+            val windows = p.getJSONArray("windows").let { a ->
+                List(a.length()) { i ->
+                    val w = a.getJSONObject(i)
+                    SignatureMap.Window(w.getString("name"), w.getString("function"), hex(w.getString("va")), w.getString("hex"))
+                }
+            }
+            val got = p.getJSONArray("got").let { a ->
+                List(a.length()) { i -> a.getJSONObject(i).let { AptxPort.GotSlot(it.getString("name"), it.getString("symbol"), hex(it.getString("va"))) } }
+            }
+            val relocate = p.getJSONArray("relocate").let { a -> List(a.length()) { range(a.getJSONObject(it)) } }
+            return AptxPort.Spec(windows, got, relocate, p.optJSONObject("lib_table")?.let(::range))
+        }
+
         fun parse(text: String): AptxProfile {
             val j = JSONObject(text)
             require(j.getInt("schema") == 1) { "aptx.json schema" }
@@ -63,6 +78,7 @@ data class AptxProfile(
                         payload = t.getString("payload"),
                         payloadSha256 = t.getString("payload_sha256"),
                         edits = edits,
+                        port = t.optJSONObject("port")?.let(::port),
                     )
                 }
             }

@@ -31,7 +31,7 @@ class QleaJniPatcherTest {
     fun stubLeavesOnlyThroughTheLinkerAnchors() {
         val c = cave
         val external = words(c.after).withIndex().mapNotNull { (i, w) ->
-            QleaJniPatcher.target(w, c.offset + 4L * i)?.takeIf { it !in c.offset until c.offset + c.after.size }
+            A64.target(w, c.offset + 4L * i)?.takeIf { it !in c.offset until c.offset + c.after.size }
         }.toSet()
         assertEquals(linkerAnchors, external)
     }
@@ -43,17 +43,17 @@ class QleaJniPatcherTest {
             0x14000000L to 0x1234560L, 0x94000000L to 0x80000L, 0x54000001L to 0x100100L,
             0xb4000008L to 0xffff0L, 0x90000001L to 0x5ea4000L, 0x10000009L to 0x100040L, 0x37000008L to 0x100020L,
         )) {
-            val e = QleaJniPatcher.encode(w, pc, to)
-            assertEquals("0x${w.toString(16)}", to, QleaJniPatcher.target(e, pc))
-            assertEquals(w and QleaJniPatcher.pcRelMask(w)!!, e and QleaJniPatcher.pcRelMask(w)!!)
+            val e = A64.encode(w, pc, to)
+            assertEquals("0x${w.toString(16)}", to, A64.target(e, pc))
+            assertEquals(w and A64.pcRelMask(w)!!, e and A64.pcRelMask(w)!!)
         }
-        assertNull(QleaJniPatcher.target(0xd503201fL, pc))
+        assertNull(A64.target(0xd503201fL, pc))
     }
 
     @Test
     fun masksPageOffsetsAfterAdrp() {
         // adrp x1, page; ldr x1, [x1, #0xe90]; ldr x1, [x2, #0x10]
-        val m = QleaJniPatcher.masksOf(longArrayOf(0xf00049a1L, 0xf9474821L, 0xf9400841L))
+        val m = A64.masksOf(longArrayOf(0xf00049a1L, 0xf9474821L, 0xf9400841L))
         assertEquals(0x9f00001fL, m[0])
         assertEquals(0xffc003ffL, m[1])
         assertEquals(0xffffffffL, m[2])
@@ -84,11 +84,11 @@ class QleaJniPatcherTest {
         val out = QleaJniPatcher.patch(stock, profile.jni)
         val outWords = words(out.copyOfRange(c.offset, c.offset + c.after.size))
         for (i in stubWords.indices) {
-            val t = QleaJniPatcher.target(stubWords[i], c.offset + 4L * i) ?: continue
-            assertEquals(t, QleaJniPatcher.target(outWords[i], c.offset + 4L * i))
+            val t = A64.target(stubWords[i], c.offset + 4L * i) ?: continue
+            assertEquals(t, A64.target(outWords[i], c.offset + 4L * i))
             // The same word moved 0x340 bytes on, pointing at the same place.
-            val moved = QleaJniPatcher.encode(stubWords[i], c.offset + 4L * i + 0x340, t)
-            assertEquals(t, QleaJniPatcher.target(moved, c.offset + 4L * i + 0x340))
+            val moved = A64.encode(stubWords[i], c.offset + 4L * i + 0x340, t)
+            assertEquals(t, A64.target(moved, c.offset + 4L * i + 0x340))
         }
     }
 

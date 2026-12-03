@@ -7,3 +7,4 @@ local.properties
 *.jks
 .DS_Store
 .idea/
+__pycache__/

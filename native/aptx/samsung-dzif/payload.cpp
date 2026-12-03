@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "aptx_lib.h"
 #include "protocol.h"
 #include "layout.h"
 #include "settings.h"
@@ -235,7 +236,7 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
         return tramp_to_hal(out, codec);
     // Reconstruct a real HD ABI view solely for the stock converter; never mutate the live object.
     alignas(16) uint8_t view[0x1e0]{};
-    auto ctor = (void (*)(void *, int))(base() + 0x9771c0);
+    auto ctor = (void (*)(void *, int))(base() + s25_lib[s25::lib::aptx_hd_ctor]);
     ctor(view, *(int *)((uint8_t *)codec + 0x58));
     for (unsigned off = 0x60; off <= 0x160; off += 0x40) {
         memcpy(view + off, (uint8_t *)codec + off, 64);
@@ -268,7 +269,7 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     if (*(uint32_t *)(out + 0x58) != 3)
         return false;
     auto new_bytes = reinterpret_cast<void *(*)(size_t)>(
-        *reinterpret_cast<uintptr_t *>(base() + S25_MALLOC_GOT));
+        *reinterpret_cast<uintptr_t *>(base() + s25_lib[s25::lib::malloc_got]));
     auto *stream = (uint8_t *)new_bytes(S25_LATENCY_TAGGED_BYTES);
     if (!stream)
         return false;
