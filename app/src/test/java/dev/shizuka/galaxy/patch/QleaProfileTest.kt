@@ -26,7 +26,7 @@ class QleaProfileTest {
         val p = QleaProfile.parse(profileFile.readText())
         assertEquals("/apex/com.android.bt/lib64/libbluetooth_jni.so", p.jni.path)
         assertEquals("/vendor/lib64/btaudio_offload_if.so", p.btao.path)
-        assertEquals(15, p.jni.edits.size)
+        assertEquals(16, p.jni.edits.size)
         assertEquals(5, p.btao.edits.size)
         assertEquals(0x51, p.qhsHciOcf)
         assertEquals(3, p.qhsHciCommands.size)

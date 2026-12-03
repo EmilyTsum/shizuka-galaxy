@@ -7,7 +7,7 @@
       "zygote"
     ],
     "stock_sha256": "7158e06a58c8fba811b729d76c68c0c12295501d06895d0524f476fdf1caf0fe",
-    "tested_patched_sha256": "b8638a5b179abbd311f7121d6779c09f041bbfa4b1552868f9911bb6bce2cb06",
+    "tested_patched_sha256": "a5ec9518a10c914ad8f60379c68569c2eb74431492e4dcf5c54cfa6371e8cd8f",
     "edits": [
       {
         "offset": "0xd0",
@@ -78,6 +78,11 @@
         "offset": "0x586278",
         "before": "68120079880a403968320039",
         "after": "1f2003d5880a40391f2003d5"
+      },
+      {
+        "offset": "0xa025bc",
+        "before": "e0020054",
+        "after": "17000014"
       },
       {
         "offset": "0xe65200",

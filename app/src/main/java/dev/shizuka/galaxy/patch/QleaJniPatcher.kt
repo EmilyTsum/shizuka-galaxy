@@ -35,7 +35,10 @@ object QleaJniPatcher {
         SignatureMap.Window("enable_app", "_ZN9bluetooth8le_audio13client_parser4ascs19PrepareAseCtpEnableERKNSt3__16vectorINS2_10ctp_enableENS3_9allocatorIS5_EEEERNS4_IhNS6_IhEEEE", 0x5272c0L, "38286b0991000508a940a6a0cb000121eb21411f54ffff438b080318910023e8941fc27e"),
         SignatureMap.Window("inject", "_ZN12_GLOBAL__N_128LeAudioGroupStateMachineImpl26ProcessHciNotifOnCigCreateEPN9bluetooth8le_audio18LeAudioDeviceGroupEhhNSt3__16vectorItNS5_9allocatorItEEEE", 0x57addcL, "3945c2687100091f540000607100111f54000a0191002260aa1503e197ff36deaa1303e097ff37b9f94003e0"),
         SignatureMap.Window("guard", "_ZNK9bluetooth8le_audio12CodecManager17ConfigureDataPathE20hci_data_direction_thNSt3__16vectorIhNS3_9allocatorIhEEEE", 0x53350cL, "f90007f8910003e22a1403e02a1303e194000015f94003e0b40000a0"),
-        SignatureMap.Window("codec_cfg", "_ZZN12_GLOBAL__N_128LeAudioGroupStateMachineImpl37AseStateMachineProcessCodecConfiguredERN9bluetooth8le_audio13client_parser4ascs11ase_rsp_hdrEPNS2_5types3aseEPhtPNS2_18LeAudioDeviceGroupEPNS2_13LeAudioDeviceEENKUlRKNS4_33ase_codec_configured_state_paramsERNS7_17AseQosPreferencesERNS7_19AseQosConfigurationEE_clESH_SJ_SL_", 0x586260L, "6b28213f540000a2394032693400006939403a69350004897900126839400a8839003268f94002a039400681"),    )
+        SignatureMap.Window("codec_cfg", "_ZZN12_GLOBAL__N_128LeAudioGroupStateMachineImpl37AseStateMachineProcessCodecConfiguredERN9bluetooth8le_audio13client_parser4ascs11ase_rsp_hdrEPNS2_5types3aseEPhtPNS2_18LeAudioDeviceGroupEPNS2_13LeAudioDeviceEENKUlRKNS4_33ase_codec_configured_state_paramsERNS7_17AseQosPreferencesERNS7_19AseQosConfigurationEE_clESH_SJ_SL_", 0x586260L, "6b28213f540000a2394032693400006939403a69350004897900126839400a8839003268f94002a039400681"),
+        // The status-only Create CIS callback gets length 1 from this stack but asserts 2 (AOSP's length); the edit makes that b.eq a b.
+        SignatureMap.Window("cis_status", "_ZN9bluetooth3hci11iso_manager8iso_impl23on_status_establish_cisENS1_20cis_establish_paramsEPht", 0xa02590L, "12003c68aa0203f4f90007e9aa0103f5aa0003f3f9401529910403f77100091f90ffb17c9102c39cf81e83a9540002e0"),
+    )
 
     private const val CAVE_ALIGN = 0x100L
     private const val SEGMENT_ALIGN = 0x1000L
@@ -118,7 +121,7 @@ object QleaJniPatcher {
             ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(caveOff + o, nw.toInt())
         }
 
-        // 3. The sites: branches into the stub, and plain instruction replacements.
+        // 3. The sites: branches into the stub or within the library, and plain instruction replacements.
         for (e in jni.edits) {
             if (e === cave || e.offset < 0x1000) continue // program headers: done in step 1
             if (e.before.size % 4 != 0) throw PatchException("qlea.json jni edit at 0x${e.offset.toString(16)} is not whole instructions")
@@ -134,7 +137,7 @@ object QleaJniPatcher {
                 put(nPc, when {
                     t != null && t in tCave until tCave + stub.size -> A64.encode(after, nPc, t - tCave + a.caveVa)
                     t == null -> after
-                    else -> throw PatchException("site 0x${tPc.toString(16)} branches outside the stub")
+                    else -> A64.encode(after, nPc, resolve(t))
                 })
             }
         }
