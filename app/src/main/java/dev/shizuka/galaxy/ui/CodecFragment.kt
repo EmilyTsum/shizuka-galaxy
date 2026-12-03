@@ -169,11 +169,11 @@ internal class CodecFragment : ShizukaFragment() {
     // --- LE Audio ---
 
     private fun showLe(n: Now) {
-        val priority = n.qlea?.stringOrNull("priority") ?: "48k"
-        if (priority == "48k" || priority == "96k") StatusHub.lastNonGameLePriority = priority
+        val priority = n.lePriority
+        StatusHub.rememberLeFormat(priority)
         val working = Busy.LE_PRIORITY in busy
         leGameMode.isEnabled = n.running && !StatusHub.leBusy
-        if (!working) leGameMode.isChecked = priority == "lc3_ll"
+        if (!working) leGameMode.isChecked = n.leGameMode
         leGameMode.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         leCodec.isEnabled = n.running && !StatusHub.leBusy
         leCodec.offer(
@@ -189,7 +189,7 @@ internal class CodecFragment : ShizukaFragment() {
             },
             summary = if (working) getString(R.string.le_codec_working) else null,
         )
-        leFormat.isVisible = priority == "48k" || priority == "96k"
+        leFormat.isVisible = n.leUsesAptx
         leFormat.isEnabled = n.running && !StatusHub.leBusy
         leFormat.offer(listOf("48k" to getString(R.string.codec_le_48k), "96k" to getString(R.string.codec_le_96k)), priority)
         // What plays may be a fallback from what was picked.
@@ -198,16 +198,11 @@ internal class CodecFragment : ShizukaFragment() {
     }
 
     private fun setLeGameMode(enabled: Boolean) {
-        val current = now?.qlea?.stringOrNull("priority") ?: "48k"
-        if (current == "48k" || current == "96k") StatusHub.lastNonGameLePriority = current
-        val next = if (enabled) "lc3_ll" else StatusHub.lastNonGameLePriority
-        if (next == current) return
-        leGameMode.isChecked = enabled
-        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
+        if (StatusHub.toggleLeGameMode(enabled)) leGameMode.isChecked = enabled
     }
 
     private fun setLePriority(key: String) {
-        if (key == now?.qlea?.stringOrNull("priority")) return
+        if (key == now?.lePriority) return
         StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", key) { null }
     }
 

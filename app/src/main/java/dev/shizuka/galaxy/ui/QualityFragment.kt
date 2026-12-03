@@ -93,8 +93,7 @@ internal class QualityFragment : ShizukaFragment() {
         setSubtitle(n.name)
         val lockFeature = n.feature("quality_lock")
         val a2dp = n.dev != null && lockFeature?.optBoolean("available") == true
-        val lePriority = n.qlea?.stringOrNull("priority") ?: "48k"
-        val le = n.leDev != null && n.qleaOn && lePriority != "lc3" && lePriority != "lc3_ll"
+        val le = n.leDev != null && n.leUsesAptx
         nowCategory.isVisible = n.connected
         a2dpCategory.isVisible = n.running && a2dp
         a2dpFooter.isVisible = a2dpCategory.isVisible
@@ -172,7 +171,7 @@ internal class QualityFragment : ShizukaFragment() {
             if (locked) "lock" else "auto", summary = if (working) getString(R.string.mode_switching) else null)
         leLevel.isEnabled = enabled
         leLevel.setTitle(if (locked) R.string.le_quality_level else R.string.le_quality_ceiling)
-        val is96k = n.qlea?.stringOrNull("priority") == "96k"
+        val is96k = n.lePriority == "96k"
         leLevel.offer(
             if (locked) {
                 val opts = if (is96k) {

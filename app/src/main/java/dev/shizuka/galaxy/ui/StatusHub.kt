@@ -25,6 +25,9 @@ internal class Now(s: JSONObject) {
     fun phase(key: String): String = feature(key)?.optString("phase") ?: "off"
     /** aptX Adaptive LE is on and applied, so its LE settings matter. */
     val qleaOn = feature("qlea")?.let { it.optString("phase") != "off" && !it.optBoolean("pending_apply") } == true
+    val lePriority: String = qlea?.stringOrNull("priority") ?: "48k"
+    val leGameMode: Boolean = qleaOn && lePriority == "lc3_ll"
+    val leUsesAptx: Boolean = qleaOn && (lePriority == "48k" || lePriority == "96k")
     val connected = dev != null || leDev != null
     val streaming = link?.optBoolean("active") == true
     val name: String? = (dev ?: leDev)?.let { it.stringOrNull("name") ?: it.stringOrNull("address") }
@@ -66,6 +69,21 @@ internal object StatusHub {
     val leBusy get() = busy.any { it.startsWith("le-") }
     /** Last non-game LE Audio priority ("48k" or "96k"), restored when Game mode is turned off. */
     var lastNonGameLePriority: String = "48k"
+
+    /** Remembers [priority] when it is an aptX LE format, so turning Game mode off restores it. */
+    fun rememberLeFormat(priority: String) {
+        if (priority == "48k" || priority == "96k") lastNonGameLePriority = priority
+    }
+
+    /** Switches LE Audio Game mode (LC3 7.5 ms low latency) on or off; returns true if a request was sent. */
+    fun toggleLeGameMode(enabled: Boolean): Boolean {
+        val current = last?.lePriority ?: "48k"
+        rememberLeFormat(current)
+        val next = if (enabled) "lc3_ll" else lastNonGameLePriority
+        if (next == current) return false
+        request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
+        return true
+    }
 
     /** The last frame, or null before the first one and while the module cannot be reached. */
     var last: Now? = null

@@ -89,11 +89,10 @@ internal class MainFragment : ShizukaFragment() {
         for (p in listOf(codecRow, qualityRow, signalRow)) p.isVisible = n.connected
         gameModeSwitch.isVisible = n.connected && n.leDev != null && n.qleaOn
         if (gameModeSwitch.isVisible) {
-            val priority = n.qlea?.stringOrNull("priority") ?: "48k"
-            if (priority == "48k" || priority == "96k") StatusHub.lastNonGameLePriority = priority
+            StatusHub.rememberLeFormat(n.lePriority)
             val working = Busy.LE_PRIORITY in busy
             gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy
-            if (!working) gameModeSwitch.isChecked = priority == "lc3_ll"
+            if (!working) gameModeSwitch.isChecked = n.leGameMode
             gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         }
         if (n.connected) {
@@ -131,12 +130,7 @@ internal class MainFragment : ShizukaFragment() {
     }
 
     private fun setGameMode(enabled: Boolean) {
-        val current = now?.qlea?.stringOrNull("priority") ?: "48k"
-        if (current == "48k" || current == "96k") StatusHub.lastNonGameLePriority = current
-        val next = if (enabled) "lc3_ll" else StatusHub.lastNonGameLePriority
-        if (next == current) return
-        gameModeSwitch.isChecked = enabled
-        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
+        if (StatusHub.toggleLeGameMode(enabled)) gameModeSwitch.isChecked = enabled
     }
 
     private fun setStatusNotification(enabled: Boolean) {
