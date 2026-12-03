@@ -2,8 +2,10 @@
 package dev.shizuka.galaxy.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodecSwitchTest {
@@ -45,5 +47,21 @@ class CodecSwitchTest {
         assertNull(s.unsupported(hq96))
         assertNotNull(s.unsupported(CodecSwitch.Target("sbc", "hq", 44100, 16)))
         assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "bad", 48000, 24)))
+    }
+
+    @Test
+    fun detectsSameFormatModeOnlySwitches() {
+        val s = CodecSwitch(profile)
+        val curHq96 = codec(7, 96000, 24, 4096)
+        val curLl96 = codec(7, 96000, 24, 8192)
+        // HQ <-> LL at same rate & depth needs A2dpSuspended reopen.
+        assertTrue(s.isModeOnlyChange(curHq96, CodecSwitch.Target("adaptive", "ll", 96000, 24)))
+        assertTrue(s.isModeOnlyChange(curLl96, hq96))
+        // Rate change, family change, or same mode do not.
+        assertFalse(s.isModeOnlyChange(curHq96, CodecSwitch.Target("adaptive", "ll", 48000, 24)))
+        assertFalse(s.isModeOnlyChange(curHq96, hq96))
+        assertFalse(s.isModeOnlyChange(codec(12, 44100, 16, 0), CodecSwitch.Target("adaptive", "ll", 44100, 24)))
+        assertFalse(s.isModeOnlyChange(curHq96, CodecSwitch.Target("lossless", "hq", 44100, 16)))
+        assertFalse(s.isModeOnlyChange(null, hq96))
     }
 }

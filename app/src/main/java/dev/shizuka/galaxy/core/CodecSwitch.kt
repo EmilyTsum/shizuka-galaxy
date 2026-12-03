@@ -56,6 +56,22 @@ class CodecSwitch(private val profile: DeviceProfile) {
             else -> false
         }
 
+    /**
+     * True when switching from [from] to [t] changes only aptX Adaptive's mode
+     * (`codecSpecific1`, HQ <-> LL) at the same sample rate and bit depth.
+     * Bluetooth restarts its offload AIDL session into `AUDIO_STATE_STANDBY`
+     * without AudioPolicyManager reopening the A2DP output (encoding/rate/depth
+     * did not change), leaving audio silent until `A2dpSuspended` is cycled.
+     */
+    fun isModeOnlyChange(from: ActiveCodec?, t: Target): Boolean {
+        if (from == null || t.family != "adaptive") return false
+        val targetSpec1 = if (t.mode == "ll") ADAPTIVE_LL else profile.adaptiveHq
+        return from.type == profile.adaptiveType &&
+            from.sampleRateHz == t.rateHz &&
+            from.bitsPerSample == t.bits &&
+            from.specific1 != targetSpec1
+    }
+
     /** Follows a pending switch; returns the new state when it finishes now. */
     fun observe(codec: ActiveCodec?, now: Long): State? {
         if (state != State.PENDING) return null

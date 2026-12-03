@@ -64,6 +64,7 @@ object HelperMain {
     private var hookAddress: Long? = null
     private var lastConnectAttempt = Long.MIN_VALUE / 2
     private var pendingDecision: QualityLockController.Decision? = null
+    private var pendingModeOnlyRestart = false
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
     private var lastQhsHciBtPid: Int? = null
@@ -192,9 +193,21 @@ object HelperMain {
             }
             switcher.observe(codec, now)?.let {
                 pendingDecision = null
+                val needModeRestart = it == CodecSwitch.State.DONE && pendingModeOnlyRestart
+                pendingModeOnlyRestart = false
                 log("codec: switch to ${switcher.target} ${it.name.lowercase()}")
+                if (needModeRestart) {
+                    // Let sehUpdateAudioConfiguration settle, then cycle A2dpSuspended so
+                    // AudioFlinger/PAL leaves AUDIO_STATE_STANDBY and opens the new HQ/LL graph.
+                    handler.postDelayed({
+                        restartStream("codec: reopen A2DP after HQ/LL mode switch")
+                    }, 500L)
+                }
             }
-            if (switcher.state != CodecSwitch.State.PENDING) pendingDecision = null
+            if (switcher.state != CodecSwitch.State.PENDING) {
+                pendingDecision = null
+                pendingModeOnlyRestart = false
+            }
             reloadSettings()
             val decision = controller.decide(codec, settings)
             // Keep the pre-written target control line while a codec switch is in flight so
@@ -449,7 +462,9 @@ object HelperMain {
         // switch, so the HAL sees the right rate code immediately when reopening the graph
         // instead of hitting rate_mismatch and needing a second A2DP restart 3 s later.
         reloadSettings()
-        val currentAddress = runCatching { b.activeCodec()?.address }.getOrNull()
+        val currentCodec = runCatching { b.activeCodec() }.getOrNull()
+        val modeOnlySwitch = switcher.isModeOnlyChange(currentCodec, target)
+        val currentAddress = currentCodec?.address
         val targetDecision = currentAddress?.let { addr ->
             val targetType = if (family == "lossless") profile.losslessType else profile.adaptiveType
             val targetSpec1 = if (family == "adaptive") (if (mode == "ll") CodecSwitch.ADAPTIVE_LL else profile.adaptiveHq) else 0L
@@ -461,12 +476,14 @@ object HelperMain {
         return runCatching { b.selectCodec(family, mode, rate, bits) }.fold(
             {
                 pendingDecision = targetDecision
+                pendingModeOnlyRestart = modeOnlySwitch
                 switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis())
                 log("codec: asked for $family $mode $rate/$bits")
                 ok("asked Android for $family ${mode.uppercase()} $rate Hz / $bits bit")
             },
             {
                 pendingDecision = null
+                pendingModeOnlyRestart = false
                 fail("codec selection failed: ${it.message}")
             },
         )
