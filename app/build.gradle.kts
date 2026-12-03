@@ -77,6 +77,8 @@ dependencies {
     implementation(libs.smali.baksmali) {
         exclude(group = "com.beust", module = "jcommander")
     }
+    // MiniDebugInfo (.gnu_debugdata, xz) symbols for locating QLEA hook sites in other libbluetooth_jni.so builds.
+    implementation(libs.xz)
     testImplementation(libs.junit)
     // Real org.json for JVM tests (android.jar only has stubs).
     testImplementation(libs.orgjson)

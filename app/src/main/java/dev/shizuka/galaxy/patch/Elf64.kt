@@ -26,7 +26,9 @@ class Elf64(val raw: ByteArray) {
         val size: Long, val link: Int, val info: Int, val addralign: Long, val entsize: Long,
     )
 
-    data class Symbol(val name: String, val value: Long, val shndx: Int)
+    data class Symbol(val name: String, val value: Long, val shndx: Int, val size: Long = 0, val info: Int = 0) {
+        val isFunction get() = info and 0xf == STT_FUNC
+    }
     data class Rela(val offset: Long, val sym: Int, val type: Int, val addend: Long)
 
     val machine: Int
@@ -86,7 +88,7 @@ class Elf64(val raw: ByteArray) {
         val strtab = sections[table.link]
         return (0 until (table.size / SYM_SIZE).toInt()).map { i ->
             val o = (table.offset + i * SYM_SIZE).toInt()
-            Symbol(cString(strtab.offset + u32(o)), u64(o + 8), u16(o + 6))
+            Symbol(cString(strtab.offset + u32(o)), u64(o + 8), u16(o + 6), u64(o + 16), raw[o + 4].toInt() and 0xff)
         }
     }
 
@@ -117,6 +119,7 @@ class Elf64(val raw: ByteArray) {
         const val SHT_RELA = 4
         const val SHT_REL = 9
         const val EM_AARCH64 = 183
+        const val STT_FUNC = 2
         const val ET_DYN = 3
     }
 }

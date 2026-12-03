@@ -30,6 +30,7 @@ import dev.shizuka.galaxy.patch.GslPatcher
 import dev.shizuka.galaxy.patch.GslProfiles
 import dev.shizuka.galaxy.patch.PatchException
 import dev.shizuka.galaxy.patch.QualcommNvm
+import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import org.json.JSONArray
@@ -527,7 +528,32 @@ developer:
             res
         })
 
-        // 6. Native .so fingerprints (aptx & qlea JNI)
+        // 6. libbluetooth_jni.so QLEA hooks (profiled bytes, or ported by QleaJniPatcher)
+        val jniPath = listOf(
+            "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+            "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
+        ).firstOrNull { Sys.initView(it).isFile }
+        val qleaJson = profile?.file(moduleDir, "qlea.json")?.takeIf { it.isFile }
+        println("qlea jni     : " + when {
+            jniPath == null -> "libbluetooth_jni.so not found"
+            qleaJson == null -> "no qlea.json template in the module"
+            else -> runCatching {
+                val q = QleaProfile.parse(qleaJson.readText())
+                val bytes = Sys.initView(jniPath).readBytes()
+                val t0 = System.nanoTime()
+                val out = QleaJniPatcher.patch(bytes, q.jni)
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                if (Sys.sha256(bytes) == q.jni.stockSha256) {
+                    // Self-check of the port on the template build: it must give the reviewed bytes.
+                    val same = out.contentEquals(q.patchElf(q.jni, bytes))
+                    "OK (profiled build; dynamic port ${if (same) "identical" else "DIFFERS"}, ${ms} ms)"
+                } else {
+                    "OK (ported: ${QleaJniPatcher.WINDOWS.size} windows matched, patched sha=${Sys.sha256(out).take(12)}, ${ms} ms)"
+                }
+            }.getOrElse { "FAIL (${it.message})" }
+        })
+
+        // 7. Native .so fingerprints (aptx & qlea JNI)
         for (p in listOf(
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",

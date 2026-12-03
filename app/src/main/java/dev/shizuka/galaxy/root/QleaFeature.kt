@@ -12,6 +12,7 @@ import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.BtaoQleaPatcher
+import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import java.io.IOException
@@ -89,28 +90,57 @@ class QleaFeature(
         return fallback
     }
 
-    override val sharedTargets: Set<String> get() = qlea?.let { setOf(it.jni.path) } ?: emptySet()
+    /** This device's libbluetooth_jni.so path (com.android.bt or com.android.btservices APEX). */
+    private val jniPath: String? get() = qlea?.let { resolveBtApexPath(it.jni.path) }
+
+    /** Stock SHA-256 of [jniPath] and, when it is not the profiled build, whether [QleaJniPatcher] can port the hooks to it. */
+    private class JniCheck(val stockSha256: String, val error: String?, val dynamicSha256: String?)
+    @Volatile private var jniCheck: JniCheck? = null
+
+    private fun jniCheck(q: QleaProfile): JniCheck {
+        val f = Sys.initView(jniPath!!)
+        val bytes = f.readBytes()
+        val sha = Sys.sha256(bytes)
+        jniCheck?.takeIf { it.stockSha256 == sha }?.let { return it }
+        val check = if (sha == q.jni.stockSha256) {
+            JniCheck(sha, null, null)
+        } else {
+            runCatching { QleaJniPatcher.patch(bytes, q.jni) }.fold(
+                { JniCheck(sha, null, Sys.sha256(it)) },
+                { JniCheck(sha, it.message ?: "cannot port the QLEA hooks", null) },
+            )
+        }
+        jniCheck = check
+        return check
+    }
+
+    override val sharedTargets: Set<String> get() = jniPath?.let { setOf(it) } ?: emptySet()
 
     override fun layerOrder(target: String): Int = 10
 
-    override fun sharedStockSha256(target: String): String =
-        qlea?.jni?.takeIf { it.path == target }?.stockSha256 ?: throw Unsupported("not a shared target: $target")
+    override fun sharedStockSha256(target: String): String {
+        val q = qlea?.takeIf { target == jniPath } ?: throw Unsupported("not a shared target: $target")
+        return jniCheck(q).stockSha256
+    }
 
     override fun sharedNamespaces(target: String): List<String> =
-        qlea?.jni?.takeIf { it.path == target }?.namespaces ?: throw Unsupported("not a shared target: $target")
+        qlea?.jni?.takeIf { target == jniPath }?.namespaces ?: throw Unsupported("not a shared target: $target")
 
     override fun wantsSharedPatch(target: String): Boolean =
-        qlea?.jni?.path == target && settingsProvider().priority.isAptx
+        target == jniPath && settingsProvider().priority.isAptx
 
     override fun ownContributionSha256(target: String): String {
-        val j = qlea?.jni?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
-        return j.testedPatchedSha256 ?: j.stockSha256
+        val q = qlea?.takeIf { target == jniPath } ?: throw Unsupported("not a shared target: $target")
+        val c = jniCheck(q)
+        return c.dynamicSha256 ?: q.jni.testedPatchedSha256 ?: q.jni.stockSha256
     }
 
     override fun applySharedLayer(target: String, bytes: ByteArray): ByteArray {
         val q = qlea ?: throw Unsupported("no QLEA profile for this device")
-        require(target == q.jni.path) { "not a shared target: $target" }
-        return q.patchElf(q.jni, bytes, checkStockSha = false)
+        require(target == jniPath) { "not a shared target: $target" }
+        // Profiled build: the reviewed bytes. Any other build: the same hooks ported by QleaJniPatcher.
+        return if (Sys.sha256(bytes) == q.jni.stockSha256) q.patchElf(q.jni, bytes, checkStockSha = false)
+        else QleaJniPatcher.patch(bytes, q.jni)
     }
 
     override fun unsupportedReason(): String? {
@@ -120,7 +150,7 @@ class QleaFeature(
         val jniFile = Sys.initView(jniPath)
         if (!jniFile.isFile) return "$jniPath not found"
         if (Sys.mountedInInit(jniPath)) return "$jniPath is mounted in init (unmount external patch first)"
-        if (Sys.sha256(jniFile) != q.jni.stockSha256) return "$jniPath is not the profiled build"
+        jniCheck(q).error?.let { return "$jniPath: $it" }
 
         val cfgPath = resolveBtApexPath(q.configurations.path)
         val cfgFile = Sys.initView(cfgPath)
