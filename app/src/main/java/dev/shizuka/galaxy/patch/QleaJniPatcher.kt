@@ -42,7 +42,8 @@ object QleaJniPatcher {
 
     private const val CAVE_ALIGN = 0x100L
     private const val SEGMENT_ALIGN = 0x1000L
-    private const val PAGE = 0x4000L
+    private const val MIN_PAGE = 0x1000L
+    private const val MAX_PAGE = 0x4000L
     private const val NOP = 0xd503201fL
 
     class Analysis(
@@ -63,15 +64,17 @@ object QleaJniPatcher {
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("libbluetooth_jni.so has no R+X PT_LOAD")
         val rx = elf.phdrs[rxIndex]
-        if (rx.filesz != rx.memsz || (rx.vaddr - rx.offset) % PAGE != 0L) {
+        val page = rx.align.takeIf { it in MIN_PAGE..MAX_PAGE && (it and (it - 1L)) == 0L } ?: MIN_PAGE
+        if (rx.filesz != rx.memsz || (rx.vaddr - rx.offset) % page != 0L) {
             throw PatchException("libbluetooth_jni.so R+X segment has an unexpected layout")
         }
         val caveVa = alignUp(rx.vaddr + rx.filesz, CAVE_ALIGN)
         val newSize = alignUp(caveVa + caveLen - rx.vaddr, SEGMENT_ALIGN)
-        val pageEnd = alignUp(rx.vaddr + rx.memsz, PAGE)
+        val pageEnd = alignUp(rx.vaddr + rx.memsz, page)
         val caveOff = rx.offset + (caveVa - rx.vaddr)
         val nextOff = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.offset > rx.offset }.minOfOrNull { it.offset } ?: stock.size.toLong()
-        if (rx.vaddr + newSize > pageEnd || rx.offset + newSize > nextOff || rx.offset + newSize > stock.size) {
+        val nextVa = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.vaddr > rx.vaddr }.minOfOrNull { it.vaddr } ?: Long.MAX_VALUE
+        if (rx.vaddr + newSize > pageEnd || rx.vaddr + newSize > nextVa || rx.offset + newSize > nextOff || rx.offset + newSize > stock.size) {
             throw PatchException("libbluetooth_jni.so has no room for the ${caveLen}-byte QLEA stub after its code")
         }
         for (o in (rx.offset + rx.filesz) until rx.offset + newSize) {

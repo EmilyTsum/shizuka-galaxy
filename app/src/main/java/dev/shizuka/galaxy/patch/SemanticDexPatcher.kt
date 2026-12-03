@@ -166,22 +166,30 @@ object SemanticDexPatcher {
     ) { body ->
         val anchorRe = Regex("""invoke-static \{p3, ([vp]\d+)\}, Lcom/android/bluetooth/a2dp/A2dpCodecConfig;->getPrioritizedCodecType\(Landroid/bluetooth/BluetoothCodecConfig;Ljava/util/List;\)I""")
         val anchor = anchorRe.find(body) ?: throw PatchException("A2dpCodecConfig: getPrioritizedCodecType anchor not found")
+        val listReg = anchor.groupValues[1]
         // The first `if-ne ..., :cond_X` after getPrioritizedCodecType jumps to the apply path.
         val afterAnchor = body.substring(anchor.range.last + 1)
         val branchRe = Regex("""if-ne [vp]\d+, [vp]\d+, (:[a-zA-Z0-9_]+)""")
         val branch = branchRe.find(afterAnchor) ?: throw PatchException("A2dpCodecConfig: apply-path label not found")
         val targetLabel = branch.groupValues[1]
+        // Pick two local scratch registers that do not clobber the prioritized-codecs list register.
+        val localsMatch = Regex("""^\s*\.locals (\d+)""", RegexOption.MULTILINE).find(body)
+        val locals = localsMatch?.groupValues?.get(1)?.toIntOrNull() ?: 3
+        val scratch = listOf("v1", "v2", "v0", "v3").filter { it != listReg && it.removePrefix("v").toInt() < locals }
+        if (scratch.size < 2) throw PatchException("A2dpCodecConfig: insufficient scratch registers (locals=$locals, list=$listReg)")
+        val r1 = scratch[0]
+        val r2 = scratch[1]
         val insert = """invoke-virtual {p3}, Landroid/bluetooth/BluetoothCodecConfig;->getCodecType()I
 
-    move-result v1
+    move-result $r1
 
-    const/4 v2, 0x7
+    const/4 $r2, 0x7
 
-    if-eq v1, v2, $targetLabel
+    if-eq $r1, $r2, $targetLabel
 
-    const/16 v2, 0xc
+    const/16 $r2, 0xc
 
-    if-eq v1, v2, $targetLabel
+    if-eq $r1, $r2, $targetLabel
 
     """
         body.replaceRange(anchor.range.first, anchor.range.first, insert)

@@ -74,6 +74,26 @@ object DexPatcher {
         return lines.joinToString("")
     }
 
+    /** Verifies every target class in [edits] can be patched (profiled or semantic) without assembling. */
+    fun check(dex: ByteArray, edits: List<FileEdit>) {
+        val version = String(dex, 4, 3, Charsets.US_ASCII).toIntOrNull()
+        require(String(dex, 0, 4, Charsets.US_ASCII) == "dex\n" && version != null) { "not a dex file" }
+        val opcodes = Opcodes.forDexVersion(version!!)
+        val api = opcodes.api
+        val file = DexBackedDexFile(opcodes, dex)
+        val classes = file.classes.associateBy { it.type }
+        for (f in edits) {
+            val cls = classes[f.type] ?: throw PatchException("${f.type} is not in classes.dex")
+            val text = disassemble(cls, api)
+            if (AppendPatcher.sha256(text.toByteArray()) == f.beforeSha256) {
+                val patched = applyLines(text, f.edits)
+                require(AppendPatcher.sha256(patched.toByteArray()) == f.afterSha256) { "${f.path}: edit result mismatch" }
+            } else {
+                SemanticDexPatcher.patchClass(f.type, text)
+            }
+        }
+    }
+
     /** Returns the patched dex. [workDir] holds the temporary smali/dex files. */
     fun patch(dex: ByteArray, edits: List<FileEdit>, workDir: File): ByteArray {
         val version = String(dex, 4, 3, Charsets.US_ASCII).toIntOrNull()

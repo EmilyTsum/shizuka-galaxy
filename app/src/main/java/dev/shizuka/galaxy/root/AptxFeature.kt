@@ -62,6 +62,20 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
      */
     private class StockCheck(val stockSha256: String, val error: String?, val portedSha256: String?)
     private val checks = HashMap<String, StockCheck>()
+    private var apkCheck: Pair<String, String?>? = null
+
+    private fun checkApk(apkPath: String, editsFile: File): String? = synchronized(checks) {
+        val bytes = Sys.initView(apkPath).readBytes()
+        val sha = Sys.sha256(bytes)
+        apkCheck?.takeIf { it.first == sha }?.let { return it.second }
+        val err = runCatching {
+            val edits = DexPatcher.parse(editsFile.readText())
+            DexPatcher.check(ApkRewriter.read(bytes, "classes.dex"), edits)
+            null
+        }.getOrElse { it.message ?: "Bluetooth.apk cannot be patched" }
+        apkCheck = sha to err
+        return err
+    }
 
     private fun check(t: AppendTarget, bytes: ByteArray): StockCheck = synchronized(checks) {
         val sha = Sys.sha256(bytes)
@@ -145,6 +159,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         }
         val apkPath = bluetoothApkPath(a.apk.path)
         if (!Sys.initView(apkPath).isFile) return "$apkPath not found"
+        checkApk(apkPath, profile.file(moduleDir, a.apk.edits))?.let { return "$apkPath: $it" }
         return null
     }
 

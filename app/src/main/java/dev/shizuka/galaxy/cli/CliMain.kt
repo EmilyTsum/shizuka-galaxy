@@ -518,6 +518,24 @@ developer:
             "/apex/com.android.btservices/etc/bluetooth/le_audio/audio_set_scenarios.json",
         ).firstOrNull { Sys.initView(it).isFile }
         println("le audio cfg : cfg=${cfg ?: "missing"}, scn=${scn ?: "missing"}")
+        val kvXml = if (Sys.initView("/vendor/etc/usecaseKvManager.xml").isFile) {
+            "/vendor/etc/usecaseKvManager.xml"
+        } else {
+            Sys.initView("/vendor/etc/audio").listFiles()?.sortedBy { it.name }
+                ?.firstOrNull { it.isDirectory && File(it, "usecaseKvManager.xml").isFile }
+                ?.let { "/vendor/etc/audio/${it.name}/usecaseKvManager.xml" }
+        }
+        val qleaXmlTemplate = profile?.file(moduleDir, "qlea.json")?.takeIf { it.isFile }
+            ?.let { runCatching { QleaProfile.parse(it.readText()) }.getOrNull() }
+        println("usecase kv   : " + when {
+            kvXml == null -> "missing usecaseKvManager.xml"
+            Sys.mountedInInit(kvXml) -> "$kvXml mounted (already active)"
+            qleaXmlTemplate == null -> "$kvXml (no qlea.json template)"
+            else -> runCatching {
+                qleaXmlTemplate.patchUsecaseKvManager(Sys.initView(kvXml).readText())
+                "OK ($kvXml)"
+            }.getOrElse { "FAIL ($kvXml: ${it.message})" }
+        })
 
         // 5. Bluetooth.apk (semantic smali)
         val apkPath = listOf("/apex/com.android.bt/app", "/apex/com.android.btservices/app").firstNotNullOfOrNull { apex ->

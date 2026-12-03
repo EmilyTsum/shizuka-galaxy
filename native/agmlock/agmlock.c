@@ -16,13 +16,16 @@
  * Exit 0 if applied to an active aptX session, non-zero otherwise.
  */
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define CARD_DEFS_PATH "/vendor/etc/card-defs.xml"
+#define AUDIO_ETC_DIR "/vendor/etc/audio"
 #define AGM_CLIENT_LIB "/vendor/lib64/libagmclient.so"
 #define MAX_XML_BYTES (512u * 1024u)
 #define MAX_SESSIONS 256u
@@ -130,7 +133,24 @@ int main(int argc, char **argv)
     uint32_t sessions[MAX_SESSIONS];
     size_t count = parse_card_defs(CARD_DEFS_PATH, sessions);
     if (count == 0) {
-        fprintf(stderr, "no AGM sessions found in %s\n", CARD_DEFS_PATH);
+        DIR *d = opendir(AUDIO_ETC_DIR);
+        if (d) {
+            struct dirent *de;
+            char alt[PATH_MAX];
+            while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.')
+                    continue;
+                if (snprintf(alt, sizeof(alt), "%s/%s/card-defs.xml", AUDIO_ETC_DIR, de->d_name) < (int)sizeof(alt)) {
+                    count = parse_card_defs(alt, sessions);
+                    if (count > 0)
+                        break;
+                }
+            }
+            closedir(d);
+        }
+    }
+    if (count == 0) {
+        fprintf(stderr, "no AGM sessions found in %s or %s/*/card-defs.xml\n", CARD_DEFS_PATH, AUDIO_ETC_DIR);
         return 3;
     }
 

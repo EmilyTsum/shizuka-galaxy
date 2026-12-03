@@ -20,7 +20,8 @@ import java.nio.ByteOrder
  * existing 16 KB page, requiring no new program header).
  */
 object BtaoQleaPatcher {
-    private const val PAGE = 0x4000L
+    private const val MIN_PAGE = 0x1000L
+    private const val MAX_PAGE = 0x4000L
     private const val STUB_BYTES = 248
 
     data class Sites(
@@ -105,10 +106,13 @@ object BtaoQleaPatcher {
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("btaudio_offload_if.so has no RX PT_LOAD segment")
         val rx = elf.phdrs[rxIndex]
+        val page = rx.align.takeIf { it in MIN_PAGE..MAX_PAGE && (it and (it - 1L)) == 0L } ?: MIN_PAGE
         val caveVa = (rx.vaddr + rx.filesz + 63L) and 63L.inv()
         val caveFileOff = (rx.offset + (caveVa - rx.vaddr)).toInt()
-        val pageEnd = ((rx.vaddr + rx.memsz + PAGE - 1) / PAGE) * PAGE
-        if (caveVa + STUB_BYTES > pageEnd || caveFileOff + STUB_BYTES > stock.size) {
+        val pageEnd = ((rx.vaddr + rx.memsz + page - 1) / page) * page
+        val nextOff = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.offset > rx.offset }.minOfOrNull { it.offset } ?: stock.size.toLong()
+        val nextVa = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.vaddr > rx.vaddr }.minOfOrNull { it.vaddr } ?: Long.MAX_VALUE
+        if (caveVa + STUB_BYTES > pageEnd || caveVa + STUB_BYTES > nextVa || caveFileOff + STUB_BYTES > nextOff || caveFileOff + STUB_BYTES > stock.size) {
             throw PatchException("RX page slack too small for QLEA hook stub")
         }
         for (i in 0 until STUB_BYTES) {
