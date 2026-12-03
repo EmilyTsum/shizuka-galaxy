@@ -15,6 +15,7 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
 done
 
 exec >>"$STATE/helper.log" 2>&1
+echo "$(date +%s)000 service.sh: module build $(sed -n 's/^build=//p' "$MODDIR/module.prop")"
 
 # The app (design #4) is the same APK the helper runs from. Install it when it
 # is missing or when the module brought a different APK; the installer cannot

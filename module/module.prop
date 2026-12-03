@@ -2,5 +2,6 @@ id=shizuka_galaxy
 name=Shizuka
 version=@VERSION@
 versionCode=@VERSION_CODE@
+build=@BUILD@
 author=EmilyTsum
 description=aptX Adaptive / Lossless and encoder quality lock for Snapdragon Galaxy

@@ -40,6 +40,20 @@ tools/build-module.sh
 
 `out/shizuka-galaxy-<version>.zip` ができます。Android SDK の場所は `local.properties` の `sdk.dir` か `ANDROID_HOME` で指定します。
 
+### 開発中の実機への反映
+
+モジュールを一度入れた端末には、再起動なしで次のように反映します。
+
+```bash
+tools/deploy-dev.sh
+```
+
+ZIP をビルドしてモジュールのフォルダを丸ごと置き換え、アプリを入れ、helper を再起動します。
+
+アプリだけを `adb install` したり、`shizuka.apk` や `native/` を手でモジュールにコピーしたりしないでください。次の起動で `service.sh` がモジュール側の APK を入れ直します。また、root マネージャーで ZIP を入れて再起動を待っている間は、その ZIP が次の起動でモジュールを丸ごと置き換えます。`deploy-dev.sh` はこの再起動待ちの ZIP も消します。
+
+`shizuka status` の `module` 行には、ビルド元のコミットと日時が出ます。再起動待ちの ZIP がある間は警告も出ます。
+
 ## ライセンス
 
 GPL-3.0-or-later（[LICENSE](LICENSE)）。OneUI デザインライブラリ（OneUIProject）は MIT / Apache-2.0 です。

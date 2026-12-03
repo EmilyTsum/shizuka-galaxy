@@ -129,9 +129,12 @@ developer:
             s.moduleEnabled -> s.moduleVersion
             else -> "${s.moduleVersion} (disabled)"
         }
-        println("module   : $module")
+        println("module   : $module" + (s.moduleBuild?.let { " (build $it)" } ?: ""))
         println("helper   : ${if (s.helperRunning) "running" else "stopped"}")
         if (s.oldModulePresent) println("warning  : old module s25_aptx_adaptive is still installed")
+        if (s.updatePending) {
+            println("warning  : a flashed module (build ${s.pendingBuild ?: "unknown"}) replaces this one at the next reboot")
+        }
         if (h == null) return 0
         val dev = h.optJSONObject("device")
         val qleaObj = h.optJSONObject("qlea")
