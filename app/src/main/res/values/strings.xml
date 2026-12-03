@@ -6,10 +6,14 @@
     <string name="status_not_installed">not installed</string>
     <string name="status_old_module">The old module (s25_aptx_adaptive) is still installed. Remove it and reboot.</string>
 
+    <!-- Status -->
     <string name="section_now">Status</string>
     <string name="now_device">Bluetooth audio</string>
     <string name="now_no_device">No Bluetooth audio device</string>
-    <string name="now_mode">Mode</string>
+    <string name="now_le_audio">LE Audio</string>
+    <string name="now_qlea">aptX Adaptive LE · %1$s kHz</string>
+    <string name="codec_unknown">Codec %1$d</string>
+    <string name="now_codec">Codec</string>
     <string name="mode_hq">aptX Adaptive HQ · %1$s kHz / %2$d bit</string>
     <string name="mode_ll">aptX Adaptive LL · %1$s kHz / %2$d bit</string>
     <string name="mode_lossless">aptX Lossless · %1$s kHz / %2$d bit</string>
@@ -17,14 +21,35 @@
     <string name="mode_switching">Switching…</string>
     <string name="mode_switching_to">Switching to %1$s…</string>
     <string name="mode_switch_failed">Could not switch to %1$s</string>
-    <string name="now_helper">Module</string>
-    <string name="helper_running">%1$s · helper running</string>
-    <string name="helper_stopped">%1$s · helper stopped</string>
-    <string name="helper_stopped_short">Helper stopped</string>
-    <string name="codec_unknown">Codec %1$d</string>
+    <string name="le_codec_title">Codec · restarts Bluetooth</string>
+    <string name="le_codec_48k">aptX Adaptive LE · 48 kHz Lossless</string>
+    <string name="le_codec_48k_note">Recommended. Falls back to 96 kHz HQ, then LC3</string>
+    <string name="le_codec_96k">aptX Adaptive LE · 96 kHz HQ</string>
+    <string name="le_codec_96k_note">High resolution, not lossless. Falls back to 48 kHz, then LC3</string>
+    <string name="le_codec_lc3">LC3 (standard)</string>
+    <string name="le_codec_lc3_note">For comparison: does not use aptX</string>
+    <string name="le_codec_working">Restarting Bluetooth…</string>
+    <string name="now_connection">Connection</string>
+    <string name="connection_le">LE Audio</string>
+    <string name="connection_le_note">aptX Adaptive LE. Also repairs the connection policy</string>
+    <string name="connection_a2dp">A2DP (Classic)</string>
+    <string name="connection_a2dp_note">aptX Adaptive and aptX Lossless</string>
+    <string name="connection_a2dp_stock_note">Stock codecs only. Turn on aptX Adaptive under Features</string>
+    <string name="now_quality">Quality</string>
+    <string name="quality_lock_line">Quality lock: %1$s</string>
+    <string name="quality_setting_line">Quality setting: %1$s</string>
+    <string name="quality_no_device">No Bluetooth audio device</string>
+    <string name="quality_reading">Reading the encoder…</string>
+    <string name="quality_idle">Not streaming</string>
+    <string name="quality_level">Level %1$d</string>
+    <string name="quality_level_lossless">Level %1$d · Lossless</string>
+    <string name="quality_level_locked">Level %1$d (locked)</string>
+    <string name="quality_level_unknown">Level unknown</string>
+    <string name="kbps">%1$d kbps</string>
 
+    <!-- What the quality lock does now (Classic) -->
     <string name="lock_unknown">Unknown</string>
-    <string name="lock_feature_off">Off (the feature is not enabled)</string>
+    <string name="lock_feature_off">Off (the feature is not on)</string>
     <string name="lock_not_lockable">Not used with this codec</string>
     <string name="lock_off_for_mode">Off for %1$s</string>
     <string name="lock_no_hook">Level %1$d · the audio HAL has not loaded the hook</string>
@@ -35,56 +60,7 @@
     <string name="lock_details">Quality lock details</string>
     <string name="lock_counts">Applied %1$d · rate mismatches %2$d · stream reopens %3$d</string>
 
-    <string name="section_features">Features</string>
-    <string name="feature_quality_lock">Quality lock</string>
-    <string name="feature_quality_lock_summary">Keeps the encoder at a fixed quality level instead of letting it step down</string>
-    <string name="feature_aptx">aptX Adaptive</string>
-    <string name="feature_aptx_summary">aptX Adaptive up to 96 kHz / 24 bit, and aptX Lossless</string>
-    <string name="feature_controller_fw">Controller firmware</string>
-    <string name="feature_controller_fw_summary">Newer Bluetooth controller firmware from another phone with the same chip: steadier aptX Adaptive when the quality level changes, and QHS on</string>
-    <string name="feature_qlea">aptX Adaptive LE (QLEA)</string>
-    <string name="feature_qlea_summary">48 kHz Lossless 24-bit and 96 kHz HQ over LE Audio with hardware IMCL feedback (requires controller firmware)</string>
-    <string name="feature_qhs">QHS</string>
-    <string name="feature_qhs_summary">High-speed Bluetooth link on the controller, needed for steady Lossless</string>
-    <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>
-    <string name="feature_pending">On · not applied since the phone started (Apply now)</string>
-    <string name="feature_unsupported">Not available: %1$s</string>
-    <string name="trial_row_title">Keep %1$s?</string>
-    <string name="trial_row_summary">Undone automatically in %1$d:%2$02d unless you keep it</string>
-    <string name="toggle_on_title">Turn on %1$s?</string>
-    <string name="toggle_off_title">Turn off %1$s?</string>
-    <string name="toggle_on_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect. The first time, it runs as a trial: keep it if the sound is fine, or it is undone automatically.</string>
-    <string name="toggle_off_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect.</string>
-    <string name="toggle_on">Turn on</string>
-    <string name="toggle_off">Turn off</string>
-
-    <string name="section_levels">Quality lock levels</string>
-    <string name="section_levels_for">Quality lock levels · %1$s</string>
-    <string name="level_hq96">aptX Adaptive 96 kHz</string>
-    <string name="level_hq48">aptX Adaptive 48 kHz</string>
-    <string name="level_lossless">aptX Lossless</string>
-    <string name="level_off">Off</string>
-    <string name="level_n">Level %1$d</string>
-    <string name="levels_footer">Per earbuds and mode. Higher levels hold a higher bitrate; 5 is the highest. Off lets the encoder adapt as usual. Changes apply right away, also during playback.</string>
-    <string name="level_failed">Could not save the level</string>
-
-    <string name="trial_channel">Feature trials</string>
-    <string name="trial_title">Trying %1$s</string>
-    <string name="trial_text">Play something. If the sound is fine, keep it. Otherwise it is undone automatically.</string>
-    <string name="trial_confirm">Sound is fine, keep it</string>
-    <string name="trial_rollback">Undo now</string>
-    <string name="trial_confirmed">%1$s is on</string>
-    <string name="trial_rolled_back">%1$s was undone</string>
-    <string name="now_quality">Quality</string>
-    <string name="quality_lock_line">Quality lock: %1$s</string>
-    <string name="quality_no_device">No Bluetooth audio device</string>
-    <string name="quality_reading">Reading the encoder…</string>
-    <string name="quality_idle">Not streaming</string>
-    <string name="quality_level">Level %1$d</string>
-    <string name="quality_level_lossless">Level %1$d · Lossless</string>
-    <string name="quality_level_locked">Level %1$d (locked)</string>
-    <string name="quality_level_unknown">Level unknown</string>
-    <string name="kbps">%1$d kbps</string>
+    <!-- Signal -->
     <string name="section_link">Signal and bitrate</string>
     <string name="link_now">Now</string>
     <string name="link_rssi">RSSI %1$d dBm</string>
@@ -95,6 +71,7 @@
     <string name="link_wifi">2.4 GHz Wi-Fi is active</string>
     <string name="link_graph_rssi">RSSI (dBm)</string>
     <string name="link_graph_bitrate">Bitrate (kbps) · dashed: target</string>
+    <string name="link_graph_bitrate_le">Bitrate (kbps)</string>
     <string name="link_graph_lost">Lost packets (per second, both earbuds)</string>
     <string name="link_qhs">QHS %1$d</string>
     <string name="link_ears">L %1$s / R %2$s</string>
@@ -102,34 +79,90 @@
     <string name="link_bitrate_payload">Encoder output %1$d kbps (%2$d bytes per packet)</string>
     <string name="link_retransmit">Retransmits (long-term) %1$s %%</string>
     <string name="link_lost">Lost %1$s per second (total %2$d)</string>
-    <string name="status_lost">Lost %1$.1f/s</string>
-    <string name="status_notify_channel">Playback status</string>
-    <string name="status_notify_title">Show notification while playing</string>
-    <string name="status_notify_summary">Silent ongoing notification with codec, level, bitrate and RSSI during playback only</string>
+
+    <!-- Quality lock levels -->
+    <string name="section_levels">Quality lock</string>
+    <string name="section_levels_for">Quality lock · %1$s</string>
+    <string name="level_hq96">aptX Adaptive 96 kHz</string>
+    <string name="level_hq48">aptX Adaptive 48 kHz</string>
+    <string name="level_lossless">aptX Lossless</string>
+    <string name="level_off">Off</string>
+    <string name="level_n">Level %1$d</string>
+    <string name="levels_footer">For these earbuds, per mode. Higher levels hold a higher bitrate; 5 is the highest. Off lets the encoder adapt as usual. Changes apply right away, also during playback.</string>
+    <string name="levels_footer_le">For LE Audio. A change during playback restarts the stream for a moment and applies at once. A lock holds the bitrate even when the signal gets weak, which can cause dropouts.</string>
+    <string name="level_failed">Could not save the level</string>
+    <string name="level_le">aptX Adaptive LE</string>
+    <string name="le_quality_auto6">Adaptive, up to QHS 6</string>
+    <string name="le_quality_auto6_note">Climbs to 2.1 Mbps when the signal allows</string>
+    <string name="le_quality_auto5">Adaptive, up to QHS 5</string>
+    <string name="le_quality_auto5_note">Recommended. Starts at QHS 5 and steps down when the signal gets weak</string>
+    <string name="le_quality_lock5">Locked at QHS 5</string>
+    <string name="le_quality_lock5_note">Lossless 1,740 kbps at 48 kHz</string>
+    <string name="le_quality_lock4">Locked at QHS 4</string>
+    <string name="le_quality_lock4_note">Lossless 1,390 kbps at 48 kHz</string>
+    <string name="le_quality_lock3">Locked at QHS 3</string>
+    <string name="le_quality_lock3_note">Not lossless. For weak signals</string>
+    <string name="le_quality_applied">Applied</string>
+    <string name="le_quality_next">Applies when playback starts</string>
+
+    <!-- Features -->
+    <string name="section_features">Features</string>
+    <string name="feature_quality_lock">Quality lock</string>
+    <string name="feature_quality_lock_summary">Keeps aptX Adaptive at a fixed quality level instead of letting it step down</string>
+    <string name="feature_aptx">aptX Adaptive</string>
+    <string name="feature_aptx_summary">aptX Adaptive up to 96 kHz / 24 bit, and aptX Lossless</string>
+    <string name="feature_controller_fw">Controller firmware</string>
+    <string name="feature_controller_fw_summary">Newer Bluetooth firmware for the same chip: fewer dropouts when the quality level changes, and QHS</string>
+    <string name="feature_qlea">aptX Adaptive LE</string>
+    <string name="feature_qlea_summary">aptX Adaptive over LE Audio: 48 kHz Lossless and 96 kHz. Needs the controller firmware</string>
+    <string name="feature_qhs">QHS</string>
+    <string name="feature_qhs_summary">High-speed Bluetooth link, needed for steady Lossless</string>
+    <string name="feature_working">Applying… Bluetooth audio restarts for a few seconds</string>
+    <string name="feature_pending">On · not applied since the phone started (Apply now)</string>
+    <string name="feature_unsupported">Not available: %1$s</string>
+    <string name="feature_note">%1$s · %2$s</string>
+    <string name="feature_on_done">%1$s is on</string>
+    <string name="feature_off_done">%1$s is off</string>
+    <string name="feature_trial_started">%1$s is on as a trial. Keep it if the sound is fine.</string>
+    <string name="request_failed">Failed: %1$s</string>
+    <string name="trial_row_title">Keep %1$s?</string>
+    <string name="trial_row_summary">Undone automatically in %1$d:%2$02d unless you keep it</string>
+    <string name="toggle_on_title">Turn on %1$s?</string>
+    <string name="toggle_off_title">Turn off %1$s?</string>
+    <string name="toggle_on_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect. The first time, it runs as a trial: keep it if the sound is fine, or it is undone automatically.</string>
+    <string name="toggle_off_message">Bluetooth audio restarts for a few seconds and earbuds may need to reconnect.</string>
+    <string name="toggle_on">Turn on</string>
+    <string name="toggle_off">Turn off</string>
     <string name="apply_row">Apply now</string>
     <string name="apply_row_summary">On but not applied since the phone started: %1$s. Bluetooth audio stops for a few seconds.</string>
+
+    <!-- Notifications -->
+    <string name="trial_channel">Feature trials</string>
+    <string name="trial_title">Trying %1$s</string>
+    <string name="trial_text">Play something. If the sound is fine, keep it. Otherwise it is undone automatically.</string>
+    <string name="trial_confirm">Sound is fine, keep it</string>
+    <string name="trial_rollback">Undo now</string>
+    <string name="trial_confirmed">%1$s is on</string>
+    <string name="trial_rolled_back">%1$s was undone</string>
     <string name="apply_title">Shizuka is ready to apply</string>
     <string name="apply_text">%1$s are on but not applied since the phone started. Applying restarts Bluetooth audio once.</string>
     <string name="apply_button">Apply</string>
     <string name="apply_working">Applying… Bluetooth audio restarts for a few seconds</string>
     <string name="apply_done">Applied</string>
     <string name="apply_failed">Some features could not be applied</string>
+    <string name="status_lost">Lost %1$.1f/s</string>
+    <string name="status_notify_channel">Playback status</string>
 
-    <string name="section_qlea">aptX Adaptive LE (QLEA)</string>
-    <string name="qlea_priority_title">LE Audio codec priority</string>
-    <string name="qlea_priority_48k">48 kHz Lossless first (48k → 96k → LC3)</string>
-    <string name="qlea_priority_96k">96 kHz HQ first (96k → 48k → LC3)</string>
-    <string name="qlea_priority_lc3">LC3 first (stock comparison)</string>
-    <string name="qlea_qhs_title">QHS link ceiling</string>
-    <string name="qlea_qhs_5">QHS 5 stable (recommended · 1,740 kbps)</string>
-    <string name="qlea_qhs_6_adaptive">QHS 6 adaptive (up to 2.1 Mbps via IMCL)</string>
-    <string name="qlea_qhs_4">QHS 4 cap (1,390 kbps)</string>
-    <string name="qlea_qhs_3">QHS 3 cap (1,032 kbps)</string>
-    <string name="qlea_transport_title">Switch LE Audio / A2DP policy</string>
-    <string name="qlea_transport_summary_le">%1$s · connected over LE Audio (tap to switch or repair)</string>
-    <string name="qlea_transport_summary_a2dp">%1$s · connected over A2DP (tap to switch to LE Audio)</string>
-    <string name="qlea_transport_none">No connected Bluetooth audio device</string>
-    <string name="qlea_transport_prefer_le">Prefer LE Audio (repair policy)</string>
-    <string name="qlea_transport_prefer_a2dp">Prefer A2DP (Classic)</string>
-    <string name="now_le_audio">LE Audio (%1$s)</string>
+    <!-- App -->
+    <string name="section_app">App</string>
+    <string name="status_notify_title">Show notification while playing</string>
+    <string name="status_notify_summary">Codec, level, bitrate and RSSI in a silent notification, during playback only</string>
+    <string name="now_helper">Module</string>
+    <string name="helper_running">%1$s · helper running</string>
+    <string name="helper_stopped">%1$s · helper stopped</string>
+    <string name="helper_stopped_short">Helper stopped</string>
+
+    <!-- Quick settings tile -->
+    <string name="tile_label">LE Audio</string>
+    <string name="tile_no_device">Not connected</string>
 </resources>

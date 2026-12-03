@@ -70,14 +70,7 @@ class TrialReceiver : BroadcastReceiver() {
         manager(context).notify(feature.hashCode(), started(context, feature, deadline))
     }
 
-    fun label(context: Context, feature: String) = when (feature) {
-        "quality_lock" -> context.getString(R.string.feature_quality_lock)
-        "aptx" -> context.getString(R.string.feature_aptx)
-        "qhs" -> context.getString(R.string.feature_qhs)
-        "controller_fw" -> context.getString(R.string.feature_controller_fw)
-        "qlea" -> context.getString(R.string.feature_qlea)
-        else -> feature
-    }
+    private fun label(context: Context, feature: String) = FeatureLabels.title(context, feature)
 
     private fun applyAvailable(context: Context, features: List<String>): Notification {
         val text = context.getString(R.string.apply_text, features.joinToString(" / ") { label(context, it) })
@@ -115,7 +108,7 @@ class TrialReceiver : BroadcastReceiver() {
         manager(context).notify(APPLY_ID + 1, Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(if (ok) R.string.apply_done else R.string.apply_failed))
-            .apply { if (!ok) setContentText(message).setStyle(Notification.BigTextStyle().bigText(message)) }
+            .apply { if (!ok) FeatureLabels.humanize(context, message).let { setContentText(it).setStyle(Notification.BigTextStyle().bigText(it)) } }
             .setAutoCancel(true)
             .setTimeoutAfter(if (ok) 15_000 else 120_000)
             .build())
@@ -152,7 +145,7 @@ class TrialReceiver : BroadcastReceiver() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(
                 if (confirmed) R.string.trial_confirmed else R.string.trial_rolled_back, label(context, feature)))
-            .apply { if (!confirmed && !note.isNullOrEmpty()) setContentText(note) }
+            .apply { if (!confirmed && !note.isNullOrEmpty()) setContentText(FeatureLabels.humanize(context, note)) }
             .setAutoCancel(true)
             .setTimeoutAfter(60_000)
             .build()

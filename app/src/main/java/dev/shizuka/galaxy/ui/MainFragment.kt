@@ -4,6 +4,12 @@ package dev.shizuka.galaxy.ui
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.format.DateUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -11,14 +17,26 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.booleanOrNull
+import dev.shizuka.galaxy.core.intOrNull
+import dev.shizuka.galaxy.core.longOrNull
+import dev.shizuka.galaxy.core.numbers
+import dev.shizuka.galaxy.core.stringOrNull
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
- * The main screen (design #10): what is playing and whether the quality lock
- * really took effect, the features with their trials, and the lock levels of
- * the active earbuds. Everything goes through the `shizuka` CLI as root
- * ([RootShell]); the screen streams status updates from it while visible.
+ * The main screen (design #10), top to bottom:
+ * - Status: the earbuds, the codec (tap to choose: A2DP formats, or the LE Audio
+ *   codec), the connection (LE Audio / A2DP, when aptX Adaptive LE is on), and
+ *   the encoder's quality now with what the quality lock does.
+ * - Signal and bitrate while streaming, with 20 s graphs.
+ * - Quality lock for the connected earbuds: per mode over A2DP, the QHS range over LE Audio.
+ * - Features with their trials, and "Apply now" after a reboot.
+ * - App: the playback notification and the module.
+ *
+ * Everything goes through the `shizuka` CLI as root ([RootShell]); the
+ * screen streams status updates from it while visible.
  */
 class MainFragment : PreferenceFragmentCompat() {
     private val io = Executors.newSingleThreadExecutor()
@@ -28,131 +46,107 @@ class MainFragment : PreferenceFragmentCompat() {
     @Volatile private var watchThread: Thread? = null
 
     private lateinit var device: Preference
-    private lateinit var mode: Preference
+    private lateinit var codecRow: Preference
     private lateinit var quality: Preference
-    private lateinit var notifySwitch: SwitchPreferenceCompat
-    private lateinit var helper: Preference
     private lateinit var linkCategory: PreferenceCategory
     private lateinit var linkNow: Preference
     private lateinit var linkGraph: LinkGraphPreference
+    private lateinit var levelCategory: PreferenceCategory
+    private val levels = mutableMapOf<String, SeekBarPreference>()
+    private lateinit var leQualityRow: Preference
+    private lateinit var levelsFooter: Preference
     private lateinit var featureCategory: PreferenceCategory
     private lateinit var applyRow: Preference
-    private var applyBusy = false
-    private lateinit var qleaCategory: PreferenceCategory
-    private lateinit var qleaPriorityRow: Preference
-    private lateinit var qleaQhsRow: Preference
-    private lateinit var qleaTransportRow: Preference
-    private var qleaBusy = false
-    private lateinit var levelCategory: PreferenceCategory
     private val switches = mutableMapOf<String, SwitchPreferenceCompat>()
     private val trialRows = mutableMapOf<String, Preference>()
-    private val levels = mutableMapOf<String, SeekBarPreference>()
+    private lateinit var appCategory: PreferenceCategory
+    private lateinit var notifySwitch: SwitchPreferenceCompat
+    private lateinit var helper: Preference
 
-    /** Features with a request in flight; their switches stay disabled. */
+    /** Requests in flight (see [Busy]); their rows stay disabled until the answer. */
     private val busy = mutableSetOf<String>()
-    private var notifyBusy = false
+    private var now: Now? = null
     private var lockAddress: String? = null
     private var lockSettings = JSONObject()
-    private var lastHelperStatus: JSONObject? = null
-    private var lastDevice: JSONObject? = null
-    private var lastLeDevice: JSONObject? = null
-    private var lastQleaPriority: String = "48k"
-    private var lastQleaQhs: String = "qhs5"
     private var reportedSwitch = 0L
 
-    /** A codec and format the picker offers; [family]/[codecMode] are the CLI's words. */
+    private object Busy {
+        const val APPLY = "apply"
+        const val NOTIFY = "notify"
+        const val CODEC = "codec"
+        const val LE_PRIORITY = "le-priority"
+        const val LE_QUALITY = "le-quality"
+        const val LE_CONNECTION = "le-connection"
+        fun feature(key: String) = "feature-$key"
+    }
+
+    private val leBusy get() = busy.any { it.startsWith("le-") }
+
+    /** One status frame from the CLI, read once. */
+    private class Now(s: JSONObject) {
+        val running = s.optBoolean("helper_running")
+        val moduleVersion: String? = s.stringOrNull("module_version")
+        val oldModule = s.optBoolean("old_module_present")
+        val h: JSONObject? = s.optJSONObject("helper_status")
+        /** The active A2DP device; when there is one, it is what plays. */
+        val dev: JSONObject? = h?.optJSONObject("device")
+        val qlea: JSONObject? = h?.optJSONObject("qlea")
+        /** The active LE Audio device, when no A2DP device is active. */
+        val leDev: JSONObject? = qlea?.optJSONObject("le_device")?.takeIf { dev == null }
+        val link: JSONObject? = h?.optJSONObject("link")
+        fun feature(key: String): JSONObject? = h?.optJSONObject("features")?.optJSONObject(key)
+        /** aptX Adaptive LE is on and applied, so its LE settings matter. */
+        val qleaOn = feature("qlea")?.let { it.optString("phase") != "off" && !it.optBoolean("pending_apply") } == true
+        val connected = dev != null || leDev != null
+        val name: String? = (dev ?: leDev)?.let { it.stringOrNull("name") ?: it.stringOrNull("address") }
+        /** The Classic lock level the open graph holds, or 0 when none holds. */
+        val lockHeld: Int = h?.optJSONObject("quality_lock")?.takeIf { it.optString("graph") == "ok" }?.optInt("level") ?: 0
+    }
+
+    /** A codec and format the A2DP picker offers; [family]/[codecMode] are the CLI's words. */
     private data class Choice(val label: String, val family: String, val codecMode: String, val rate: Int, val bits: Int)
 
-    private data class Feature(val key: String, val title: Int, val summary: Int)
+    /** One entry of a single-choice dialog, with an optional second line. */
+    private class Option<T>(val value: T, val label: String, val note: String? = null)
 
-    private val featureList = listOf(
-        Feature("quality_lock", R.string.feature_quality_lock, R.string.feature_quality_lock_summary),
-        Feature("aptx", R.string.feature_aptx, R.string.feature_aptx_summary),
-        Feature("controller_fw", R.string.feature_controller_fw, R.string.feature_controller_fw_summary),
-        Feature("qlea", R.string.feature_qlea, R.string.feature_qlea_summary),
-        Feature("qhs", R.string.feature_qhs, R.string.feature_qhs_summary),
+    /** A choice of the LE settings, as the CLI's key and its two lines in the dialog. */
+    private class Labeled(val key: String, val label: Int, val note: Int)
+
+    private val lockModes = listOf("hq96" to R.string.level_hq96, "hq48" to R.string.level_hq48, "lossless" to R.string.level_lossless)
+    private val lePriorities = listOf(
+        Labeled("48k", R.string.le_codec_48k, R.string.le_codec_48k_note),
+        Labeled("96k", R.string.le_codec_96k, R.string.le_codec_96k_note),
+        Labeled("lc3", R.string.le_codec_lc3, R.string.le_codec_lc3_note),
     )
-    private val modes = listOf(
-        "hq96" to R.string.level_hq96,
-        "hq48" to R.string.level_hq48,
-        "lossless" to R.string.level_lossless,
+    private val leQualities = listOf(
+        Labeled("auto5", R.string.le_quality_auto5, R.string.le_quality_auto5_note),
+        Labeled("auto6", R.string.le_quality_auto6, R.string.le_quality_auto6_note),
+        Labeled("lock5", R.string.le_quality_lock5, R.string.le_quality_lock5_note),
+        Labeled("lock4", R.string.le_quality_lock4, R.string.le_quality_lock4_note),
+        Labeled("lock3", R.string.le_quality_lock3, R.string.le_quality_lock3_note),
     )
+
+    /** The label of [key], or of the first (default) entry for an unknown key. */
+    private fun List<Labeled>.label(key: String?) = getString((firstOrNull { it.key == key } ?: first()).label)
+    private fun List<Labeled>.options() = map { Option(it.key, getString(it.label), getString(it.note)) }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = preferenceManager.context
-        val screen = preferenceManager.createPreferenceScreen(ctx)
-        preferenceScreen = screen
+        preferenceScreen = preferenceManager.createPreferenceScreen(ctx)
 
-        val now = category(R.string.section_now)
-        device = row(now, R.string.now_device)
-        mode = row(now, R.string.now_mode).apply {
-            isVisible = false
-            setOnPreferenceClickListener { pickMode(); true }
-        }
-        quality = row(now, R.string.now_quality).apply { setOnPreferenceClickListener { showDetails(); true } }
-        notifySwitch = SwitchPreferenceCompat(ctx).apply {
-            key = "status_notification"
-            setTitle(R.string.status_notify_title)
-            setSummary(R.string.status_notify_summary)
-            isPersistent = false
-            isEnabled = false
-            setOnPreferenceChangeListener { _, value -> setStatusNotification(value as Boolean); false }
-        }
-        now.addPreference(notifySwitch)
-        helper = row(now, R.string.now_helper)
+        val status = category(R.string.section_now)
+        // The earbuds and how they are connected; tap to switch LE Audio / A2DP.
+        device = row(status, R.string.now_device) { pickConnection() }
+        codecRow = row(status, R.string.now_codec) { pickCodec() }.apply { isVisible = false }
+        quality = row(status, R.string.now_quality) { showDetails() }
 
-        linkCategory = category(R.string.section_link)
+        linkCategory = category(R.string.section_link).apply { isVisible = false }
         linkNow = row(linkCategory, R.string.link_now)
         linkGraph = LinkGraphPreference(ctx).also { linkCategory.addPreference(it) }
-        linkCategory.isVisible = false
 
-        featureCategory = category(R.string.section_features)
-        // After a reboot, features that are on wait here to be applied together.
-        applyRow = Preference(ctx).apply {
-            key = "apply"
-            setTitle(R.string.apply_row)
-            isPersistent = false
-            isVisible = false
-            setOnPreferenceClickListener { applyAll(); true }
-        }
-        featureCategory.addPreference(applyRow)
-        for (f in featureList) {
-            val sw = SwitchPreferenceCompat(ctx).apply {
-                key = "feature_${f.key}"
-                setTitle(f.title)
-                setSummary(f.summary)
-                isPersistent = false
-                isEnabled = false
-                setOnPreferenceChangeListener { _, value -> askToggle(f, value as Boolean); false }
-            }
-            featureCategory.addPreference(sw)
-            switches[f.key] = sw
-            val trial = Preference(ctx).apply {
-                key = "trial_${f.key}"
-                isPersistent = false
-                isVisible = false
-                setOnPreferenceClickListener { askTrial(f); true }
-            }
-            featureCategory.addPreference(trial)
-            trialRows[f.key] = trial
-        }
-
-        qleaCategory = category(R.string.section_qlea)
-        qleaPriorityRow = row(qleaCategory, R.string.qlea_priority_title).apply {
-            setOnPreferenceClickListener { pickQleaPriority(); true }
-        }
-        qleaQhsRow = row(qleaCategory, R.string.qlea_qhs_title).apply {
-            setOnPreferenceClickListener { pickQleaQhs(); true }
-        }
-        qleaTransportRow = row(qleaCategory, R.string.qlea_transport_title).apply {
-            setOnPreferenceClickListener { pickQleaTransport(); true }
-        }
-        qleaCategory.isVisible = false
-
-        levelCategory = category(R.string.section_levels)
-        for ((mode, title) in modes) {
-            val bar = SeekBarPreference(ctx).apply {
-                key = "level_$mode"
+        levelCategory = category(R.string.section_levels).apply { isVisible = false }
+        for ((mode, title) in lockModes) {
+            levels[mode] = SeekBarPreference(ctx).apply {
                 setTitle(title)
                 isPersistent = false
                 min = 0
@@ -160,16 +154,41 @@ class MainFragment : PreferenceFragmentCompat() {
                 showSeekBarValue = false
                 updatesContinuously = false
                 setOnPreferenceChangeListener { p, value -> setLevel(mode, p as SeekBarPreference, value as Int); true }
+                levelCategory.addPreference(this)
             }
-            levelCategory.addPreference(bar)
-            levels[mode] = bar
         }
-        levelCategory.addPreference(Preference(ctx).apply {
+        leQualityRow = row(levelCategory, R.string.level_le) { pickLeQuality() }
+        levelsFooter = Preference(ctx).apply {
             isSelectable = false
             isPersistent = false
-            setSummary(R.string.levels_footer)
-        })
-        levelCategory.isVisible = false
+            levelCategory.addPreference(this)
+        }
+
+        featureCategory = category(R.string.section_features)
+        // After a reboot, features that are on wait here to be applied together.
+        applyRow = row(featureCategory, R.string.apply_row) { applyAll() }.apply { isVisible = false }
+        for (f in FeatureLabels.ALL) {
+            switches[f.key] = SwitchPreferenceCompat(ctx).apply {
+                setTitle(f.title)
+                setSummary(f.summary)
+                isPersistent = false
+                isEnabled = false
+                setOnPreferenceChangeListener { _, value -> askToggle(f, value as Boolean); false }
+                featureCategory.addPreference(this)
+            }
+            trialRows[f.key] = row(featureCategory, 0) { askTrial(f) }.apply { isVisible = false }
+        }
+
+        appCategory = category(R.string.section_app)
+        notifySwitch = SwitchPreferenceCompat(ctx).apply {
+            setTitle(R.string.status_notify_title)
+            setSummary(R.string.status_notify_summary)
+            isPersistent = false
+            isEnabled = false
+            setOnPreferenceChangeListener { _, value -> setStatusNotification(value as Boolean); false }
+            appCategory.addPreference(this)
+        }
+        helper = row(appCategory, R.string.now_helper)
     }
 
     private fun category(title: Int) = PreferenceCategory(preferenceManager.context).apply {
@@ -178,10 +197,11 @@ class MainFragment : PreferenceFragmentCompat() {
         preferenceScreen.addPreference(this)
     }
 
-    // Selectable: One UI greys out rows that are not.
-    private fun row(parent: PreferenceCategory, title: Int) = Preference(preferenceManager.context).apply {
-        setTitle(title)
+    // Selectable even without an action: One UI greys out rows that are not.
+    private fun row(parent: PreferenceCategory, title: Int, onClick: (() -> Unit)? = null) = Preference(preferenceManager.context).apply {
+        if (title != 0) setTitle(title)
         isPersistent = false
+        onClick?.let { action -> setOnPreferenceClickListener { action(); true } }
         parent.addPreference(this)
     }
 
@@ -201,6 +221,8 @@ class MainFragment : PreferenceFragmentCompat() {
         stopWatch()
         io.shutdownNow()
     }
+
+    // --- Status stream ---
 
     private fun loadLevels() {
         io.execute {
@@ -228,7 +250,7 @@ class MainFragment : PreferenceFragmentCompat() {
                         if (watchThread !== Thread.currentThread()) break
                         val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
                         gotFrame = true
-                        main.post { if (isAdded) show(obj) }
+                        main.post { if (isAdded) show(Now(obj)) }
                     }
                 }
                 p.waitFor()
@@ -259,271 +281,90 @@ class MainFragment : PreferenceFragmentCompat() {
         p?.destroy()
     }
 
-    private fun refresh(withLevels: Boolean = false) {
-        if (withLevels) loadLevels()
+    private fun refresh() {
         io.execute {
             val status = runCatching { RootShell.shizukaJson("status", "--observe") }
             main.post {
                 if (!isAdded) return@post
-                status.fold(::show, { showNoRoot() })
+                status.fold({ show(Now(it)) }, { showNoRoot() })
             }
         }
     }
+
+    /** Shows the last frame again, e.g. after [busy] changed. */
+    private fun redraw() = now?.let(::show)
 
     private fun showNoRoot() {
+        now = null
         (activity as? MainActivity)?.setSubtitle(getString(R.string.status_no_root_short))
+        device.title = getString(R.string.now_device)
         device.summary = getString(R.string.status_no_root)
-        quality.summary = null
+        for (p in listOf(codecRow, quality, linkCategory, levelCategory, applyRow)) p.isVisible = false
+        switches.values.forEach { it.isEnabled = false }
         notifySwitch.isEnabled = false
         helper.summary = null
-        linkCategory.isVisible = false
-        qleaCategory.isVisible = false
-        switches.values.forEach { it.isEnabled = false }
-        levelCategory.isVisible = false
     }
 
-    private fun show(s: JSONObject) {
-        val h = s.optJSONObject("helper_status")
-        lastHelperStatus = h
-        val running = s.optBoolean("helper_running")
-        val version = s.optString("module_version").ifEmpty { getString(R.string.status_not_installed) }
-        helper.summary = getString(if (running) R.string.helper_running else R.string.helper_stopped, version) +
-            if (s.optBoolean("old_module_present")) "\n" + getString(R.string.status_old_module) else ""
-
-        val dev = h?.optJSONObject("device")
-        val qleaObj = h?.optJSONObject("qlea")
-        val leDev = qleaObj?.optJSONObject("le_device")
-        lastLeDevice = leDev
-        val codec = dev?.let { codecText(it) }
-        val leSummary = leDev?.let { getString(R.string.now_le_audio, qleaPriorityShort(qleaObj.optString("priority", "48k"))) }
-        device.title = dev?.optString("name")?.ifEmpty { null }
-            ?: leDev?.optString("name")?.ifEmpty { null }
-            ?: getString(R.string.now_device)
-        device.summary = codec ?: leSummary ?: getString(R.string.now_no_device)
-        lastDevice = dev
-        val choices = dev?.let { choices(it) }.orEmpty()
-        mode.isVisible = choices.isNotEmpty() && running
-        mode.summary = choices.firstOrNull { isCurrent(it, dev!!) }?.label ?: getString(R.string.mode_other)
-        showSwitch(h?.optJSONObject("codec_switch"), choices)
-        (activity as? MainActivity)?.setSubtitle(
-            if (!running) getString(R.string.helper_stopped_short) else codec ?: leSummary ?: getString(R.string.now_no_device))
-
-        val features = h?.optJSONObject("features")
-        val link = h?.optJSONObject("link")
-        quality.summary = qualityText(h, link) + "\n" + getString(R.string.quality_lock_line,
-            lockText(h, features?.optJSONObject("quality_lock")).substringBefore('\n'))
-        notifySwitch.isEnabled = running && !notifyBusy
-        if (!notifyBusy) notifySwitch.isChecked = h?.optBoolean("status_notification") == true
-        showLink(h, link, (dev != null || leDev != null) && running)
-        for (f in featureList) showFeature(f, features?.optJSONObject(f.key), running)
-        val waiting = featureList.filter { features?.optJSONObject(it.key)?.optBoolean("pending_apply") == true }
-        applyRow.isVisible = running && (waiting.isNotEmpty() || applyBusy)
-        applyRow.isEnabled = !applyBusy
-        applyRow.summary = if (applyBusy) getString(R.string.feature_working)
-            else getString(R.string.apply_row_summary, waiting.joinToString(" / ") { getString(it.title) })
-
-        val qleaFeat = features?.optJSONObject("qlea")
-        val qleaVisible = running && (qleaFeat?.optBoolean("available") == true || qleaFeat?.optString("phase", "off") != "off")
-        qleaCategory.isVisible = qleaVisible
-        if (qleaVisible) {
-            lastQleaPriority = qleaObj?.optString("priority", "48k") ?: "48k"
-            lastQleaQhs = qleaObj?.optString("qhs", "qhs5") ?: "qhs5"
-            qleaPriorityRow.isEnabled = !qleaBusy
-            qleaQhsRow.isEnabled = !qleaBusy
-            qleaTransportRow.isEnabled = !qleaBusy && (leDev != null || dev != null)
-            qleaPriorityRow.summary = if (qleaBusy) getString(R.string.feature_working) else qleaPriorityLabel(lastQleaPriority)
-            qleaQhsRow.summary = qleaQhsLabel(lastQleaQhs)
-            qleaTransportRow.summary = when {
-                leDev != null -> getString(R.string.qlea_transport_summary_le, leDev.optString("name").ifEmpty { leDev.optString("address") })
-                dev != null -> getString(R.string.qlea_transport_summary_a2dp, dev.optString("name").ifEmpty { dev.optString("address") })
-                else -> getString(R.string.qlea_transport_none)
-            }
+    private fun show(n: Now) {
+        now = n
+        val nowText = nowText(n)
+        device.title = n.name ?: getString(R.string.now_device)
+        device.summary = when {
+            Busy.LE_CONNECTION in busy -> getString(R.string.mode_switching)
+            !n.connected -> getString(R.string.now_no_device)
+            else -> getString(if (n.leDev != null) R.string.connection_le else R.string.connection_a2dp)
         }
-
-        // Levels: for the active earbuds, once the quality lock can be used.
-        val address = dev?.optString("address")?.ifEmpty { null }
-        val lockUsable = features?.optJSONObject("quality_lock")?.optBoolean("available") == true
-        levelCategory.isVisible = address != null && lockUsable
-        if (address != null) {
-            levelCategory.title = getString(R.string.section_levels_for, dev.optString("name").ifEmpty { address })
-            if (address != lockAddress) {
-                lockAddress = address
-                val saved = lockSettings.optJSONObject(address.uppercase())
-                for ((mode, _) in modes) levels[mode]?.let { bar ->
-                    bar.value = saved?.optInt(mode, 0) ?: 0
-                    bar.summary = levelText(bar.value)
-                }
-            }
-        }
+        device.isEnabled = !leBusy
+        (activity as? MainActivity)?.setSubtitle(if (n.running) nowText else getString(R.string.helper_stopped_short))
+        showCodecRow(n, nowText)
+        quality.isVisible = n.connected
+        quality.summary = listOfNotNull(encoderText(n), lockLine(n)).joinToString("\n")
+        showLink(n)
+        showLevels(n)
+        showFeatures(n)
+        helper.summary = getString(if (n.running) R.string.helper_running else R.string.helper_stopped,
+            n.moduleVersion ?: getString(R.string.status_not_installed)) +
+            if (n.oldModule) "\n" + getString(R.string.status_old_module) else ""
+        notifySwitch.isEnabled = n.running && Busy.NOTIFY !in busy
+        if (Busy.NOTIFY !in busy) notifySwitch.isChecked = n.h?.optBoolean("status_notification") == true
     }
 
-    private fun showFeature(f: Feature, x: JSONObject?, running: Boolean) {
-        val sw = switches.getValue(f.key)
-        val trial = trialRows.getValue(f.key)
-        val phase = x?.optString("phase") ?: "off"
-        val available = x?.optBoolean("available") == true
-        sw.isChecked = phase != "off"
-        sw.isEnabled = running && available && f.key !in busy
-        sw.summary = when {
-            f.key in busy -> getString(R.string.feature_working)
-            x == null -> getString(f.summary)
-            !available -> getString(R.string.feature_unsupported, x.optString("unsupported_reason"))
-            phase == "off" && !x.isNull("note") && x.optString("note").startsWith("rolled back") ->
-                getString(f.summary) + "\n" + x.optString("note")
-            phase == "off" && !x.isNull("note") && x.optString("note").startsWith("failed") ->
-                getString(f.summary) + "\n" + x.optString("note")
-            x.optBoolean("pending_apply") -> getString(R.string.feature_pending)
-            else -> getString(f.summary)
-        }
-        trial.isVisible = phase == "trial"
-        if (phase == "trial") {
-            val left = x!!.optLong("trial_remaining_s")
-            trial.title = getString(R.string.trial_row_title, getString(f.title))
-            trial.summary = getString(R.string.trial_row_summary, left / 60, left % 60)
-        }
+    /** What plays now: the A2DP codec and format, or aptX Adaptive LE / LE Audio. */
+    private fun nowText(n: Now): String {
+        n.dev?.let { return codecText(it) }
+        if (n.leDev == null) return getString(R.string.now_no_device)
+        val q = n.link?.takeIf { it.optBoolean("active") }?.optJSONObject("qlea") ?: return getString(R.string.now_le_audio)
+        val rate = q.intOrNull("sample_rate_hz") ?: return getString(R.string.now_le_audio)
+        return getString(R.string.now_qlea, CodecLabels.khz(rate)) + if (n.link?.optBoolean("lossless") == true) " · Lossless" else ""
     }
 
     private fun codecText(dev: JSONObject): String {
         val name = CodecLabels.name(requireContext(), dev.optInt("codec_type", -1), dev.optLong("codec_specific1"))
-        val khz = CodecLabels.khz(dev.optInt("sample_rate_hz"))
-        return "$name · $khz kHz / ${dev.optInt("bits_per_sample")} bit"
+        return "$name · ${CodecLabels.khz(dev.optInt("sample_rate_hz"))} kHz / ${dev.optInt("bits_per_sample")} bit"
     }
 
-    /** Whether the lock really holds now, not just what is set (design #10). */
-    private fun lockText(h: JSONObject?, feature: JSONObject?): String {
-        if (h == null) return getString(R.string.lock_unknown)
-        if (feature?.optString("phase") == "off") return getString(R.string.lock_feature_off)
-        val q = h.optJSONObject("quality_lock") ?: return getString(R.string.lock_unknown)
-        val mode = q.opt("mode") as? String ?: return getString(R.string.lock_not_lockable)
-        val level = q.optInt("level")
-        if (level == 0) return getString(R.string.lock_off_for_mode, modeName(mode))
-        val hook = h.optJSONObject("hal_hook") ?: return getString(R.string.lock_no_hook, level)
-        val state = when (q.optString("graph")) {
-            "ok" -> getString(R.string.lock_applied, level)
-            "none" -> getString(R.string.lock_waiting, level)
-            "init_failed" -> getString(R.string.lock_failed, level, hook.optString("last_result"))
-            else -> getString(R.string.lock_reopening, level)
-        }
-        return state + "\n" + getString(R.string.lock_counts,
-            hook.optLong("applied"), hook.optLong("rate_mismatch"), q.optInt("restarts"))
-    }
+    // --- Codec ---
 
-    /** The encoder's level and bitrate now, locked or not. */
-    private fun qualityText(h: JSONObject?, link: JSONObject?): String {
-        if (h == null || (h.optJSONObject("device") == null && h.optJSONObject("qlea")?.optJSONObject("le_device") == null))
-            return getString(R.string.quality_no_device)
-        if (link == null) return getString(R.string.quality_reading)
-        if (!link.optBoolean("active")) return getString(R.string.quality_idle)
-        val q = h.optJSONObject("quality_lock")
-        val lockHolds = q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
-        val level = link.optIntOrNull("level")
-        val levelText = when {
-            level != null && link.optBoolean("lossless") -> getString(R.string.quality_level_lossless, level)
-            level != null -> getString(R.string.quality_level, level)
-            lockHolds -> getString(R.string.quality_level_locked, q!!.optInt("level"))
-            else -> getString(R.string.quality_level_unknown)
-        }
-        val kbps = link.optLongOrNull("bitrate_bps")?.let { getString(R.string.kbps, it / 1000) }
-        val qhs = link.optJSONObject("qlea")?.optIntOrNull("qhs_level")?.let { getString(R.string.link_qhs, it) }
-        return listOfNotNull(levelText, kbps, qhs).joinToString(" · ")
-    }
-
-    /** RSSI and bitrate now, and their last 20 seconds as 10 Hz graphs. */
-    private fun showLink(h: JSONObject?, link: JSONObject?, show: Boolean) {
-        linkCategory.isVisible = show
-        if (!show) return
-        if (link == null) { linkNow.summary = getString(R.string.quality_reading); return }
-        val active = link.optBoolean("active")
-        val rssi = link.optIntOrNull("rssi_dbm")
-        val q = h?.optJSONObject("quality_lock")
-        val locked = q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
-        val noRssi = if (locked) getString(R.string.link_no_rssi_locked) else getString(R.string.link_no_rssi)
-        val qlea = link.optJSONObject("qlea")
-        linkNow.summary = if (!active) getString(R.string.quality_idle) else if (qlea != null) qleaLinkText(link, qlea) else listOfNotNull(
-            rssi?.let { getString(R.string.link_rssi, it) } ?: noRssi,
-            link.optLongOrNull("bitrate_bps")?.let { getString(R.string.link_bitrate, it / 1000) },
-            link.optLongOrNull("target_bps")?.let { getString(R.string.link_target, it / 1000) },
-            link.optBooleanOrNull("wifi_24ghz")?.takeIf { it }?.let { getString(R.string.link_wifi) },
-        ).joinToString("\n")
-        val history = link.optJSONObject("history") ?: JSONObject()
-        fun ints(k: String) = history.optJSONArray(k)?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getInt(it) } }.orEmpty()
-        fun longs(k: String) = history.optJSONArray(k)?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getLong(it) } }.orEmpty()
-        linkGraph.update { g ->
-            g.rssiTitle = getString(R.string.link_graph_rssi)
-            g.bitrateTitle = getString(R.string.link_graph_bitrate)
-            g.rssi = ints("rssi_dbm")
-            g.bitrate = longs("bitrate_kbps")
-            g.target = longs("target_kbps")
-            g.noRssi = noRssi
-            g.lostTitle = getString(R.string.link_graph_lost)
-            g.lost = if (qlea != null) history.optJSONArray("lost_per_s")?.let { a -> List(a.length()) { if (a.isNull(it)) null else a.getDouble(it) } }.orEmpty() else emptyList()
-        }
-    }
-
-    /** aptX Adaptive LE: per-earbud RSSI, retransmits and losses from the controller's IMCL reports. */
-    private fun qleaLinkText(link: JSONObject, q: JSONObject): String {
-        val ears = q.optJSONArray("ears")
-        fun ear(i: Int) = ears?.optJSONObject(i)
-        fun pair(k: String, fmt: (Double) -> String): String? {
-            val l = ear(0)?.takeIf { !it.isNull(k) }?.optDouble(k)
-            val r = ear(1)?.takeIf { !it.isNull(k) }?.optDouble(k)
-            if (l == null && r == null) return null
-            return getString(R.string.link_ears, l?.let(fmt) ?: "–", r?.let(fmt) ?: "–")
-        }
-        val rssi = pair("rssi_dbm") { it.toInt().toString() }
-        val retx = pair("retransmit_pct") { "%.1f".format(it) }
-        val lost = pair("lost_per_s") { "%.1f".format(it) }
-        val payload = q.optIntOrNull("payload_bytes")
-        return listOfNotNull(
-            rssi?.let { getString(R.string.link_rssi_ears, it) } ?: getString(R.string.link_no_rssi),
-            link.optLongOrNull("bitrate_bps")?.let { b ->
-                if (payload != null) getString(R.string.link_bitrate_payload, b / 1000, payload) else getString(R.string.link_bitrate, b / 1000)
-            },
-            retx?.let { getString(R.string.link_retransmit, it) },
-            lost?.let { getString(R.string.link_lost, it, q.optLong("lost_total")) },
-            link.optBooleanOrNull("wifi_24ghz")?.takeIf { it }?.let { getString(R.string.link_wifi) },
-        ).joinToString("\n")
-    }
-
-    private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else (opt(k) as? Number)?.toInt()
-    private fun JSONObject.optLongOrNull(k: String) = if (isNull(k)) null else (opt(k) as? Number)?.toLong()
-    private fun JSONObject.optBooleanOrNull(k: String) = if (isNull(k)) null else opt(k) as? Boolean
-
-    private fun modeName(mode: String) = getString(when (mode) {
-        "hq96" -> R.string.level_hq96
-        "hq48" -> R.string.level_hq48
-        else -> R.string.level_lossless
-    })
-
-    private fun levelText(level: Int) =
-        if (level == 0) getString(R.string.level_off) else getString(R.string.level_n, level)
-
-    private fun setStatusNotification(enabled: Boolean) {
-        notifyBusy = true
-        notifySwitch.isEnabled = false
-        io.execute {
-            val res = runCatching { RootShell.shizukaJson("notify", if (enabled) "on" else "off") }
-            main.post {
-                notifyBusy = false
-                if (!isAdded) return@post
-                notifySwitch.isEnabled = true
-                res.fold(
-                    { notifySwitch.isChecked = it.optBoolean("status_notification", enabled) },
-                    { Toasts.show(requireContext(), it.message ?: it.toString()) },
-                )
+    private fun showCodecRow(n: Now, nowText: String) {
+        when {
+            n.dev != null -> {
+                val choices = choices(n.dev)
+                codecRow.isVisible = n.running && choices.isNotEmpty()
+                codecRow.summary = choices.firstOrNull { isCurrent(it, n.dev) }?.label ?: getString(R.string.mode_other)
+                showSwitch(n.h?.optJSONObject("codec_switch"), choices)
             }
-        }
-    }
-
-    private fun setLevel(mode: String, bar: SeekBarPreference, level: Int) {
-        val address = lockAddress ?: return
-        bar.summary = levelText(level)
-        io.execute {
-            val ok = runCatching { RootShell.shizukaJson("lock", address, mode, level.toString()) }.isSuccess
-            runCatching { RootShell.shizukaJson("lock") }.getOrNull()?.let { s ->
-                main.post { lockSettings = s.optJSONObject("quality_lock") ?: JSONObject() }
+            n.leDev != null && n.qleaOn -> {
+                codecRow.isVisible = n.running
+                codecRow.isEnabled = !leBusy
+                // What plays while streaming (a fallback shows here), else the chosen priority.
+                val streaming = n.link?.optBoolean("active") == true && n.link.optJSONObject("qlea") != null
+                codecRow.summary = when {
+                    Busy.LE_PRIORITY in busy -> getString(R.string.le_codec_working)
+                    streaming -> nowText
+                    else -> lePriorities.label(n.qlea?.optString("priority"))
+                }
             }
-            if (!ok) main.post { if (isAdded) Toasts.show(requireContext(), R.string.level_failed) }
+            else -> codecRow.isVisible = false
         }
     }
 
@@ -533,23 +374,21 @@ class MainFragment : PreferenceFragmentCompat() {
      * did not apply is reported once.
      */
     private fun showSwitch(sw: JSONObject?, choices: List<Choice>) {
-        val pending = sw?.optString("state") == "pending"
-        mode.isEnabled = !pending
+        val pending = sw?.optString("state") == "pending" || Busy.CODEC in busy
+        codecRow.isEnabled = !pending
+        if (Busy.CODEC in busy) codecRow.summary = getString(R.string.mode_switching)
         if (sw == null) return
         val label = choices.firstOrNull {
             it.family == sw.optString("family") && (it.family != "adaptive" || it.codecMode == sw.optString("mode")) &&
                 it.rate == sw.optInt("sample_rate_hz") && it.bits == sw.optInt("bits_per_sample")
-        }?.label ?: "${sw.optString("family")} ${khz(sw.optInt("sample_rate_hz"))} kHz"
-        if (pending) mode.summary = getString(R.string.mode_switching_to, label)
+        }?.label ?: "${sw.optString("family")} ${CodecLabels.khz(sw.optInt("sample_rate_hz"))} kHz"
+        if (sw.optString("state") == "pending") codecRow.summary = getString(R.string.mode_switching_to, label)
         val at = sw.optLong("requested_ms")
-        if (sw.optString("state") == "failed" && at != reportedSwitch &&
-            System.currentTimeMillis() - at < 60_000) {
+        if (sw.optString("state") == "failed" && at != reportedSwitch && System.currentTimeMillis() - at < 60_000) {
             reportedSwitch = at
             Toasts.show(requireContext(), getString(R.string.mode_switch_failed, label))
         }
     }
-
-    private fun khz(rate: Int) = CodecLabels.khz(rate)
 
     /** aptX Lossless, and aptX Adaptive HQ and LL at each rate, as far as the earbuds offer them. */
     private fun choices(dev: JSONObject): List<Choice> {
@@ -557,17 +396,17 @@ class MainFragment : PreferenceFragmentCompat() {
         val out = mutableListOf<Choice>()
         for (i in 0 until list.length()) {
             val c = list.getJSONObject(i)
-            val rates = c.optJSONArray("sample_rates_hz")?.let { a -> List(a.length()) { a.getInt(it) } }.orEmpty()
-            val bits = c.optJSONArray("bits_per_sample")?.let { a -> List(a.length()) { a.getInt(it) } }.orEmpty()
+            val rates = c.optJSONArray("sample_rates_hz").numbers().mapNotNull { it?.toInt() }
+            val bits = c.optJSONArray("bits_per_sample").numbers().mapNotNull { it?.toInt() }
             val b = bits.maxOrNull() ?: continue
             when (c.optString("family")) {
                 "lossless" -> if (44100 in rates && 16 in bits) out += Choice(
                     getString(R.string.mode_lossless, "44.1", 16), "lossless", "hq", 44100, 16)
                 "adaptive" -> {
                     val sorted = rates.sortedDescending()
-                    for (r in sorted) out += Choice(getString(R.string.mode_hq, khz(r), b), "adaptive", "hq", r, b)
+                    for (r in sorted) out += Choice(getString(R.string.mode_hq, CodecLabels.khz(r), b), "adaptive", "hq", r, b)
                     // LL is not limited to 48 kHz: on SM-S931Z the DSP took LL at 44.1 and 96 kHz too.
-                    for (r in sorted) out += Choice(getString(R.string.mode_ll, khz(r), b), "adaptive", "ll", r, b)
+                    for (r in sorted) out += Choice(getString(R.string.mode_ll, CodecLabels.khz(r), b), "adaptive", "ll", r, b)
                 }
             }
         }
@@ -583,35 +422,83 @@ class MainFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun pickMode() {
-        val dev = lastDevice ?: return
-        val list = choices(dev)
-        if (list.isEmpty()) return
-        val current = list.indexOfFirst { isCurrent(it, dev) }
-        var dialog: AlertDialog? = null
-        dialog = AlertDialog.Builder(requireContext())
-            .setTitle(R.string.now_mode)
-            .setSingleChoiceItems(list.map { it.label }.toTypedArray(), current) { _, which ->
-                dialog?.dismiss()
-                if (which == current) return@setSingleChoiceItems
-                val c = list[which]
-                mode.summary = getString(R.string.mode_switching)
-                io.execute {
-                    val answer = runCatching { RootShell.shizukaJson("codec", c.family, c.codecMode, c.rate.toString(), c.bits.toString()) }
-                    main.post {
-                        if (!isAdded) return@post
-                        answer.exceptionOrNull()?.let { Toasts.show(requireContext(), it.message ?: it.toString()) }
-                        main.postDelayed({ if (isResumed) refresh() }, 1500)
-                    }
-                }
+    private fun pickCodec() {
+        val n = now ?: return
+        if (n.dev == null) {
+            // Unlike the A2DP codec, this restarts Bluetooth: say so before the pick.
+            pick(R.string.le_codec_title, lePriorities.options(), n.qlea?.optString("priority")) { key ->
+                request(Busy.LE_PRIORITY, "qlea", "priority", key) { null }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            return
+        }
+        val list = choices(n.dev)
+        pick(R.string.now_codec, list.map { Option(it, it.label) }, list.firstOrNull { isCurrent(it, n.dev) }) { c ->
+            request(Busy.CODEC, "codec", c.family, c.codecMode, c.rate.toString(), c.bits.toString()) { null }
+        }
     }
 
-    /** The raw lock state: control file values, graph check and the hook's record in the HAL. */
+    private fun pickConnection() {
+        // Switching needs aptX Adaptive LE: without it LE Audio only has LC3.
+        val n = now?.takeIf { it.running && it.qleaOn } ?: return
+        val address = (n.leDev ?: n.dev)?.stringOrNull("address") ?: return
+        val options = listOf(
+            Option("le", getString(R.string.connection_le), getString(R.string.connection_le_note)),
+            Option("a2dp", getString(R.string.connection_a2dp), getString(
+                if (n.feature("aptx")?.optString("phase") == "on") R.string.connection_a2dp_note else R.string.connection_a2dp_stock_note)),
+        )
+        // Choosing LE Audio again repairs the policy, so the current entry can be picked too.
+        pick(R.string.now_connection, options, if (n.leDev != null) "le" else "a2dp", reselect = true) { mode ->
+            request(Busy.LE_CONNECTION, "qlea", "transport", mode, address) { null }
+        }
+    }
+
+    // --- Quality ---
+
+    /** The encoder's level and bitrate now, locked or not. */
+    private fun encoderText(n: Now): String {
+        val link = n.link ?: return getString(R.string.quality_reading)
+        if (!link.optBoolean("active")) return getString(R.string.quality_idle)
+        val level = link.intOrNull("level")
+        val levelText = when {
+            level != null && link.optBoolean("lossless") -> getString(R.string.quality_level_lossless, level)
+            level != null -> getString(R.string.quality_level, level)
+            n.lockHeld > 0 -> getString(R.string.quality_level_locked, n.lockHeld)
+            else -> getString(R.string.quality_level_unknown)
+        }
+        val kbps = link.longOrNull("bitrate_bps")?.let { getString(R.string.kbps, it / 1000) }
+        // Over LE the QHS is usually the level; show it only when they differ.
+        val qhs = link.optJSONObject("qlea")?.intOrNull("qhs_level")?.takeIf { it != level }?.let { getString(R.string.link_qhs, it) }
+        return listOfNotNull(levelText, kbps, qhs).joinToString(" · ")
+    }
+
+    /** What the quality lock does for what plays now. */
+    private fun lockLine(n: Now): String? = when {
+        n.dev != null -> getString(R.string.quality_lock_line, classicLockText(n).substringBefore('\n'))
+        n.leDev != null && n.qleaOn -> getString(R.string.quality_setting_line, leQualities.label(n.qlea?.optString("quality")))
+        else -> null
+    }
+
+    /** Whether the Classic lock really holds now, not just what is set (design #10). */
+    private fun classicLockText(n: Now): String {
+        val h = n.h ?: return getString(R.string.lock_unknown)
+        if (n.feature("quality_lock")?.optString("phase") == "off") return getString(R.string.lock_feature_off)
+        val q = h.optJSONObject("quality_lock") ?: return getString(R.string.lock_unknown)
+        val mode = q.stringOrNull("mode") ?: return getString(R.string.lock_not_lockable)
+        val level = q.optInt("level")
+        if (level == 0) return getString(R.string.lock_off_for_mode, getString(lockModes.firstOrNull { it.first == mode }?.second ?: R.string.level_lossless))
+        val hook = h.optJSONObject("hal_hook") ?: return getString(R.string.lock_no_hook, level)
+        val state = when (q.optString("graph")) {
+            "ok" -> getString(R.string.lock_applied, level)
+            "none" -> getString(R.string.lock_waiting, level)
+            "init_failed" -> getString(R.string.lock_failed, level, hook.optString("last_result"))
+            else -> getString(R.string.lock_reopening, level)
+        }
+        return state + "\n" + getString(R.string.lock_counts, hook.optLong("applied"), hook.optLong("rate_mismatch"), q.optInt("restarts"))
+    }
+
+    /** The raw Classic lock state: control file values, graph check and the hook's record in the HAL. */
     private fun showDetails() {
-        val h = lastHelperStatus ?: return
+        val h = now?.takeIf { it.dev != null }?.h ?: return
         val text = buildString {
             h.optJSONObject("quality_lock")?.let { q -> q.keys().forEach { appendLine("$it: ${q.opt(it)}") } }
             appendLine("hal_pid: ${h.opt("hal_pid")}")
@@ -624,140 +511,248 @@ class MainFragment : PreferenceFragmentCompat() {
             .show()
     }
 
-    private fun askToggle(f: Feature, on: Boolean) {
+    // --- Signal ---
+
+    /** RSSI and bitrate now, and their last 20 seconds as 10 Hz graphs; nothing while not streaming. */
+    private fun showLink(n: Now) {
+        linkCategory.isVisible = n.running && n.connected
+        if (!linkCategory.isVisible) return
+        val link = n.link
+        val active = link?.optBoolean("active") == true
+        linkGraph.isVisible = active
+        if (link == null || !active) {
+            linkNow.summary = getString(if (link == null) R.string.quality_reading else R.string.quality_idle)
+            return
+        }
+        val noRssi = getString(if (n.lockHeld > 0) R.string.link_no_rssi_locked else R.string.link_no_rssi)
+        val qlea = link.optJSONObject("qlea")
+        linkNow.summary = if (qlea != null) qleaLinkText(link, qlea) else listOfNotNull(
+            link.intOrNull("rssi_dbm")?.let { getString(R.string.link_rssi, it) } ?: noRssi,
+            link.longOrNull("bitrate_bps")?.let { getString(R.string.link_bitrate, it / 1000) },
+            link.longOrNull("target_bps")?.let { getString(R.string.link_target, it / 1000) },
+            getString(R.string.link_wifi).takeIf { link.booleanOrNull("wifi_24ghz") == true },
+        ).joinToString("\n")
+        val history = link.optJSONObject("history") ?: JSONObject()
+        fun series(k: String) = history.optJSONArray(k).numbers()
+        linkGraph.update { g ->
+            g.rssiTitle = getString(R.string.link_graph_rssi)
+            // Only the A2DP encoder has a target (the dashed line).
+            g.bitrateTitle = getString(if (qlea != null) R.string.link_graph_bitrate_le else R.string.link_graph_bitrate)
+            g.rssi = series("rssi_dbm").map { it?.toInt() }
+            g.bitrate = series("bitrate_kbps").map { it?.toLong() }
+            g.target = series("target_kbps").map { it?.toLong() }
+            g.noRssi = noRssi
+            g.lostTitle = getString(R.string.link_graph_lost)
+            g.lost = if (qlea != null) series("lost_per_s").map { it?.toDouble() } else emptyList()
+        }
+    }
+
+    /** aptX Adaptive LE: per-earbud RSSI, retransmits and losses from the controller's IMCL reports. */
+    private fun qleaLinkText(link: JSONObject, q: JSONObject): String {
+        val ears = q.optJSONArray("ears")
+        fun pair(k: String, fmt: (Double) -> String): String? {
+            val (l, r) = (0..1).map { i -> ears?.optJSONObject(i)?.let { e -> if (e.isNull(k)) null else e.optDouble(k) } }
+            if (l == null && r == null) return null
+            return getString(R.string.link_ears, l?.let(fmt) ?: "–", r?.let(fmt) ?: "–")
+        }
+        val payload = q.intOrNull("payload_bytes")
+        return listOfNotNull(
+            pair("rssi_dbm") { it.toInt().toString() }?.let { getString(R.string.link_rssi_ears, it) } ?: getString(R.string.link_no_rssi),
+            link.longOrNull("bitrate_bps")?.let { b ->
+                if (payload != null) getString(R.string.link_bitrate_payload, b / 1000, payload) else getString(R.string.link_bitrate, b / 1000)
+            },
+            pair("retransmit_pct") { "%.1f".format(it) }?.let { getString(R.string.link_retransmit, it) },
+            pair("lost_per_s") { "%.1f".format(it) }?.let { getString(R.string.link_lost, it, q.optLong("lost_total")) },
+            getString(R.string.link_wifi).takeIf { link.booleanOrNull("wifi_24ghz") == true },
+        ).joinToString("\n")
+    }
+
+    // --- Quality lock levels ---
+
+    /** Over A2DP: a level per mode for these earbuds. Over LE Audio: the QHS range. */
+    private fun showLevels(n: Now) {
+        val classic = n.dev != null && n.feature("quality_lock")?.optBoolean("available") == true
+        val le = n.leDev != null && n.qleaOn
+        levelCategory.isVisible = n.running && (classic || le)
+        if (!levelCategory.isVisible) return
+        // Classic levels are per earbuds; the LE setting is one for all.
+        levelCategory.title = n.name?.takeIf { classic }?.let { getString(R.string.section_levels_for, it) } ?: getString(R.string.section_levels)
+        levels.values.forEach { it.isVisible = classic }
+        leQualityRow.isVisible = le
+        levelsFooter.summary = getString(if (le) R.string.levels_footer_le else R.string.levels_footer)
+        if (le) {
+            leQualityRow.isEnabled = !leBusy
+            leQualityRow.summary = if (Busy.LE_QUALITY in busy) getString(R.string.mode_switching)
+                else leQualities.label(n.qlea?.optString("quality"))
+        }
+        val address = n.dev?.stringOrNull("address")
+        if (classic && address != null && address != lockAddress) {
+            lockAddress = address
+            val saved = lockSettings.optJSONObject(address.uppercase())
+            for ((mode, _) in lockModes) levels[mode]?.let { bar ->
+                bar.value = saved?.optInt(mode, 0) ?: 0
+                bar.summary = levelText(bar.value)
+            }
+        }
+    }
+
+    private fun levelText(level: Int) = if (level == 0) getString(R.string.level_off) else getString(R.string.level_n, level)
+
+    private fun setLevel(mode: String, bar: SeekBarPreference, level: Int) {
+        val address = lockAddress ?: return
+        bar.summary = levelText(level)
+        io.execute {
+            val ok = runCatching { RootShell.shizukaJson("lock", address, mode, level.toString()) }.isSuccess
+            runCatching { RootShell.shizukaJson("lock") }.getOrNull()?.let { s ->
+                main.post { lockSettings = s.optJSONObject("quality_lock") ?: JSONObject() }
+            }
+            if (!ok) main.post { if (isAdded) Toasts.show(requireContext(), R.string.level_failed) }
+        }
+    }
+
+    private fun pickLeQuality() {
+        val n = now ?: return
+        pick(R.string.level_le, leQualities.options(), n.qlea?.optString("quality")) { key ->
+            request(Busy.LE_QUALITY, "qlea", "quality", key) { answer ->
+                getString(if (answer.optString("message").contains("applied now")) R.string.le_quality_applied else R.string.le_quality_next)
+            }
+        }
+    }
+
+    // --- Features ---
+
+    private fun showFeatures(n: Now) {
+        for (f in FeatureLabels.ALL) showFeature(f, n.feature(f.key), n.running)
+        val waiting = FeatureLabels.ALL.filter { n.feature(it.key)?.optBoolean("pending_apply") == true }
+        applyRow.isVisible = n.running && (waiting.isNotEmpty() || Busy.APPLY in busy)
+        applyRow.isEnabled = Busy.APPLY !in busy
+        applyRow.summary = if (Busy.APPLY in busy) getString(R.string.feature_working)
+            else getString(R.string.apply_row_summary, waiting.joinToString(" / ") { getString(it.title) })
+    }
+
+    private fun showFeature(f: FeatureLabels.Feature, x: JSONObject?, running: Boolean) {
+        val sw = switches.getValue(f.key)
+        val trial = trialRows.getValue(f.key)
+        val phase = x?.optString("phase") ?: "off"
+        val available = x?.optBoolean("available") == true
+        val working = Busy.feature(f.key) in busy
+        sw.isChecked = phase != "off"
+        sw.isEnabled = running && available && !working
+        // Why it went off by itself (failed, rolled back, crashed), with when.
+        val note = x?.stringOrNull("note")?.let { text ->
+            val t = FeatureLabels.humanize(requireContext(), text)
+            x.longOrNull("note_ms")?.takeIf { it > 0 }?.let { getString(R.string.feature_note, timeText(it), t) } ?: t
+        }
+        sw.summary = when {
+            working -> getString(R.string.feature_working)
+            x == null -> getString(f.summary)
+            !available -> getString(R.string.feature_unsupported, FeatureLabels.humanize(requireContext(), x.optString("unsupported_reason")))
+            x.optBoolean("pending_apply") -> getString(R.string.feature_pending)
+            phase == "off" && note != null -> getString(f.summary) + "\n" + note
+            else -> getString(f.summary)
+        }
+        trial.isVisible = phase == "trial"
+        if (phase == "trial") {
+            val left = x!!.optLong("trial_remaining_s")
+            trial.title = getString(R.string.trial_row_title, getString(f.title))
+            trial.summary = getString(R.string.trial_row_summary, left / 60, left % 60)
+        }
+    }
+
+    private fun timeText(ms: Long): String = DateUtils.formatDateTime(requireContext(), ms,
+        DateUtils.FORMAT_SHOW_TIME or if (DateUtils.isToday(ms)) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+
+    private fun askToggle(f: FeatureLabels.Feature, on: Boolean) {
+        val title = getString(f.title)
         AlertDialog.Builder(requireContext())
-            .setTitle(getString(if (on) R.string.toggle_on_title else R.string.toggle_off_title, getString(f.title)))
+            .setTitle(getString(if (on) R.string.toggle_on_title else R.string.toggle_off_title, title))
             .setMessage(if (on) R.string.toggle_on_message else R.string.toggle_off_message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(if (on) R.string.toggle_on else R.string.toggle_off) { _, _ ->
-                run(f, "feature", f.key, if (on) "on" else "off")
+                request(Busy.feature(f.key), "feature", f.key, if (on) "on" else "off") { answer ->
+                    when {
+                        !on -> getString(R.string.feature_off_done, title)
+                        answer.optString("message").contains("trial") -> getString(R.string.feature_trial_started, title)
+                        else -> getString(R.string.feature_on_done, title)
+                    }
+                }
             }
             .show()
     }
 
-    private fun askTrial(f: Feature) {
+    private fun askTrial(f: FeatureLabels.Feature) {
+        val title = getString(f.title)
         AlertDialog.Builder(requireContext())
-            .setTitle(getString(R.string.trial_title, getString(f.title)))
+            .setTitle(getString(R.string.trial_title, title))
             .setMessage(R.string.trial_text)
-            .setNeutralButton(R.string.trial_rollback) { _, _ -> run(f, "trial", "rollback", f.key) }
-            .setPositiveButton(R.string.trial_confirm) { _, _ -> run(f, "trial", "confirm", f.key) }
+            .setNeutralButton(R.string.trial_rollback) { _, _ ->
+                request(Busy.feature(f.key), "trial", "rollback", f.key) { getString(R.string.trial_rolled_back, title) }
+            }
+            .setPositiveButton(R.string.trial_confirm) { _, _ ->
+                request(Busy.feature(f.key), "trial", "confirm", f.key) { getString(R.string.trial_confirmed, title) }
+            }
             .show()
     }
 
     /** Applies every feature waiting since the phone started, with one Bluetooth/audio restart. */
-    private fun applyAll() {
-        applyBusy = true
-        refresh()
+    private fun applyAll() = request(Busy.APPLY, "apply") { getString(R.string.apply_done) }
+
+    private fun setStatusNotification(enabled: Boolean) {
+        notifySwitch.isChecked = enabled
+        request(Busy.NOTIFY, "notify", if (enabled) "on" else "off") { null }
+    }
+
+    // --- Requests and dialogs ---
+
+    /**
+     * Runs a CLI request (it may restart Bluetooth and take a while) with [key]
+     * marked busy, then shows [done]'s message, or the helper's reason on failure.
+     */
+    private fun request(key: String, vararg args: String, done: (JSONObject) -> String?) {
+        busy += key
+        redraw()
         io.execute {
-            val answer = runCatching { RootShell.shizukaJson("apply") }
+            val answer = runCatching { RootShell.shizukaJson(*args) }
             main.post {
-                applyBusy = false
+                busy -= key
                 if (!isAdded) return@post
-                val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
-                if (message.isNotEmpty()) Toasts.show(requireContext(), message)
+                val message = answer.fold(done) {
+                    getString(R.string.request_failed, FeatureLabels.humanize(requireContext(), it.message ?: it.toString()))
+                }
+                message?.let { Toasts.show(requireContext(), it) }
+                redraw()
                 refresh()
             }
         }
     }
 
-    /** Runs a CLI request that may take a while (restarts Bluetooth), then shows its answer. */
-    private fun run(f: Feature, vararg args: String) {
-        busy += f.key
-        switches[f.key]?.let { it.isEnabled = false; it.summary = getString(R.string.feature_working) }
-        io.execute {
-            val answer = runCatching { RootShell.shizukaJson(*args) }
-            main.post {
-                busy -= f.key
-                if (!isAdded) return@post
-                val message = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
-                if (message.isNotEmpty()) Toasts.show(requireContext(), message)
-                refresh()
-            }
-        }
-    }
-
-    private fun qleaPriorityLabel(key: String) = getString(when (key) {
-        "96k" -> R.string.qlea_priority_96k
-        "lc3" -> R.string.qlea_priority_lc3
-        else -> R.string.qlea_priority_48k
-    })
-
-    private fun qleaPriorityShort(key: String) = when (key) {
-        "96k" -> "QLEA 96 kHz HQ"
-        "lc3" -> "LC3"
-        else -> "QLEA 48 kHz Lossless"
-    }
-
-    private fun qleaQhsLabel(key: String) = getString(when (key) {
-        "qhs6_adaptive" -> R.string.qlea_qhs_6_adaptive
-        "qhs4" -> R.string.qlea_qhs_4
-        "qhs3" -> R.string.qlea_qhs_3
-        else -> R.string.qlea_qhs_5
-    })
-
-    private fun pickQleaPriority() {
-        val keys = listOf("48k", "96k", "lc3")
-        val labels = keys.map { qleaPriorityLabel(it) }.toTypedArray()
-        val current = keys.indexOf(lastQleaPriority).coerceAtLeast(0)
+    /** A single-choice dialog with [current] checked; picking it again does nothing unless [reselect]. */
+    private fun <T> pick(title: Int, options: List<Option<T>>, current: T?, reselect: Boolean = false, onPick: (T) -> Unit) {
+        if (options.isEmpty()) return
+        val checked = options.indexOfFirst { it.value == current }
+        val items = options.map { twoLines(it.label, it.note) }.toTypedArray<CharSequence>()
         var dialog: AlertDialog? = null
         dialog = AlertDialog.Builder(requireContext())
-            .setTitle(R.string.qlea_priority_title)
-            .setSingleChoiceItems(labels, current) { _, which ->
+            .setTitle(title)
+            .setSingleChoiceItems(items, checked) { _, which ->
                 dialog?.dismiss()
-                if (which == current) return@setSingleChoiceItems
-                runQleaCmd("qlea", "priority", keys[which])
+                if (which != checked || reselect) onPick(options[which].value)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun pickQleaQhs() {
-        val keys = listOf("qhs5", "qhs6_adaptive", "qhs4", "qhs3")
-        val labels = keys.map { qleaQhsLabel(it) }.toTypedArray()
-        val current = keys.indexOf(lastQleaQhs).coerceAtLeast(0)
-        var dialog: AlertDialog? = null
-        dialog = AlertDialog.Builder(requireContext())
-            .setTitle(R.string.qlea_qhs_title)
-            .setSingleChoiceItems(labels, current) { _, which ->
-                dialog?.dismiss()
-                if (which == current) return@setSingleChoiceItems
-                runQleaCmd("qlea", "qhs", keys[which])
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun pickQleaTransport() {
-        val addr = lastLeDevice?.optString("address")?.ifEmpty { null }
-            ?: lastDevice?.optString("address")?.ifEmpty { null }
-            ?: return
-        val items = arrayOf(
-            getString(R.string.qlea_transport_prefer_le),
-            getString(R.string.qlea_transport_prefer_a2dp),
-        )
-        AlertDialog.Builder(requireContext())
-            .setTitle(R.string.qlea_transport_title)
-            .setItems(items) { _, which ->
-                runQleaCmd("qlea", "transport", if (which == 0) "le" else "a2dp", addr)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun runQleaCmd(vararg args: String) {
-        qleaBusy = true
-        qleaPriorityRow.isEnabled = false
-        qleaQhsRow.isEnabled = false
-        qleaTransportRow.isEnabled = false
-        io.execute {
-            val answer = runCatching { RootShell.shizukaJson(*args) }
-            main.post {
-                qleaBusy = false
-                if (!isAdded) return@post
-                val msg = answer.fold({ it.optString("message") }, { it.message ?: it.toString() })
-                if (msg.isNotEmpty()) Toasts.show(requireContext(), msg)
-                refresh()
-            }
+    /** [label] with [note] under it, smaller and in the secondary text colour. */
+    private fun twoLines(label: String, note: String?): CharSequence {
+        if (note == null) return label
+        val tv = TypedValue()
+        requireContext().theme.resolveAttribute(android.R.attr.textColorSecondary, tv, true)
+        val color = if (tv.resourceId != 0) requireContext().getColor(tv.resourceId) else tv.data
+        return SpannableStringBuilder(label).append('\n').apply {
+            val start = length
+            append(note)
+            setSpan(RelativeSizeSpan(0.85f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(color), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 

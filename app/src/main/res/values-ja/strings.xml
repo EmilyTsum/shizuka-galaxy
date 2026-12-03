@@ -5,10 +5,14 @@
     <string name="status_not_installed">未インストール</string>
     <string name="status_old_module">旧版モジュール（s25_aptx_adaptive）が残っています。削除して再起動してください。</string>
 
+    <!-- ステータス -->
     <string name="section_now">ステータス</string>
     <string name="now_device">Bluetooth オーディオ</string>
     <string name="now_no_device">Bluetooth オーディオ機器なし</string>
-    <string name="now_mode">モード</string>
+    <string name="now_le_audio">LE Audio</string>
+    <string name="now_qlea">aptX Adaptive LE・%1$s kHz</string>
+    <string name="codec_unknown">コーデック %1$d</string>
+    <string name="now_codec">コーデック</string>
     <string name="mode_hq">aptX Adaptive HQ・%1$s kHz / %2$d bit</string>
     <string name="mode_ll">aptX Adaptive LL・%1$s kHz / %2$d bit</string>
     <string name="mode_lossless">aptX Lossless・%1$s kHz / %2$d bit</string>
@@ -16,14 +20,35 @@
     <string name="mode_switching">切り替え中…</string>
     <string name="mode_switching_to">%1$s に切り替え中…</string>
     <string name="mode_switch_failed">%1$s に切り替えられませんでした</string>
-    <string name="now_helper">モジュール</string>
-    <string name="helper_running">%1$s・ヘルパー実行中</string>
-    <string name="helper_stopped">%1$s・ヘルパー停止中</string>
-    <string name="helper_stopped_short">ヘルパー停止中</string>
-    <string name="codec_unknown">コーデック %1$d</string>
+    <string name="le_codec_title">コーデック（Bluetooth を再起動します）</string>
+    <string name="le_codec_48k">aptX Adaptive LE・48 kHz Lossless</string>
+    <string name="le_codec_48k_note">推奨。使えないときは 96 kHz HQ → LC3</string>
+    <string name="le_codec_96k">aptX Adaptive LE・96 kHz HQ</string>
+    <string name="le_codec_96k_note">ハイレゾ（非可逆）。使えないときは 48 kHz → LC3</string>
+    <string name="le_codec_lc3">LC3（標準）</string>
+    <string name="le_codec_lc3_note">比較試聴用。aptX を使いません</string>
+    <string name="le_codec_working">Bluetooth を再起動しています…</string>
+    <string name="now_connection">接続方式</string>
+    <string name="connection_le">LE Audio</string>
+    <string name="connection_le_note">aptX Adaptive LE を使います。接続ポリシーの修復も兼ねます</string>
+    <string name="connection_a2dp">A2DP（Classic）</string>
+    <string name="connection_a2dp_note">aptX Adaptive と aptX Lossless を使います</string>
+    <string name="connection_a2dp_stock_note">純正のコーデックのみ。aptX Adaptive は「機能」でオンにします</string>
+    <string name="now_quality">品質</string>
+    <string name="quality_lock_line">品質固定: %1$s</string>
+    <string name="quality_setting_line">品質設定: %1$s</string>
+    <string name="quality_no_device">Bluetooth オーディオ機器なし</string>
+    <string name="quality_reading">エンコーダを読み取り中…</string>
+    <string name="quality_idle">再生していません</string>
+    <string name="quality_level">レベル %1$d</string>
+    <string name="quality_level_lossless">レベル %1$d・Lossless</string>
+    <string name="quality_level_locked">レベル %1$d（固定）</string>
+    <string name="quality_level_unknown">レベル不明</string>
+    <string name="kbps">%1$d kbps</string>
 
+    <!-- 品質固定の今の状態（Classic） -->
     <string name="lock_unknown">不明</string>
-    <string name="lock_feature_off">オフ（機能が有効になっていません）</string>
+    <string name="lock_feature_off">オフ（機能がオンになっていません）</string>
     <string name="lock_not_lockable">このコーデックでは使いません</string>
     <string name="lock_off_for_mode">%1$s はオフ</string>
     <string name="lock_no_hook">レベル %1$d・オーディオ HAL にフックが読み込まれていません</string>
@@ -34,56 +59,7 @@
     <string name="lock_details">品質固定の詳細</string>
     <string name="lock_counts">適用 %1$d 回・レート不一致 %2$d 回・開き直し %3$d 回</string>
 
-    <string name="section_features">機能</string>
-    <string name="feature_quality_lock">品質固定</string>
-    <string name="feature_quality_lock_summary">エンコーダの品質レベルを固定し、下がらないようにします</string>
-    <string name="feature_aptx">aptX Adaptive</string>
-    <string name="feature_aptx_summary">aptX Adaptive（最大 96 kHz / 24 bit）と aptX Lossless を使えるようにします</string>
-    <string name="feature_controller_fw">コントローラのファームウェア</string>
-    <string name="feature_controller_fw_summary">同じチップの他機種の新しい Bluetooth ファームウェアに差し替えます。品質レベルが変わるときの途切れを抑え、QHS も有効になります</string>
-    <string name="feature_qlea">aptX Adaptive LE（QLEA）</string>
-    <string name="feature_qlea_summary">LE Audio で 48 kHz Lossless 24-bit・96 kHz HQ を使えるようにします（正規 IMCL 1行修正込み・コントローラ FW 必須）</string>
-    <string name="feature_qhs">QHS</string>
-    <string name="feature_qhs_summary">コントローラの高速リンクを有効にします。Lossless の安定に必要です</string>
-    <string name="feature_working">適用中…Bluetooth オーディオが数秒止まります</string>
-    <string name="feature_pending">オン・未適用（「まとめて適用」で反映）</string>
-    <string name="feature_unsupported">使えません: %1$s</string>
-    <string name="trial_row_title">%1$s を確定しますか？</string>
-    <string name="trial_row_summary">確定しなければ %1$d:%2$02d 後に自動で元に戻ります</string>
-    <string name="toggle_on_title">%1$s をオンにしますか？</string>
-    <string name="toggle_off_title">%1$s をオフにしますか？</string>
-    <string name="toggle_on_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。初回は試用として適用されます。音に問題がなければ確定してください。確定しなければ自動で元に戻ります。</string>
-    <string name="toggle_off_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。</string>
-    <string name="toggle_on">オンにする</string>
-    <string name="toggle_off">オフにする</string>
-
-    <string name="section_levels">品質固定のレベル</string>
-    <string name="section_levels_for">品質固定のレベル・%1$s</string>
-    <string name="level_hq96">aptX Adaptive 96 kHz</string>
-    <string name="level_hq48">aptX Adaptive 48 kHz</string>
-    <string name="level_lossless">aptX Lossless</string>
-    <string name="level_off">オフ</string>
-    <string name="level_n">レベル %1$d</string>
-    <string name="levels_footer">イヤホンとモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフはエンコーダが通常どおり調整します。変更は再生中でもすぐに反映されます。</string>
-    <string name="level_failed">レベルを保存できませんでした</string>
-
-    <string name="trial_channel">機能の試用</string>
-    <string name="trial_title">%1$s を試用中</string>
-    <string name="trial_text">何か再生してみてください。問題なく音が出たら確定してください。確定しなければ自動で元に戻ります。</string>
-    <string name="trial_confirm">音が出たので確定</string>
-    <string name="trial_rollback">今すぐ戻す</string>
-    <string name="trial_confirmed">%1$s を有効にしました</string>
-    <string name="trial_rolled_back">%1$s を元に戻しました</string>
-    <string name="now_quality">品質</string>
-    <string name="quality_lock_line">品質固定: %1$s</string>
-    <string name="quality_no_device">Bluetooth オーディオ機器なし</string>
-    <string name="quality_reading">エンコーダを読み取り中…</string>
-    <string name="quality_idle">再生していません</string>
-    <string name="quality_level">レベル %1$d</string>
-    <string name="quality_level_lossless">レベル %1$d・Lossless</string>
-    <string name="quality_level_locked">レベル %1$d（固定）</string>
-    <string name="quality_level_unknown">レベル不明</string>
-    <string name="kbps">%1$d kbps</string>
+    <!-- 電波 -->
     <string name="section_link">電波とビットレート</string>
     <string name="link_now">現在</string>
     <string name="link_rssi">RSSI %1$d dBm</string>
@@ -94,6 +70,7 @@
     <string name="link_wifi">2.4 GHz の Wi-Fi が動作中</string>
     <string name="link_graph_rssi">RSSI（dBm）</string>
     <string name="link_graph_bitrate">ビットレート（kbps）・破線は目標</string>
+    <string name="link_graph_bitrate_le">ビットレート（kbps）</string>
     <string name="link_graph_lost">欠落パケット（毎秒・左右合計）</string>
     <string name="link_qhs">QHS %1$d</string>
     <string name="link_ears">左 %1$s / 右 %2$s</string>
@@ -101,34 +78,90 @@
     <string name="link_bitrate_payload">エンコーダ出力 %1$d kbps（1 パケット %2$d バイト）</string>
     <string name="link_retransmit">再送率（長期）%1$s %%</string>
     <string name="link_lost">欠落 毎秒 %1$s（累計 %2$d）</string>
-    <string name="status_lost">欠落 %1$.1f/秒</string>
-    <string name="status_notify_channel">再生ステータス</string>
-    <string name="status_notify_title">再生中に通知で表示</string>
-    <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
+
+    <!-- 品質固定のレベル -->
+    <string name="section_levels">品質固定</string>
+    <string name="section_levels_for">品質固定・%1$s</string>
+    <string name="level_hq96">aptX Adaptive 96 kHz</string>
+    <string name="level_hq48">aptX Adaptive 48 kHz</string>
+    <string name="level_lossless">aptX Lossless</string>
+    <string name="level_off">オフ</string>
+    <string name="level_n">レベル %1$d</string>
+    <string name="levels_footer">このイヤホンのモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフはエンコーダが通常どおり調整します。変更は再生中でもすぐに反映されます。</string>
+    <string name="levels_footer_le">LE Audio の設定です。再生中に変えると音が一瞬途切れ、すぐに反映されます。固定すると電波が弱くなってもビットレートを下げないため、途切れることがあります。</string>
+    <string name="level_failed">レベルを保存できませんでした</string>
+    <string name="level_le">aptX Adaptive LE</string>
+    <string name="le_quality_auto6">自動・QHS 6 まで</string>
+    <string name="le_quality_auto6_note">電波が良ければ 2.1 Mbps まで上げます</string>
+    <string name="le_quality_auto5">自動・QHS 5 まで</string>
+    <string name="le_quality_auto5_note">推奨。QHS 5 から始め、電波が弱いと下げます</string>
+    <string name="le_quality_lock5">QHS 5 に固定</string>
+    <string name="le_quality_lock5_note">48 kHz で Lossless 1,740 kbps</string>
+    <string name="le_quality_lock4">QHS 4 に固定</string>
+    <string name="le_quality_lock4_note">48 kHz で Lossless 1,390 kbps</string>
+    <string name="le_quality_lock3">QHS 3 に固定</string>
+    <string name="le_quality_lock3_note">非可逆。電波が弱い場所向け</string>
+    <string name="le_quality_applied">反映しました</string>
+    <string name="le_quality_next">次の再生から反映されます</string>
+
+    <!-- 機能 -->
+    <string name="section_features">機能</string>
+    <string name="feature_quality_lock">品質固定</string>
+    <string name="feature_quality_lock_summary">aptX Adaptive の品質レベルを固定し、下がらないようにします</string>
+    <string name="feature_aptx">aptX Adaptive</string>
+    <string name="feature_aptx_summary">aptX Adaptive（最大 96 kHz / 24 bit）と aptX Lossless を使えるようにします</string>
+    <string name="feature_controller_fw">コントローラのファームウェア</string>
+    <string name="feature_controller_fw_summary">同じチップ向けの新しい Bluetooth ファームウェアに差し替えます。品質レベルが変わるときの途切れが減り、QHS も有効になります</string>
+    <string name="feature_qlea">aptX Adaptive LE</string>
+    <string name="feature_qlea_summary">LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）を使えるようにします。コントローラのファームウェアが必要です</string>
+    <string name="feature_qhs">QHS</string>
+    <string name="feature_qhs_summary">コントローラの高速リンクを有効にします。Lossless の安定に必要です</string>
+    <string name="feature_working">適用中…Bluetooth オーディオが数秒止まります</string>
+    <string name="feature_pending">オン・未適用（「まとめて適用」で反映）</string>
+    <string name="feature_unsupported">使えません: %1$s</string>
+    <string name="feature_note">%1$s・%2$s</string>
+    <string name="feature_on_done">%1$s をオンにしました</string>
+    <string name="feature_off_done">%1$s をオフにしました</string>
+    <string name="feature_trial_started">%1$s を試用でオンにしました。音に問題がなければ確定してください</string>
+    <string name="request_failed">失敗しました: %1$s</string>
+    <string name="trial_row_title">%1$s を確定しますか？</string>
+    <string name="trial_row_summary">確定しなければ %1$d:%2$02d 後に自動で元に戻ります</string>
+    <string name="toggle_on_title">%1$s をオンにしますか？</string>
+    <string name="toggle_off_title">%1$s をオフにしますか？</string>
+    <string name="toggle_on_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。初回は試用として適用されます。音に問題がなければ確定してください。確定しなければ自動で元に戻ります。</string>
+    <string name="toggle_off_message">Bluetooth オーディオが数秒止まり、イヤホンの再接続が必要になることがあります。</string>
+    <string name="toggle_on">オンにする</string>
+    <string name="toggle_off">オフにする</string>
     <string name="apply_row">まとめて適用</string>
     <string name="apply_row_summary">オンのまま未適用: %1$s。押すと Bluetooth オーディオが数秒止まります</string>
+
+    <!-- 通知 -->
+    <string name="trial_channel">機能の試用</string>
+    <string name="trial_title">%1$s を試用中</string>
+    <string name="trial_text">何か再生してみてください。問題なく音が出たら確定してください。確定しなければ自動で元に戻ります。</string>
+    <string name="trial_confirm">音が出たので確定</string>
+    <string name="trial_rollback">今すぐ戻す</string>
+    <string name="trial_confirmed">%1$s を有効にしました</string>
+    <string name="trial_rolled_back">%1$s を元に戻しました</string>
     <string name="apply_title">Shizuka の機能を適用できます</string>
     <string name="apply_text">%1$s がオンのまま未適用です。適用すると Bluetooth オーディオが 1 回だけ数秒止まります</string>
     <string name="apply_button">適用</string>
     <string name="apply_working">適用中…Bluetooth オーディオが数秒止まります</string>
     <string name="apply_done">適用しました</string>
     <string name="apply_failed">適用できなかった機能があります</string>
+    <string name="status_lost">欠落 %1$.1f/秒</string>
+    <string name="status_notify_channel">再生ステータス</string>
 
-    <string name="section_qlea">aptX Adaptive LE（QLEA）設定</string>
-    <string name="qlea_priority_title">LE Audio コーデック優先順位</string>
-    <string name="qlea_priority_48k">48 kHz Lossless 優先（48k → 96k → LC3）</string>
-    <string name="qlea_priority_96k">96 kHz HQ 優先（96k → 48k → LC3）</string>
-    <string name="qlea_priority_lc3">LC3 優先（比較試聴用）</string>
-    <string name="qlea_qhs_title">QHS リンク上限</string>
-    <string name="qlea_qhs_5">QHS 5 安定（推奨・1,740 kbps）</string>
-    <string name="qlea_qhs_6_adaptive">QHS 6 アダプティブ（最大 2.1 Mbps・IMCL 自動調整）</string>
-    <string name="qlea_qhs_4">QHS 4 上限（1,390 kbps）</string>
-    <string name="qlea_qhs_3">QHS 3 上限（1,032 kbps）</string>
-    <string name="qlea_transport_title">接続方式の切替・修復（LE Audio / A2DP）</string>
-    <string name="qlea_transport_summary_le">%1$s・LE Audio 接続中（タップして切替・修復）</string>
-    <string name="qlea_transport_summary_a2dp">%1$s・A2DP 接続中（タップして LE Audio 優先に切替）</string>
-    <string name="qlea_transport_none">接続中の Bluetooth オーディオ機器なし</string>
-    <string name="qlea_transport_prefer_le">LE Audio 優先に切替（ポリシー修復）</string>
-    <string name="qlea_transport_prefer_a2dp">A2DP 優先に戻す</string>
-    <string name="now_le_audio">LE Audio（%1$s）</string>
+    <!-- アプリ -->
+    <string name="section_app">アプリ</string>
+    <string name="status_notify_title">再生中に通知で表示</string>
+    <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
+    <string name="now_helper">モジュール</string>
+    <string name="helper_running">%1$s・ヘルパー実行中</string>
+    <string name="helper_stopped">%1$s・ヘルパー停止中</string>
+    <string name="helper_stopped_short">ヘルパー停止中</string>
+
+    <!-- Quick settings tile -->
+    <string name="tile_label">LE Audio</string>
+    <string name="tile_no_device">接続なし</string>
 </resources>
