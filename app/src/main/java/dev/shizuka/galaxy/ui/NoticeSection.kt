@@ -59,25 +59,47 @@ internal class NoticeSection(private val category: PreferenceCategory, problems:
     }
 
     fun show(n: Now) {
-        noRoot?.isVisible = false
-        helper?.isVisible = !n.running
-        oldModule?.isVisible = n.oldModule
+        var anyVisible = false
+        noRoot?.let { if (it.isVisible) it.isVisible = false }
+        helper?.let {
+            val v = !n.running
+            if (it.isVisible != v) it.isVisible = v
+            if (v) anyVisible = true
+        }
+        oldModule?.let {
+            val v = n.oldModule
+            if (it.isVisible != v) it.isVisible = v
+            if (v) anyVisible = true
+        }
+        var waiting: MutableList<FeatureLabels.Feature>? = null
         for (f in FeatureLabels.ALL) {
             val x = n.feature(f.key)
+            if (x?.optBoolean("pending_apply") == true) {
+                if (waiting == null) waiting = ArrayList(FeatureLabels.ALL.size)
+                waiting.add(f)
+            }
             val notice = trials.getValue(f.key)
-            notice.isVisible = n.running && x?.optString("phase") == "trial"
-            if (!notice.isVisible) continue
+            val showTrial = n.running && x?.optString("phase") == "trial"
+            if (notice.isVisible != showTrial) notice.isVisible = showTrial
+            if (!showTrial) continue
+            anyVisible = true
             val left = x!!.optLong("trial_remaining_s")
             val working = Busy.feature(f.key) in StatusHub.busy
-            notice.summary = if (working) ctx.getString(R.string.feature_working)
+            val nextSummary = if (working) ctx.getString(R.string.feature_working)
                 else ctx.getString(R.string.trial_notice_text, left / 60, left % 60)
-            notice.buttonsEnabled = !working
+            if (notice.summary != nextSummary) notice.summary = nextSummary
+            if (notice.buttonsEnabled != !working) notice.buttonsEnabled = !working
         }
-        val waiting = FeatureLabels.ALL.filter { n.feature(it.key)?.optBoolean("pending_apply") == true }
-        applyNotice.isVisible = n.running && (waiting.isNotEmpty() || Busy.APPLY in StatusHub.busy)
-        applyNotice.buttonsEnabled = Busy.APPLY !in StatusHub.busy
-        applyNotice.summary = if (Busy.APPLY in StatusHub.busy) ctx.getString(R.string.feature_working)
-            else ctx.getString(R.string.notice_apply_text, waiting.joinToString(" / ") { ctx.getString(it.title) })
-        category.isVisible = (0 until category.preferenceCount).any { category.getPreference(it).isVisible }
+        val applyBusy = Busy.APPLY in StatusHub.busy
+        val showApply = n.running && (waiting != null || applyBusy)
+        if (applyNotice.isVisible != showApply) applyNotice.isVisible = showApply
+        if (showApply) {
+            anyVisible = true
+            if (applyNotice.buttonsEnabled != !applyBusy) applyNotice.buttonsEnabled = !applyBusy
+            val nextSummary = if (applyBusy) ctx.getString(R.string.feature_working)
+                else ctx.getString(R.string.notice_apply_text, waiting.orEmpty().joinToString(" / ") { ctx.getString(it.title) })
+            if (applyNotice.summary != nextSummary) applyNotice.summary = nextSummary
+        }
+        if (category.isVisible != anyVisible) category.isVisible = anyVisible
     }
 }

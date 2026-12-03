@@ -69,7 +69,8 @@ class QleaLinkStats {
             }
             return true
         }
-        if (!text.contains("QLEA: ") && !text.contains("SPF_AX3_BLE_ENC: ") && !text.contains("ax3ble_")) return false
+        val qIdx = text.indexOf("QLEA: ")
+        if (qIdx < 0 && !text.contains("SPF_AX3_BLE_ENC: ") && !text.contains("ax3ble_")) return false
         val ctx = CONTEXT.find(text)?.groupValues?.get(1)
         if (ctx != null && ctx != context) {
             // A new encoder instance: its counters start again from zero.
@@ -77,34 +78,47 @@ class QleaLinkStats {
             context = ctx
         }
         lastS = time
-        when {
-            text.contains("Encoding State-") -> STATE.find(text)?.let { m ->
-                val name = m.groupValues[1]
-                state = name
-                level = HQ.find(name)?.groupValues?.get(1)?.toIntOrNull()
-                stateLossless = name.contains("LOSSLESS")
+        if (qIdx >= 0) {
+            val after = qIdx + 6
+            if (after < text.length) {
+                when (text[after]) {
+                    'E' -> STATE.find(text, qIdx)?.let { m ->
+                        val name = m.groupValues[1]
+                        state = name
+                        level = HQ.find(name)?.groupValues?.get(1)?.toIntOrNull()
+                        stateLossless = name.contains("LOSSLESS")
+                    }
+                    'P' -> {
+                        PROFILE.find(text, qIdx)?.let { profile = it.groupValues[1] }
+                            ?: PAYLOAD.find(text, qIdx)?.let { payloadBytes = it.groupValues[1].toInt() }
+                    }
+                    'B' -> {
+                        BITRATE.find(text, qIdx)?.let { bitrateBps = it.groupValues[1].toLong() }
+                            ?: BN.find(text, qIdx)?.let { bn = it.groupValues[1].toInt() }
+                    }
+                    'Q' -> QHS.find(text, qIdx)?.let { qhsLevel = it.groupValues[1].toInt() }
+                    'N' -> {
+                        RATE.find(text, qIdx)?.let { sampleRateHz = it.groupValues[1].toInt() }
+                            ?: PACKETS.find(text, qIdx)?.let { m ->
+                                val ch = m.groupValues[1].toInt()
+                                if (ch in 0..1) count(ears[ch], time, m.groupValues[2].toLong())
+                            }
+                    }
+                    'R' -> RSSI_AVG.find(text, qIdx)?.let { rssiAvgDbm = it.groupValues[1].toDoubleOrNull() }
+                    'W' -> WIFI.find(text, qIdx)?.let { wifi24 = it.groupValues[1] != "0" }
+                }
             }
-            text.contains("Profile-") -> PROFILE.find(text)?.let { profile = it.groupValues[1] }
-            text.contains("Bit rate-") -> BITRATE.find(text)?.let { bitrateBps = it.groupValues[1].toLong() }
-            text.contains("Payload size-") -> PAYLOAD.find(text)?.let { payloadBytes = it.groupValues[1].toInt() }
-            text.contains("QHS-") -> QHS.find(text)?.let { qhsLevel = it.groupValues[1].toInt() }
-            text.contains("BN-") -> BN.find(text)?.let { bn = it.groupValues[1].toInt() }
-            text.contains("Negotiated sample rate-") -> RATE.find(text)?.let { sampleRateHz = it.groupValues[1].toInt() }
-            text.contains("RSSI level-") -> RSSI_AVG.find(text)?.let { rssiAvgDbm = it.groupValues[1].toDoubleOrNull() }
-            text.contains("Wifi 2.4 GHz active-") -> WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
-            text.contains("stream 0 rssi") -> EAR_RSSI.find(text)?.let { m ->
+        } else if (text.contains("stream 0 rssi")) {
+            EAR_RSSI.find(text)?.let { m ->
                 ears[0].rssiDbm = m.groupValues[1].toInt()
                 ears[1].rssiDbm = m.groupValues[2].toInt()
                 rssiS = time
             }
-            text.contains("WC LongPER") -> PER.find(text)?.let { m ->
+        } else if (text.contains("WC LongPER")) {
+            PER.find(text)?.let { m ->
                 ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()
                 ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()
                 perS = time
-            }
-            text.contains("Packet Stats for Channel") -> PACKETS.find(text)?.let { m ->
-                val ch = m.groupValues[1].toInt()
-                if (ch in 0..1) count(ears[ch], time, m.groupValues[2].toLong())
             }
         }
         return true
