@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
+import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
 import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.A2dpCodecs.ADAPTIVE
@@ -37,6 +38,7 @@ internal class CodecFragment : ShizukaFragment() {
     private lateinit var a2dpFooter: FooterPreference
 
     private lateinit var leCategory: PreferenceCategory
+    private lateinit var leGameMode: SwitchPreferenceCompat
     private lateinit var leCodec: ChoicePreference
     private lateinit var leFormat: ChoicePreference
     private lateinit var lePlaying: Preference
@@ -65,9 +67,19 @@ internal class CodecFragment : ShizukaFragment() {
         a2dpFooter = footer(R.string.codec_a2dp_footer)
 
         leCategory = category(R.string.section_codec_le)
+        leGameMode = SwitchPreferenceCompat(preferenceManager.context).apply {
+            setTitle(R.string.game_mode_title)
+            setSummary(R.string.game_mode_summary)
+            isPersistent = false
+            setOnPreferenceChangeListener { _, value -> setLeGameMode(value as Boolean); false }
+            leCategory.addPreference(this)
+        }
         leCodec = choice(leCategory, R.string.codec_family) { key ->
-            // aptX starts at the recommended 48 kHz Lossless.
-            setLePriority(if (key == "lc3") "lc3" else "48k")
+            when (key) {
+                "lc3" -> setLePriority("lc3")
+                "lc3_ll" -> setLePriority("lc3_ll")
+                else -> setLePriority(StatusHub.lastNonGameLePriority)
+            }
         }
         leFormat = choice(leCategory, R.string.codec_le_format) { setLePriority(it) }
         lePlaying = row(leCategory, R.string.codec_le_playing)
@@ -158,17 +170,40 @@ internal class CodecFragment : ShizukaFragment() {
 
     private fun showLe(n: Now) {
         val priority = n.qlea?.stringOrNull("priority") ?: "48k"
+        if (priority == "48k" || priority == "96k") StatusHub.lastNonGameLePriority = priority
         val working = Busy.LE_PRIORITY in busy
+        leGameMode.isEnabled = n.running && !StatusHub.leBusy
+        if (!working) leGameMode.isChecked = priority == "lc3_ll"
+        leGameMode.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         leCodec.isEnabled = n.running && !StatusHub.leBusy
-        leCodec.offer(listOf("aptx" to getString(R.string.codec_le_aptx), "lc3" to getString(R.string.codec_le_lc3)),
-            if (priority == "lc3") "lc3" else "aptx",
-            summary = if (working) getString(R.string.le_codec_working) else null)
-        leFormat.isVisible = priority != "lc3"
+        leCodec.offer(
+            listOf(
+                "aptx" to getString(R.string.codec_le_aptx),
+                "lc3_ll" to getString(R.string.codec_le_lc3_ll),
+                "lc3" to getString(R.string.codec_le_lc3),
+            ),
+            when (priority) {
+                "lc3" -> "lc3"
+                "lc3_ll" -> "lc3_ll"
+                else -> "aptx"
+            },
+            summary = if (working) getString(R.string.le_codec_working) else null,
+        )
+        leFormat.isVisible = priority == "48k" || priority == "96k"
         leFormat.isEnabled = n.running && !StatusHub.leBusy
         leFormat.offer(listOf("48k" to getString(R.string.codec_le_48k), "96k" to getString(R.string.codec_le_96k)), priority)
         // What plays may be a fallback from what was picked.
         lePlaying.isVisible = n.streaming
         lePlaying.summary = text.playing(n)
+    }
+
+    private fun setLeGameMode(enabled: Boolean) {
+        val current = now?.qlea?.stringOrNull("priority") ?: "48k"
+        if (current == "48k" || current == "96k") StatusHub.lastNonGameLePriority = current
+        val next = if (enabled) "lc3_ll" else StatusHub.lastNonGameLePriority
+        if (next == current) return
+        leGameMode.isChecked = enabled
+        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
     }
 
     private fun setLePriority(key: String) {

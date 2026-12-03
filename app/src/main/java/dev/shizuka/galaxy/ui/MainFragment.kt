@@ -7,6 +7,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.StatusHub.Busy
 
 /**
@@ -26,6 +27,7 @@ internal class MainFragment : ShizukaFragment() {
     private lateinit var statusCategory: PreferenceCategory
     private lateinit var device: Preference
     private lateinit var codecRow: Preference
+    private lateinit var gameModeSwitch: SwitchPreferenceCompat
     private lateinit var qualityRow: Preference
     private lateinit var signalRow: Preference
     private lateinit var settingsCategory: PreferenceCategory
@@ -42,9 +44,17 @@ internal class MainFragment : ShizukaFragment() {
             runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         }.apply { setSummary(R.string.status_loading) }
         codecRow = link(statusCategory, R.string.screen_codec, Screen.CODEC).showsValue()
+        gameModeSwitch = SwitchPreferenceCompat(preferenceManager.context).apply {
+            setTitle(R.string.game_mode_title)
+            setSummary(R.string.game_mode_summary)
+            isPersistent = false
+            isVisible = false
+            setOnPreferenceChangeListener { _, value -> setGameMode(value as Boolean); false }
+            statusCategory.addPreference(this)
+        }
         qualityRow = link(statusCategory, R.string.screen_quality, Screen.QUALITY)
         signalRow = link(statusCategory, R.string.screen_signal, Screen.SIGNAL)
-        for (p in listOf(codecRow, qualityRow, signalRow)) p.isVisible = false
+        for (p in listOf(codecRow, gameModeSwitch, qualityRow, signalRow)) p.isVisible = false
 
         settingsCategory = category(R.string.section_settings)
         featuresRow = link(settingsCategory, R.string.screen_features, Screen.FEATURES)
@@ -77,6 +87,15 @@ internal class MainFragment : ShizukaFragment() {
         device.summary = text.connection(n)
 
         for (p in listOf(codecRow, qualityRow, signalRow)) p.isVisible = n.connected
+        gameModeSwitch.isVisible = n.connected && n.leDev != null && n.qleaOn
+        if (gameModeSwitch.isVisible) {
+            val priority = n.qlea?.stringOrNull("priority") ?: "48k"
+            if (priority == "48k" || priority == "96k") StatusHub.lastNonGameLePriority = priority
+            val working = Busy.LE_PRIORITY in busy
+            gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy
+            if (!working) gameModeSwitch.isChecked = priority == "lc3_ll"
+            gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
+        }
         if (n.connected) {
             val sw = n.h?.optJSONObject("codec_switch")?.takeIf { it.optString("state") == "pending" }
             codecRow.summary = when {
@@ -109,6 +128,15 @@ internal class MainFragment : ShizukaFragment() {
             trial.takeIf { it.isNotEmpty() }?.let { l -> getString(R.string.features_trial, l.joinToString(" / ") { getString(it.title) }) },
             waiting.takeIf { it.isNotEmpty() }?.let { l -> getString(R.string.features_waiting, l.joinToString(" / ") { getString(it.title) }) },
         ).joinToString(" · ")
+    }
+
+    private fun setGameMode(enabled: Boolean) {
+        val current = now?.qlea?.stringOrNull("priority") ?: "48k"
+        if (current == "48k" || current == "96k") StatusHub.lastNonGameLePriority = current
+        val next = if (enabled) "lc3_ll" else StatusHub.lastNonGameLePriority
+        if (next == current) return
+        gameModeSwitch.isChecked = enabled
+        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
     }
 
     private fun setStatusNotification(enabled: Boolean) {

@@ -82,7 +82,7 @@ class QleaProfile(
         return out
     }
 
-    /** Inserts QLEA V2 48 kHz & 96 kHz codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
+    /** Inserts QLEA V2 48/96 kHz and LC3 7.5 ms low-latency codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
     fun patchAudioSetConfigurations(stockJson: String): String {
         val root = JSONObject(stockJson)
         val codecs = root.getJSONArray("codec_configurations")
@@ -92,43 +92,78 @@ class QleaProfile(
         val codecEntries = listOf(
             qleaCodecConfig(CODEC_48, 8),
             qleaCodecConfig(CODEC_96, 10),
+            lc3LowLatencyCodecConfig(CODEC_LC3_48_3_155, 155),
         )
-        val qosEntry = JSONObject()
-            .put("name", QOS_R10_L74)
-            .put("retransmission_number", 10)
-            .put("max_transport_latency", 74)
+        val qosEntries = listOf(
+            JSONObject()
+                .put("name", QOS_R10_L74)
+                .put("retransmission_number", 10)
+                .put("max_transport_latency", 74),
+            JSONObject()
+                .put("name", QOS_R3_L8)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 3)
+                .put("max_transport_latency", 8),
+            JSONObject()
+                .put("name", QOS_R3_L15)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 3)
+                .put("max_transport_latency", 15),
+            JSONObject()
+                .put("name", QOS_R2_L6)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 2)
+                .put("max_transport_latency", 6),
+        )
         val configEntries = listOf(
             qleaSetConfig(CFG_48, CODEC_48, QOS_R10_L74),
             qleaSetConfig(CFG_96, CODEC_96, QOS_R10_L74),
+            qleaSetConfig(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
+            qleaSetConfig(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
         )
 
         root.put("codec_configurations", prependUniqueByName(codecs, codecEntries))
-        root.put("qos_configurations", prependUniqueByName(qos, listOf(qosEntry)))
+        root.put("qos_configurations", prependUniqueByName(qos, qosEntries))
         root.put("configurations", prependUniqueByName(configs, configEntries))
         return root.toString(4) + "\n"
     }
 
-    /** Updates the "Media" scenario in stock audio_set_scenarios.json according to [priority]. */
+    /** Updates the "Media" and "Game" scenarios in stock audio_set_scenarios.json according to [priority]. */
     fun patchAudioSetScenarios(stockJson: String, priority: QleaPriority): String {
         val root = JSONObject(stockJson)
         val scns = root.getJSONArray("scenarios")
+        val managedMedia = setOf(CFG_48, CFG_96, CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155)
+        val gameTop = listOf(CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155, STOCK_LC3_48_3_LL, STOCK_LC3_48_1_LL)
         var foundMedia = false
         for (i in 0 until scns.length()) {
             val s = scns.getJSONObject(i)
-            if (s.optString("name") != "Media") continue
-            foundMedia = true
-            val existing = s.getJSONArray("configurations")
-            val kept = mutableListOf<String>()
-            for (j in 0 until existing.length()) {
-                val c = existing.getString(j)
-                if (c != CFG_48 && c != CFG_96) kept += c
+            when (s.optString("name")) {
+                "Media" -> {
+                    foundMedia = true
+                    val existing = s.getJSONArray("configurations")
+                    val kept = mutableListOf<String>()
+                    for (j in 0 until existing.length()) {
+                        val c = existing.getString(j)
+                        if (c !in managedMedia) kept += c
+                    }
+                    val ordered = when (priority) {
+                        QleaPriority.LOSSLESS_48 -> listOf(CFG_48, CFG_96) + kept
+                        QleaPriority.HQ_96 -> listOf(CFG_96, CFG_48) + kept
+                        QleaPriority.LC3_LL -> gameTop + kept.filterNot { it in gameTop }
+                        QleaPriority.LC3 -> kept
+                    }
+                    s.put("configurations", JSONArray(ordered))
+                }
+                "Game" -> {
+                    val existing = s.getJSONArray("configurations")
+                    val kept = mutableListOf<String>()
+                    for (j in 0 until existing.length()) {
+                        val c = existing.getString(j)
+                        if (c !in gameTop) kept += c
+                    }
+                    s.put("configurations", JSONArray(gameTop + kept))
+                }
             }
-            val ordered = when (priority) {
-                QleaPriority.LOSSLESS_48 -> listOf(CFG_48, CFG_96) + kept
-                QleaPriority.HQ_96 -> listOf(CFG_96, CFG_48) + kept
-                QleaPriority.LC3 -> kept
-            }
-            s.put("configurations", JSONArray(ordered))
         }
         require(foundMedia) { "audio_set_scenarios.json has no Media scenario" }
         return root.toString(4) + "\n"
@@ -174,9 +209,18 @@ class QleaProfile(
     companion object {
         const val CODEC_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48"
         const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
+        const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
         const val QOS_R10_L74 = "VND_QoS_Config_R10_L74"
+        const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
+        const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
+        const val QOS_R2_L6 = "VND_QoS_Config_R2_L6"
+        const val QOS_LOW_LATENCY = "QoS_Config_Low_Latency"
         const val CFG_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_High_Reliability"
         const val CFG_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96_High_Reliability"
+        const val CFG_LC3_LL_155_R3_L8 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L8"
+        const val CFG_LC3_LL_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_Low_Latency"
+        const val STOCK_LC3_48_3_LL = "Two-OneChan-SnkAse-Lc3_48_3_Low_Latency"
+        const val STOCK_LC3_48_1_LL = "Two-OneChan-SnkAse-Lc3_48_1_Low_Latency"
 
         fun parse(text: String): QleaProfile {
             val j = JSONObject(text)
@@ -246,6 +290,36 @@ class QleaProfile(
                             .put("type", 129)
                             .put("compound_value", JSONObject().put("value", JSONArray().put(samplingFreqEnum))),
                     ))
+                    .put("ase_channel_cnt", 1),
+            ))
+
+        private fun lc3LowLatencyCodecConfig(name: String, octetsPerFrame: Int): JSONObject = JSONObject()
+            .put("name", name)
+            .put("subconfigurations", JSONArray().put(
+                JSONObject()
+                    .put("ase_cnt", 2)
+                    .put("direction", "SINK")
+                    .put("codec_id", JSONObject()
+                        .put("coding_format", 6)
+                        .put("vendor_company_id", 0)
+                        .put("vendor_codec_id", 0))
+                    .put("codec_configuration", JSONArray()
+                        .put(JSONObject()
+                            .put("name", "sampling_frequency")
+                            .put("type", 1)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(8))))
+                        .put(JSONObject()
+                            .put("name", "frame_duration")
+                            .put("type", 2)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(0))))
+                        .put(JSONObject()
+                            .put("name", "octets_per_codec_frame")
+                            .put("type", 4)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(octetsPerFrame and 0xff).put((octetsPerFrame shr 8) and 0xff))))
+                        .put(JSONObject()
+                            .put("name", "codec_frame_blocks_per_sdu")
+                            .put("type", 5)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(1)))))
                     .put("ase_channel_cnt", 1),
             ))
 

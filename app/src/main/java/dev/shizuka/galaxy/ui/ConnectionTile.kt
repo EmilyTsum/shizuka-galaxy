@@ -91,7 +91,13 @@ class ConnectionTile : TileService() {
         val qlea = h.optJSONObject("qlea")
         val le = qlea?.optJSONObject("le_device") ?: return null
         val qleaOn = h.optJSONObject("features")?.optJSONObject("qlea").isOn()
-        val codec = if (qleaOn && qlea.optString("priority") != "lc3") "aptX Adaptive LE" else "LC3"
+        val priority = qlea.optString("priority")
+        val codec = when {
+            !qleaOn -> "LC3"
+            priority == "lc3_ll" -> "LC3 Low Latency"
+            priority == "lc3" -> "LC3"
+            else -> "aptX Adaptive LE"
+        }
         return State(le.optString("address"), le = true, codec = codec)
     }
 

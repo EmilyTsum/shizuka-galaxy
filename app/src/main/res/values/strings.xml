@@ -29,6 +29,7 @@
     <string name="now_qlea">aptX Adaptive LE · %1$s kHz</string>
     <string name="now_qlea_lossless">aptX Adaptive LE · %1$s kHz · Lossless</string>
     <string name="now_le_lc3">LE Audio · LC3</string>
+    <string name="now_le_lc3_ll">LE Audio · LC3 Low Latency (Game)</string>
     <string name="codec_unknown">Codec %1$d</string>
     <string name="mode_switching">Switching…</string>
     <string name="mode_switching_to">Switching to %1$s…</string>
@@ -182,12 +183,15 @@
     <string name="codec_a2dp_footer">Each change switches the codec at once; the sound stops for a moment. A field the earbuds do not offer with the new choice moves to the nearest one.</string>
     <string name="codec_a2dp_footer_lossless">aptX Lossless is always 44.1 kHz / 16 bit. Each change switches the codec at once; the sound stops for a moment.</string>
     <string name="codec_le_aptx">aptX Adaptive LE</string>
+    <string name="codec_le_lc3_ll">LC3 · Low latency (Game mode)</string>
     <string name="codec_le_lc3">LC3 (standard)</string>
+    <string name="game_mode_title">Game mode</string>
+    <string name="game_mode_summary">LC3 7.5 ms low latency (330 kbps) · restarts Bluetooth</string>
     <string name="codec_le_format">Format</string>
     <string name="codec_le_48k">48 kHz · Lossless (recommended)</string>
     <string name="codec_le_96k">96 kHz · HQ</string>
     <string name="codec_le_playing">Playing now</string>
-    <string name="codec_le_footer">Each change restarts Bluetooth. If the earbuds cannot use the chosen format, the other one is used, then LC3. LC3 is for comparison and does not use aptX.</string>
+    <string name="codec_le_footer">Each change restarts Bluetooth. Game mode uses LC3 7.5 ms / 330 kbps with low-latency QoS instead of aptX. Standard LC3 is for comparison.</string>
     <string name="codec_none_title">No earbuds connected</string>
     <string name="codec_none_summary">Tap to open Bluetooth settings</string>
     <string name="codec_le_lc3_title">LE Audio uses LC3</string>

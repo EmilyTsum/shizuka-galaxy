@@ -28,6 +28,7 @@
     <string name="now_qlea">aptX Adaptive LE・%1$s kHz</string>
     <string name="now_qlea_lossless">aptX Adaptive LE・%1$s kHz・Lossless</string>
     <string name="now_le_lc3">LE Audio・LC3</string>
+    <string name="now_le_lc3_ll">LE Audio・LC3 低遅延（ゲーム）</string>
     <string name="codec_unknown">コーデック %1$d</string>
     <string name="mode_switching">切り替え中…</string>
     <string name="mode_switching_to">%1$s に切り替え中…</string>
@@ -181,12 +182,15 @@
     <string name="codec_a2dp_footer">変更するとすぐに切り替わり、音が一瞬途切れます。選んだ組み合わせでイヤホンが対応していない項目は、近い値に自動で合わせます。</string>
     <string name="codec_a2dp_footer_lossless">aptX Lossless は 44.1 kHz / 16 bit 固定です。変更するとすぐに切り替わり、音が一瞬途切れます。</string>
     <string name="codec_le_aptx">aptX Adaptive LE</string>
+    <string name="codec_le_lc3_ll">LC3・低遅延（ゲームモード）</string>
     <string name="codec_le_lc3">LC3（標準）</string>
+    <string name="game_mode_title">ゲームモード</string>
+    <string name="game_mode_summary">LC3 7.5 ms 低遅延（330 kbps）・Bluetooth を再起動</string>
     <string name="codec_le_format">形式</string>
     <string name="codec_le_48k">48 kHz・Lossless（推奨）</string>
     <string name="codec_le_96k">96 kHz・HQ</string>
     <string name="codec_le_playing">再生中</string>
-    <string name="codec_le_footer">変更すると Bluetooth が再起動します。選んだ形式が使えないときは、もう一方の形式、LC3 の順に切り替わります。LC3 は比較用で aptX を使いません。</string>
+    <string name="codec_le_footer">変更すると Bluetooth が再起動します。ゲームモードでは aptX の代わりに LC3 7.5 ms / 330 kbps の低遅延 QoS を使います。標準 LC3 は比較用です。</string>
     <string name="codec_none_title">イヤホンが接続されていません</string>
     <string name="codec_none_summary">タップして Bluetooth 設定を開く</string>
     <string name="codec_le_lc3_title">LE Audio は LC3 で接続中</string>

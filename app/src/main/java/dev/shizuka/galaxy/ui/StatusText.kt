@@ -18,14 +18,21 @@ internal class StatusText(private val c: Context) {
     fun playing(n: Now): String {
         n.dev?.let { return codec(it) }
         if (n.leDev == null) return c.getString(R.string.now_no_device)
-        val lc3 = !n.qleaOn || n.qlea?.stringOrNull("priority") == "lc3"
+        val priority = n.qlea?.stringOrNull("priority")
+        val lc3Ll = n.qleaOn && priority == "lc3_ll"
+        val lc3 = !n.qleaOn || priority == "lc3" || lc3Ll
         val link = n.link?.takeIf { it.optBoolean("active") } ?: return when {
+            lc3Ll -> c.getString(R.string.now_le_lc3_ll)
             lc3 -> c.getString(R.string.now_le_lc3)
-            n.qlea?.stringOrNull("priority") == "96k" -> c.getString(R.string.now_qlea, CodecLabels.khz(96000))
+            priority == "96k" -> c.getString(R.string.now_qlea, CodecLabels.khz(96000))
             else -> c.getString(R.string.now_qlea_lossless, CodecLabels.khz(48000))
         }
         val rate = link.optJSONObject("qlea")?.intOrNull("sample_rate_hz")
-            ?: return c.getString(if (lc3) R.string.now_le_lc3 else R.string.now_le_audio)
+            ?: return c.getString(when {
+                lc3Ll -> R.string.now_le_lc3_ll
+                lc3 -> R.string.now_le_lc3
+                else -> R.string.now_le_audio
+            })
         return c.getString(if (link.optBoolean("lossless")) R.string.now_qlea_lossless else R.string.now_qlea, CodecLabels.khz(rate))
     }
 

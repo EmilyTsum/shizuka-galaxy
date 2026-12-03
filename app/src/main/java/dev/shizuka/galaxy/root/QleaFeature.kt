@@ -6,6 +6,7 @@ import android.system.Os
 import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
+import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
@@ -13,6 +14,7 @@ import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 
 /**
  * qlea: aptX Adaptive LE (QLEA, 48 kHz Lossless 24-bit & 96 kHz HQ) over LE Audio.
@@ -41,6 +43,7 @@ class QleaFeature(
 
     private val profileFile = File(moduleDir, "profiles/${profile.id}/qlea.json")
     private val qlea: QleaProfile? = runCatching { QleaProfile.parse(profileFile.readText()) }.getOrNull()
+    private val gmapPropFile = File(Paths.STATE_DIR, "qlea-properties.json")
 
     override val sharedTargets: Set<String> get() = qlea?.let { setOf(it.jni.path) } ?: emptySet()
 
@@ -53,7 +56,7 @@ class QleaFeature(
         qlea?.jni?.takeIf { it.path == target }?.namespaces ?: throw Unsupported("not a shared target: $target")
 
     override fun wantsSharedPatch(target: String): Boolean =
-        qlea?.jni?.path == target && settingsProvider().priority != QleaPriority.LC3
+        qlea?.jni?.path == target && settingsProvider().priority.isAptx
 
     override fun ownContributionSha256(target: String): String {
         val j = qlea?.jni?.takeIf { it.path == target } ?: throw Unsupported("not a shared target: $target")
@@ -161,7 +164,44 @@ class QleaFeature(
     override val restartPlan = RestartPlan(services = setOf(halService), bluetooth = true)
 
     override fun whileBluetoothOff(on: Boolean) {
-        if (on) writeDspConfig(settingsProvider().quality) else removeDspConfig()
+        if (on) {
+            writeDspConfig(settingsProvider().quality)
+            setGmapProperty()
+        } else {
+            removeDspConfig()
+            restoreGmapProperty()
+        }
+    }
+
+    /** Enables GMAP (Gaming Audio Profile) while QLEA is on, saving the earlier property value once. */
+    private fun setGmapProperty() {
+        val name = GMAP_PROPERTY
+        if (!gmapPropFile.isFile) {
+            val existed = Sys.run("getprop").text.lineSequence().any { it.startsWith("[$name]:") }
+            val current = RootFiles.systemProperty(name)
+            if (!existed || current != "true") {
+                val saved = JSONObject()
+                    .put("name", name)
+                    .put("existed", existed)
+                    .put("before", current)
+                    .put("written", "true")
+                RootFiles.writeAtomic(gmapPropFile, saved.toString(2) + "\n", 0b110_000_000)
+            }
+        }
+        runCatching { Sys.check("setprop", name, "true") }
+            .onFailure { log("qlea: could not set $name: ${it.message}") }
+    }
+
+    private fun restoreGmapProperty() {
+        if (!gmapPropFile.isFile) return
+        runCatching {
+            val s = JSONObject(gmapPropFile.readText())
+            val name = s.getString("name")
+            if (RootFiles.systemProperty(name) == s.getString("written")) {
+                Sys.run("setprop", name, if (s.getBoolean("existed")) s.getString("before") else "")
+            }
+        }
+        gmapPropFile.delete()
     }
 
     override fun namespacesOf(target: String): List<String>? {
@@ -254,5 +294,9 @@ class QleaFeature(
         }
         if (allOk) log("qlea: sent QHS enable HCI (fc51 01 00/01/02 03)")
         return allOk
+    }
+
+    companion object {
+        private const val GMAP_PROPERTY = "bluetooth.profile.gmap.enabled"
     }
 }

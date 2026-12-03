@@ -64,6 +64,8 @@ internal object StatusHub {
     /** Requests in flight (see [Busy]). */
     val busy = mutableSetOf<String>()
     val leBusy get() = busy.any { it.startsWith("le-") }
+    /** Last non-game LE Audio priority ("48k" or "96k"), restored when Game mode is turned off. */
+    var lastNonGameLePriority: String = "48k"
 
     /** The last frame, or null before the first one and while the module cannot be reached. */
     var last: Now? = null

@@ -76,22 +76,45 @@ class QleaProfileTest {
         val cfgPatched = JSONObject(p.patchAudioSetConfigurations(cfgStock))
         assertEquals(QleaProfile.CODEC_48, cfgPatched.getJSONArray("codec_configurations").getJSONObject(0).getString("name"))
         assertEquals(QleaProfile.CODEC_96, cfgPatched.getJSONArray("codec_configurations").getJSONObject(1).getString("name"))
+        assertEquals(QleaProfile.CODEC_LC3_48_3_155, cfgPatched.getJSONArray("codec_configurations").getJSONObject(2).getString("name"))
         assertEquals(QleaProfile.QOS_R10_L74, cfgPatched.getJSONArray("qos_configurations").getJSONObject(0).getString("name"))
+        assertEquals(QleaProfile.QOS_R3_L8, cfgPatched.getJSONArray("qos_configurations").getJSONObject(1).getString("name"))
+        assertEquals(QleaProfile.QOS_R3_L15, cfgPatched.getJSONArray("qos_configurations").getJSONObject(2).getString("name"))
+        assertEquals(QleaProfile.QOS_R2_L6, cfgPatched.getJSONArray("qos_configurations").getJSONObject(3).getString("name"))
         assertEquals(QleaProfile.CFG_48, cfgPatched.getJSONArray("configurations").getJSONObject(0).getString("name"))
         assertEquals(QleaProfile.CFG_96, cfgPatched.getJSONArray("configurations").getJSONObject(1).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L8, cfgPatched.getJSONArray("configurations").getJSONObject(2).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155, cfgPatched.getJSONArray("configurations").getJSONObject(3).getString("name"))
 
-        val scnStock = JSONObject().put("scenarios", JSONArray().put(
-            JSONObject().put("name", "Media").put("configurations", JSONArray().put("LC3_Media_1")),
-        )).toString()
+        val scnStock = JSONObject().put("scenarios", JSONArray()
+            .put(JSONObject().put("name", "Media").put("configurations", JSONArray().put("LC3_Media_1")))
+            .put(JSONObject().put("name", "Game").put("configurations", JSONArray()
+                .put("Two-OneChan-SnkAse-Lc3_48_2_Low_Latency")
+                .put(QleaProfile.STOCK_LC3_48_3_LL)))
+        ).toString()
 
-        fun mediaList(pri: QleaPriority): List<String> {
-            val a = JSONObject(p.patchAudioSetScenarios(scnStock, pri))
-                .getJSONArray("scenarios").getJSONObject(0).getJSONArray("configurations")
+        fun scnList(name: String, pri: QleaPriority): List<String> {
+            val scns = JSONObject(p.patchAudioSetScenarios(scnStock, pri)).getJSONArray("scenarios")
+            val s = (0 until scns.length()).map { scns.getJSONObject(it) }.first { it.getString("name") == name }
+            val a = s.getJSONArray("configurations")
             return List(a.length()) { a.getString(it) }
         }
-        assertEquals(listOf(QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"), mediaList(QleaPriority.LOSSLESS_48))
-        assertEquals(listOf(QleaProfile.CFG_96, QleaProfile.CFG_48, "LC3_Media_1"), mediaList(QleaPriority.HQ_96))
-        assertEquals(listOf("LC3_Media_1"), mediaList(QleaPriority.LC3))
+        assertEquals(listOf(QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"), scnList("Media", QleaPriority.LOSSLESS_48))
+        assertEquals(listOf(QleaProfile.CFG_96, QleaProfile.CFG_48, "LC3_Media_1"), scnList("Media", QleaPriority.HQ_96))
+        assertEquals(
+            listOf(QleaProfile.CFG_LC3_LL_155_R3_L8, QleaProfile.CFG_LC3_LL_155, QleaProfile.STOCK_LC3_48_3_LL, QleaProfile.STOCK_LC3_48_1_LL, "LC3_Media_1"),
+            scnList("Media", QleaPriority.LC3_LL),
+        )
+        assertEquals(listOf("LC3_Media_1"), scnList("Media", QleaPriority.LC3))
+        assertEquals(
+            listOf(QleaProfile.CFG_LC3_LL_155_R3_L8, QleaProfile.CFG_LC3_LL_155, QleaProfile.STOCK_LC3_48_3_LL, QleaProfile.STOCK_LC3_48_1_LL, "Two-OneChan-SnkAse-Lc3_48_2_Low_Latency"),
+            scnList("Game", QleaPriority.LC3_LL),
+        )
+        assertTrue(QleaPriority.LOSSLESS_48.isAptx)
+        assertTrue(QleaPriority.HQ_96.isAptx)
+        assertFalse(QleaPriority.LC3_LL.isAptx)
+        assertFalse(QleaPriority.LC3.isAptx)
+        assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("lc3_ll"))
     }
 
     @Test

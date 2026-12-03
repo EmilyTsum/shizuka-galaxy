@@ -10,8 +10,13 @@ enum class QleaPriority(val key: String) {
     LOSSLESS_48("48k"),
     /** 96 kHz HQ first, then 48 kHz Lossless 24-bit, then LC3 fallback. */
     HQ_96("96k"),
+    /** Game mode: LC3 7.5 ms / 330.7 kbps low-latency first (bypasses QLEA JNI hooks). */
+    LC3_LL("lc3_ll"),
     /** Stock LC3 first (bypasses QLEA hooks for A/B comparison). */
     LC3("lc3");
+
+    /** True when aptX Adaptive LE (QLEA) JNI hooks should be active. */
+    val isAptx: Boolean get() = this == LOSSLESS_48 || this == HQ_96
 
     companion object {
         fun parse(s: String?): QleaPriority? =

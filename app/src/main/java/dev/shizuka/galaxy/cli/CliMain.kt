@@ -51,7 +51,7 @@ commands:
   feature <name> on|off
              apply (first time: as a trial) or remove a feature; restarts audio
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
-  qlea priority <48k|96k|lc3>
+  qlea priority <48k|96k|lc3_ll|lc3>
              set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
   qlea quality <auto6|auto5|lock5|lock4|lock3>
              LE quality: adapt up to QHS 6 or 5, or lock at QHS 5, 4 or 3
@@ -319,7 +319,7 @@ developer:
     }
 
     private fun qlea(args: List<String>, json: Boolean): Int {
-        val usage = "usage: shizuka qlea [priority <48k|96k|lc3> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
+        val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
         fun bad(): Int { System.err.println(usage); return 64 }
         if (args.isEmpty()) {
             val s = QualityLockSettings.load().qlea
