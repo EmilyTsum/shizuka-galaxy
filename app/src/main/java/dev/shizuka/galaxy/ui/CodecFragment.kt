@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.ui
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
+import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.stringOrNull
+import dev.shizuka.galaxy.ui.A2dpCodecs.ADAPTIVE
+import dev.shizuka.galaxy.ui.A2dpCodecs.HQ
+import dev.shizuka.galaxy.ui.A2dpCodecs.LL
+import dev.shizuka.galaxy.ui.A2dpCodecs.LOSSLESS
+import dev.shizuka.galaxy.ui.StatusHub.Busy
+
+/**
+ * The codec, one setting per row instead of every combination in one list.
+ * - Connection: LE Audio or A2DP (only with aptX Adaptive LE; LE Audio alone has just LC3).
+ * - A2DP: codec (aptX Adaptive / Lossless), mode (HQ / LL), sample rate, bit
+ *   depth. Each pick is one codec switch, the other fields kept where the
+ *   earbuds allow ([A2dpCodecs.change]); while it settles the rows wait.
+ * - LE Audio: codec (aptX Adaptive LE / LC3) and, for aptX, the format
+ *   (48 kHz Lossless / 96 kHz HQ). Each restarts Bluetooth.
+ */
+internal class CodecFragment : ShizukaFragment() {
+    private lateinit var text: StatusText
+    private lateinit var connectionCategory: PreferenceCategory
+    private lateinit var connectionRow: Preference
+
+    private lateinit var a2dpCategory: PreferenceCategory
+    private lateinit var switchingRow: Preference
+    private lateinit var family: ChoicePreference
+    private lateinit var mode: ChoicePreference
+    private lateinit var rate: ChoicePreference
+    private lateinit var bits: ChoicePreference
+    private lateinit var noAptxRow: Preference
+    private lateinit var a2dpFooter: FooterPreference
+
+    private lateinit var leCategory: PreferenceCategory
+    private lateinit var leCodec: ChoicePreference
+    private lateinit var leFormat: ChoicePreference
+    private lateinit var lePlaying: Preference
+    private lateinit var leFooter: FooterPreference
+
+    private lateinit var emptyCategory: PreferenceCategory
+    private lateinit var emptyRow: Preference
+
+    /** The A2DP state the rows were drawn from, for the next pick. */
+    private var offered: Map<String, A2dpCodecs.Caps> = emptyMap()
+    private var current: A2dpCodecs.Setting? = null
+
+    override fun build() {
+        text = StatusText(requireContext())
+
+        connectionCategory = category(R.string.section_connection)
+        connectionRow = row(connectionCategory, R.string.now_connection) { pickConnection() }.showsValue()
+
+        a2dpCategory = category(R.string.section_codec_a2dp)
+        switchingRow = row(a2dpCategory, R.string.codec_switching_title)
+        family = choice(a2dpCategory, R.string.codec_family) { switchTo(A2dpCodecs.change(offered, current, family = it)) }
+        mode = choice(a2dpCategory, R.string.codec_mode) { switchTo(A2dpCodecs.change(offered, current, mode = it)) }
+        rate = choice(a2dpCategory, R.string.codec_rate) { switchTo(A2dpCodecs.change(offered, current, rate = it.toInt())) }
+        bits = choice(a2dpCategory, R.string.codec_bits) { switchTo(A2dpCodecs.change(offered, current, bits = it.toInt())) }
+        noAptxRow = link(a2dpCategory, R.string.codec_no_aptx_title, Screen.FEATURES)
+        a2dpFooter = footer(R.string.codec_a2dp_footer)
+
+        leCategory = category(R.string.section_codec_le)
+        leCodec = choice(leCategory, R.string.codec_family) { key ->
+            // aptX starts at the recommended 48 kHz Lossless.
+            setLePriority(if (key == "lc3") "lc3" else "48k")
+        }
+        leFormat = choice(leCategory, R.string.codec_le_format) { setLePriority(it) }
+        lePlaying = row(leCategory, R.string.codec_le_playing)
+        leFooter = footer(R.string.codec_le_footer)
+
+        emptyCategory = category()
+        emptyRow = row(emptyCategory, R.string.codec_none_title) {
+            if (now?.connected != true) runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            else SubActivity.open(requireContext(), Screen.FEATURES)
+        }
+
+        for (p in listOf(a2dpCategory, a2dpFooter, leCategory, leFooter, emptyCategory)) p.isVisible = false
+    }
+
+    override fun show(n: Now) {
+        setSubtitle(n.name)
+        connectionCategory.isVisible = n.running && n.connected && n.qleaOn
+        if (connectionCategory.isVisible) {
+            connectionRow.isEnabled = !StatusHub.leBusy
+            connectionRow.summary = if (Busy.LE_CONNECTION in busy) getString(R.string.mode_switching)
+                else getString(if (n.leDev != null) R.string.connection_le else R.string.connection_a2dp)
+        }
+        val a2dp = n.dev != null
+        val le = n.leDev != null && n.qleaOn
+        a2dpCategory.isVisible = a2dp
+        a2dpFooter.isVisible = a2dp
+        leCategory.isVisible = le
+        leFooter.isVisible = le
+        emptyCategory.isVisible = !a2dp && !le
+        when {
+            a2dp -> showA2dp(n, n.dev!!)
+            le -> showLe(n)
+            n.leDev != null -> {
+                emptyRow.setTitle(R.string.codec_le_lc3_title)
+                emptyRow.setSummary(R.string.codec_le_lc3_summary)
+            }
+            else -> {
+                emptyRow.setTitle(R.string.codec_none_title)
+                emptyRow.setSummary(R.string.codec_none_summary)
+            }
+        }
+    }
+
+    // --- A2DP ---
+
+    private fun showA2dp(n: Now, dev: org.json.JSONObject) {
+        val ctx = requireContext()
+        offered = A2dpCodecs.offered(dev)
+        current = A2dpCodecs.current(dev)
+        val cur = current
+        val sw = n.h?.optJSONObject("codec_switch")?.takeIf { it.optString("state") == "pending" }
+        val waiting = sw != null || Busy.CODEC in busy
+        switchingRow.isVisible = waiting
+        switchingRow.summary = sw?.let { A2dpCodecs.targetLabel(ctx, it) } ?: getString(R.string.mode_switching)
+
+        noAptxRow.isVisible = offered.isEmpty()
+        noAptxRow.setSummary(if (n.phase("aptx") == "off") R.string.codec_no_aptx_feature else R.string.codec_no_aptx_earbuds)
+        family.isVisible = offered.isNotEmpty()
+        family.isEnabled = n.running && !waiting
+        // Another codec (SBC, AAC…) shows by name until aptX is picked.
+        val otherName = if (cur == null) CodecLabels.name(ctx, dev.optInt("codec_type", -1), dev.optLong("codec_specific1")) else null
+        family.offer(offered.keys.map { it to A2dpCodecs.familyLabel(ctx, it) }, cur?.family,
+            summary = otherName?.let { getString(R.string.codec_other, it) })
+
+        val caps = cur?.let { offered[it.family] }
+        mode.isVisible = cur?.family == ADAPTIVE
+        rate.isVisible = caps != null
+        bits.isVisible = caps != null
+        if (cur == null || caps == null) return
+        mode.isEnabled = n.running && !waiting
+        mode.offer(listOf(HQ, LL).map { it to A2dpCodecs.modeLabel(ctx, it) }, cur.mode)
+        // A field with one value (Lossless is 44.1 kHz / 16 bit) shows it, greyed.
+        rate.isEnabled = n.running && !waiting && caps.rates.size > 1
+        rate.offer(caps.rates.map { it.toString() to A2dpCodecs.rateLabel(it) }, cur.rate.toString(),
+            summary = A2dpCodecs.rateLabel(cur.rate))
+        bits.isEnabled = n.running && !waiting && caps.bits.size > 1
+        bits.offer(caps.bits.map { it.toString() to A2dpCodecs.bitsLabel(it) }, cur.bits.toString(),
+            summary = A2dpCodecs.bitsLabel(cur.bits))
+        a2dpFooter.setTitle(if (cur.family == LOSSLESS) R.string.codec_a2dp_footer_lossless else R.string.codec_a2dp_footer)
+    }
+
+    private fun switchTo(t: A2dpCodecs.Setting?) {
+        if (t == null || t == current) return
+        StatusHub.request(Busy.CODEC, "codec", t.family, t.mode, t.rate.toString(), t.bits.toString()) { null }
+    }
+
+    // --- LE Audio ---
+
+    private fun showLe(n: Now) {
+        val priority = n.qlea?.stringOrNull("priority") ?: "48k"
+        val working = Busy.LE_PRIORITY in busy
+        leCodec.isEnabled = n.running && !StatusHub.leBusy
+        leCodec.offer(listOf("aptx" to getString(R.string.codec_le_aptx), "lc3" to getString(R.string.codec_le_lc3)),
+            if (priority == "lc3") "lc3" else "aptx",
+            summary = if (working) getString(R.string.le_codec_working) else null)
+        leFormat.isVisible = priority != "lc3"
+        leFormat.isEnabled = n.running && !StatusHub.leBusy
+        leFormat.offer(listOf("48k" to getString(R.string.codec_le_48k), "96k" to getString(R.string.codec_le_96k)), priority)
+        // What plays may be a fallback from what was picked.
+        lePlaying.isVisible = n.streaming
+        lePlaying.summary = text.playing(n)
+    }
+
+    private fun setLePriority(key: String) {
+        if (key == now?.qlea?.stringOrNull("priority")) return
+        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", key) { null }
+    }
+
+    // --- Connection ---
+
+    private fun pickConnection() {
+        val n = now?.takeIf { it.running && it.qleaOn } ?: return
+        val address = n.address ?: return
+        val options = listOf(
+            Option("le", getString(R.string.connection_le), getString(R.string.connection_le_note)),
+            Option("a2dp", getString(R.string.connection_a2dp), getString(
+                if (n.phase("aptx") == "on") R.string.connection_a2dp_note else R.string.connection_a2dp_stock_note)),
+        )
+        // Choosing LE Audio again repairs the policy, so the current entry can be picked too.
+        pick(R.string.now_connection, options, if (n.leDev != null) "le" else "a2dp", reselect = true) { mode ->
+            StatusHub.request(Busy.LE_CONNECTION, "qlea", "transport", mode, address) { null }
+        }
+    }
+}

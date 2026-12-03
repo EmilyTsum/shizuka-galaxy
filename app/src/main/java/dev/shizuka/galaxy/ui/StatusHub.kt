@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.ui
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.stringOrNull
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+/** One status frame from the CLI, read once. */
+internal class Now(s: JSONObject) {
+    val running = s.optBoolean("helper_running")
+    val moduleVersion: String? = s.stringOrNull("module_version")
+    val oldModule = s.optBoolean("old_module_present")
+    val h: JSONObject? = s.optJSONObject("helper_status")
+    /** The active A2DP device; when there is one, it is what plays. */
+    val dev: JSONObject? = h?.optJSONObject("device")
+    val qlea: JSONObject? = h?.optJSONObject("qlea")
+    /** The active LE Audio device, when no A2DP device is active. */
+    val leDev: JSONObject? = qlea?.optJSONObject("le_device")?.takeIf { dev == null }
+    val link: JSONObject? = h?.optJSONObject("link")
+    fun feature(key: String): JSONObject? = h?.optJSONObject("features")?.optJSONObject(key)
+    fun phase(key: String): String = feature(key)?.optString("phase") ?: "off"
+    /** aptX Adaptive LE is on and applied, so its LE settings matter. */
+    val qleaOn = feature("qlea")?.let { it.optString("phase") != "off" && !it.optBoolean("pending_apply") } == true
+    val connected = dev != null || leDev != null
+    val streaming = link?.optBoolean("active") == true
+    val name: String? = (dev ?: leDev)?.let { it.stringOrNull("name") ?: it.stringOrNull("address") }
+    val address: String? = (dev ?: leDev)?.stringOrNull("address")
+    /** The Classic lock level the open graph holds, or 0 when none holds. */
+    val lockHeld: Int = h?.optJSONObject("quality_lock")?.takeIf { it.optString("graph") == "ok" }?.optInt("level") ?: 0
+}
+
+/**
+ * The status stream and the requests, shared by every screen.
+ *
+ * While any screen is visible one `shizuka --json status --observe --watch`
+ * process streams frames to it; moving between screens keeps the process
+ * (it stops a moment after the last screen goes), and a new screen draws the
+ * last frame at once. Requests mark a [busy] key so every screen disables
+ * what is in flight, and all screens redraw when one ends.
+ */
+internal object StatusHub {
+    /** [now] is null when the module cannot be reached (no root, not installed). */
+    fun interface Listener { fun onStatus(now: Now?) }
+
+    object Busy {
+        const val APPLY = "apply"
+        const val NOTIFY = "notify"
+        const val CODEC = "codec"
+        const val LE_PRIORITY = "le-priority"
+        const val LE_QUALITY = "le-quality"
+        const val LE_CONNECTION = "le-connection"
+        fun feature(key: String) = "feature-$key"
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor { Thread(it, "shizuka-requests").apply { isDaemon = true } }
+    private val listeners = LinkedHashSet<Listener>()
+    private lateinit var app: Context
+
+    /** Requests in flight (see [Busy]). */
+    val busy = mutableSetOf<String>()
+    val leBusy get() = busy.any { it.startsWith("le-") }
+
+    /** The last frame, or null before the first one and while the module cannot be reached. */
+    var last: Now? = null
+        private set
+    private var unreachable = false
+    private var reportedSwitch = 0L
+
+    @Volatile private var watchProcess: Process? = null
+    @Volatile private var watchThread: Thread? = null
+    private val retryWatch = Runnable { if (listeners.isNotEmpty()) startWatch() }
+    private val stopWatch = Runnable { stopWatchNow() }
+
+    fun subscribe(context: Context, l: Listener) {
+        app = context.applicationContext
+        listeners += l
+        main.removeCallbacks(stopWatch)
+        startWatch()
+        when {
+            last != null -> l.onStatus(last)
+            unreachable -> l.onStatus(null)
+        }
+    }
+
+    fun unsubscribe(l: Listener) {
+        listeners -= l
+        // Another screen usually subscribes right after (moving between screens).
+        if (listeners.isEmpty()) main.postDelayed(stopWatch, 1500)
+    }
+
+    /** Draws the last frame again on every screen, e.g. after [busy] changed. */
+    fun redraw() = publish(last)
+
+    private fun publish(now: Now?) {
+        last = now
+        unreachable = now == null
+        now?.let(::reportFailedSwitch)
+        for (l in listeners.toList()) l.onStatus(now)
+    }
+
+    fun refresh() {
+        io.execute {
+            val status = runCatching { RootShell.shizukaJson("status", "--observe") }
+            main.post { publish(status.getOrNull()?.let(::Now)) }
+        }
+    }
+
+    /**
+     * Runs a CLI request (it may restart Bluetooth and take a while) with [key]
+     * marked busy, then shows [done]'s message, or the helper's reason on failure.
+     */
+    fun request(key: String, vararg args: String, done: (JSONObject) -> String?) {
+        busy += key
+        redraw()
+        io.execute {
+            val answer = runCatching { RootShell.shizukaJson(*args) }
+            main.post {
+                busy -= key
+                val message = answer.fold(done) {
+                    app.getString(R.string.request_failed, FeatureLabels.humanize(app, it.message ?: it.toString()))
+                }
+                message?.let { Toasts.show(app, it) }
+                redraw()
+                refresh()
+            }
+        }
+    }
+
+    /** Runs [block] off the main thread (one at a time with the requests). */
+    fun background(block: () -> Unit) = io.execute(block)
+
+    /** A codec switch that Android did not apply is reported once, on whichever screen is open. */
+    private fun reportFailedSwitch(n: Now) {
+        val sw = n.h?.optJSONObject("codec_switch") ?: return
+        val at = sw.optLong("requested_ms")
+        if (sw.optString("state") != "failed" || at == reportedSwitch || System.currentTimeMillis() - at > 60_000) return
+        reportedSwitch = at
+        Toasts.show(app, app.getString(R.string.mode_switch_failed, A2dpCodecs.targetLabel(app, sw)))
+    }
+
+    private fun startWatch() {
+        main.removeCallbacks(retryWatch)
+        if (watchThread?.isAlive == true) return
+        val t = Thread({
+            var gotFrame = false
+            var p: Process? = null
+            try {
+                p = RootShell.start("--json", "status", "--observe", "--watch")
+                watchProcess = p
+                p.outputStream.close()
+                p.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        if (watchThread !== Thread.currentThread()) break
+                        val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                        gotFrame = true
+                        main.post { publish(Now(obj)) }
+                    }
+                }
+                p.waitFor()
+            } catch (_: Throwable) {
+                // Handled below if still active.
+            } finally {
+                p?.destroy()
+                if (watchProcess === p) watchProcess = null
+                if (watchThread === Thread.currentThread()) {
+                    watchThread = null
+                    main.post {
+                        if (!gotFrame) publish(null)
+                        if (listeners.isNotEmpty()) main.postDelayed(retryWatch, POLL_MS)
+                    }
+                }
+            }
+        }, "status-watch").apply { isDaemon = true }
+        watchThread = t
+        t.start()
+    }
+
+    private fun stopWatchNow() {
+        main.removeCallbacks(retryWatch)
+        val p = watchProcess
+        watchProcess = null
+        watchThread = null
+        p?.destroy()
+    }
+
+    private const val POLL_MS = 2000L
+}

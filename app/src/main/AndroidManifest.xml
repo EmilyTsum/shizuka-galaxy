@@ -20,6 +20,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.SubActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
         <!-- Reached by the root helper with `am broadcast`. Only senders holding
              DUMP (root, shell) can; it only shows or updates a notification. -->
         <receiver
