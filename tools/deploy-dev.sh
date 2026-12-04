@@ -61,7 +61,7 @@ for f in "$T"/* "$T"/.[!.]*; do
   cp -R "$f" "$M/"
 done
 rm -rf "$T"
-# As customize.sh lays them out.
+# The same permissions customize.sh sets; keep the two in step.
 chown -R 0:0 "$M"
 find "$M" -type d -exec chmod 0755 {} +
 find "$M" -type f -exec chmod 0644 {} +
