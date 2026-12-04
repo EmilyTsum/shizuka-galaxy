@@ -40,7 +40,7 @@ ZIP にはパッチ定義だけを入れ、ベンダーのバイナリは再配�
 4. 機能をアプリでオンにします。初回は試用で、確定しなければ数分で元に戻ります。
 5. 再起動したあとは、オンの機能も「未適用」で待ちます。通知・アプリの「適用」・`shizuka apply` で適用します（起動時に自動では適用しません）。
 
-モジュールを削除すると、次の起動で状態フォルダ（`/data/adb/shizuka_galaxy`）も消えます。アプリは別にアンインストールしてください。
+モジュールを削除すると、次の起動の完了後に、機能が変えたシステムプロパティ（aptX の `persist.*` など）を元に戻し、状態フォルダ（`/data/adb/shizuka_galaxy`）を消します。Bluetooth は次に再起動したときに元の値を読みます。アプリは別にアンインストールしてください。
 
 ## ビルド
 
@@ -48,7 +48,7 @@ ZIP にはパッチ定義だけを入れ、ベンダーのバイナリは再配�
 tools/build-module.sh
 ```
 
-`out/shizuka-galaxy-<version>.zip` ができます。Android SDK の場所は `local.properties` の `sdk.dir` か `ANDROID_HOME` で指定します。必要なもの：JDK 17 か 21（Gradle 8.10 は JDK 27 では動きません）、NDK 26.1.10909125、aptX のペイロード用に Docker。
+`out/shizuka-galaxy-<version>.zip` ができます。Android SDK の場所は `local.properties` の `sdk.dir` か `ANDROID_HOME` で指定します。必要なもの：JDK 17 か 21（Gradle 8.10 は JDK 27 では動きません。例：`brew install openjdk@21` して `JAVA_HOME` を指定）、NDK 26.1.10909125、aptX のペイロード用に Docker。
 
 ### 開発中の実機への反映
 
