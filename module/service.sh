@@ -1,10 +1,13 @@
 #!/system/bin/sh
 # Starts the root helper after boot, after installing or updating the app.
+# It applies nothing: features that are on wait for Apply (design #6).
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 MODDIR=${0%/*}
 STATE=/data/adb/shizuka_galaxy
+LOG=$STATE/helper.log
 PKG=dev.shizuka.galaxy
+APK=$MODDIR/shizuka.apk
 mkdir -p "$STATE"
 chmod 0700 "$STATE"
 # Some root managers start this twice; /dev is cleared at every boot.
@@ -14,14 +17,26 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
 done
 
-exec >>"$STATE/helper.log" 2>&1
-echo "$(date +%s)000 service.sh: module build $(sed -n 's/^build=//p' "$MODDIR/module.prop")"
+# The helper logs to stdout for as long as it runs; keep one older log.
+if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+  mv -f "$LOG" "$LOG.1"
+fi
+rm -f "$STATE/boot.log" # older builds wrote the namespace line there
+exec >>"$LOG" 2>&1
+log() { echo "$(date +%s)000 service.sh: $1"; }
+
+log "module build $(sed -n 's/^build=//p' "$MODDIR/module.prop")"
+log "mount ns $(readlink /proc/self/ns/mnt), init $(readlink /proc/1/ns/mnt)"
+if [ ! -f "$APK" ]; then
+  log "shizuka.apk is missing from the module; reinstall the module"
+  exit 1
+fi
 
 # The app (design #4) is the same APK the helper runs from. Install it when it
 # is missing or when the module brought a different APK; the installer cannot
-# do this itself because Magisk may install from recovery. A failure (e.g. an
-# app with another signature) is logged and the helper starts anyway.
-APK="$MODDIR/shizuka.apk"
+# do this itself because Magisk may install from recovery. -g grants its
+# runtime permissions (notifications). A failure (e.g. an app with another
+# signature) is logged and the helper starts anyway.
 SHA=$(sha256sum "$APK" | cut -d' ' -f1)
 if ! pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.sha256" 2>/dev/null)" != "$SHA" ]; then
   # pm passes its stdin/stdout/stderr to system_server, which refuses files
@@ -31,13 +46,11 @@ if ! pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.sha256" 2>/dev/null)
   case "$out" in
     *Success*)
       echo "$SHA" >"$STATE/app.sha256"
-      echo "$(date +%s)000 app installed ($(echo "$SHA" | cut -c1-16))"
+      log "app installed ($(echo "$SHA" | cut -c1-16))"
       ;;
-    *) echo "$(date +%s)000 app install failed: $out" ;;
+    *) log "app install failed: $out" ;;
   esac
 fi
-
-echo "$(date +%s)000 service.sh: ns $(readlink /proc/self/ns/mnt), init $(readlink /proc/1/ns/mnt)" >>"$STATE/boot.log"
 
 # The root manager may run this script in a mount namespace without the full
 # /apex and linker config (app_process then fails to link). Run the helper in
@@ -50,7 +63,9 @@ echo "$(date +%s)000 service.sh: ns $(readlink /proc/self/ns/mnt), init $(readli
       --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" &
     echo $! >"$STATE/helper.pid"
     wait $!
-    [ $? = 75 ] || break
+    code=$?
+    [ $code = 75 ] || { log "helper exited ($code)"; break; }
+    log "system_server restarted; starting the helper again"
     # Let the new system_server come up before connecting to it again.
     sleep 20
     until pm path android >/dev/null 2>&1; do sleep 2; done
