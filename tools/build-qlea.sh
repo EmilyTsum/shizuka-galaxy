@@ -5,17 +5,12 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NDK_VERSION=26.1.10909125
-
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  SDK=${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' "$ROOT/local.properties" 2>/dev/null || true)}
-  ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION
-fi
-BIN=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
-CC=$BIN/aarch64-linux-android34-clang
+. "$ROOT/tools/lib.sh"
+ndk_setup
+BIN=$NDK_BIN
+CC=$NDK_CC
 LD=$BIN/ld.lld
 OBJCOPY=$BIN/llvm-objcopy
-[ -x "$CC" ] || { echo "NDK clang not found: $CC" >&2; exit 1; }
 
 SRC=$ROOT/native/qlea/samsung-dzif
 OUT=$ROOT/build/native/qlea

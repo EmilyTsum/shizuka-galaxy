@@ -6,13 +6,18 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+. tools/lib.sh
+
 ./gradlew --quiet :app:assembleRelease
 tools/build-native.sh >/dev/null
 tools/build-aptx.sh >/dev/null
+# The LE Audio hooks ship inside profiles/*/qlea.json; check they still match
+# their sources (nothing from this goes into the ZIP).
+tools/build-qlea.sh >/dev/null
 
 APK=app/build/outputs/apk/release/app-release.apk
-VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
-VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)
+VERSION=$(app_version)
+VERSION_CODE=$(app_version_code)
 
 STAGE=build/module
 rm -rf "$STAGE"
@@ -34,7 +39,7 @@ rm "$STAGE/module.prop.bak"
 cp tools/magisk/update-binary "$STAGE/META-INF/com/google/android/update-binary"
 echo "#MAGISK" >"$STAGE/META-INF/com/google/android/updater-script"
 
-OUT="$ROOT/out/shizuka-galaxy-$VERSION.zip"
+OUT=$(module_zip)
 rm -f "$OUT"
 (cd "$STAGE" && zip -qr -X "$OUT" .)
 echo "$OUT"

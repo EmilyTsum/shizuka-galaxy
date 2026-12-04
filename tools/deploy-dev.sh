@@ -23,8 +23,8 @@ cd "$ROOT"
 if [ "${1:-}" != "--no-build" ]; then
   tools/build-module.sh >/dev/null
 fi
-VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
-ZIP=out/shizuka-galaxy-$VERSION.zip
+. tools/lib.sh
+ZIP=$(module_zip)
 [ -f "$ZIP" ] || { echo "no $ZIP: run tools/build-module.sh first" >&2; exit 1; }
 BUILD=$(unzip -p "$ZIP" module.prop | sed -n 's/^build=//p')
 echo "deploying $ZIP (build $BUILD)"

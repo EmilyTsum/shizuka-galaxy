@@ -1,19 +1,15 @@
 #!/bin/sh
-# Builds the quality lock payload (native/qlock) into build/native/qlock.elf
-# and the DSP log reader (native/dsplog) into build/native/dsplog.
+# Builds the NDK parts into build/native: the quality lock payload
+# (native/qlock -> qlock.elf), the DSP log reader (native/dsplog -> dsplog)
+# and the live AGM level updater (native/agmlock -> agmlock).
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NDK_VERSION=26.1.10909125
-
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  SDK=${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' "$ROOT/local.properties" 2>/dev/null || true)}
-  ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION
-fi
-BIN=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
-CC=$BIN/aarch64-linux-android34-clang
-[ -x "$CC" ] || { echo "NDK clang not found: $CC" >&2; exit 1; }
+. "$ROOT/tools/lib.sh"
+ndk_setup
+BIN=$NDK_BIN
+CC=$NDK_CC
 
 SRC=$ROOT/native/qlock
 OUT=$ROOT/build/native
