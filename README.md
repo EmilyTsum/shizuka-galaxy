@@ -25,12 +25,22 @@ aptX Adaptive LE（LE Audio）を使えるようにし、エンコーダの品�
 |---|---|
 | `app/` | Android アプリ（Kotlin＋OneUI）。同じ APK を root ヘルパーと CLI も `app_process` で使う |
 | `module/` | KernelSU / APatch / Magisk 用モジュール（ID `shizuka_galaxy`） |
-| `native/` | オーディオ HAL 側のフック（`libar-gsl.so` の acdb フックと品質固定） |
+| `native/` | 端末上で純正ライブラリに追加するペイロード（品質固定・aptX・aptX Adaptive LE）とヘルパー用の小さなツール |
 | `profiles/` | 機種ごとのパッチ定義（バイトパターン＋置換、検証済みハッシュ） |
 | `tools/` | ビルドとパッケージングのスクリプト |
 | `docs/` | 設計と実機検証の記録 |
 
 ZIP にはパッチ定義だけを入れ、ベンダーのバイナリは再配布しません。パッチは端末上で当てます。
+
+## インストールと動作
+
+1. root マネージャー（KernelSU / APatch / Magisk）でモジュール ZIP を入れて再起動します。インストールの時点では端末に何も変更を加えません。
+2. 起動後、モジュールが Shizuka アプリを自動で入れ、root のヘルパーを起動します。
+3. アプリを開き、root マネージャーで Shizuka に root 権限を許可します（KernelSU / APatch はマネージャーのスーパーユーザー画面）。通知の権限はモジュールが付けます。
+4. 機能をアプリでオンにします。初回は試用で、確定しなければ数分で元に戻ります。
+5. 再起動したあとは、オンの機能も「未適用」で待ちます。通知・アプリの「適用」・`shizuka apply` で適用します（起動時に自動では適用しません）。
+
+モジュールを削除すると、次の起動で状態フォルダ（`/data/adb/shizuka_galaxy`）も消えます。アプリは別にアンインストールしてください。
 
 ## ビルド
 
@@ -38,7 +48,7 @@ ZIP にはパッチ定義だけを入れ、ベンダーのバイナリは再配�
 tools/build-module.sh
 ```
 
-`out/shizuka-galaxy-<version>.zip` ができます。Android SDK の場所は `local.properties` の `sdk.dir` か `ANDROID_HOME` で指定します。
+`out/shizuka-galaxy-<version>.zip` ができます。Android SDK の場所は `local.properties` の `sdk.dir` か `ANDROID_HOME` で指定します。必要なもの：JDK 17 か 21（Gradle 8.10 は JDK 27 では動きません）、NDK 26.1.10909125、aptX のペイロード用に Docker。
 
 ### 開発中の実機への反映
 
@@ -74,9 +84,13 @@ Also a quick settings tile to switch between LE Audio and A2DP, a playback statu
 
 - `app/`: Android app (Kotlin + OneUI). The same APK also runs the root helper and the CLI through `app_process`.
 - `module/`: KernelSU / APatch / Magisk module (ID `shizuka_galaxy`).
-- `native/`: audio HAL hook (acdb hook in `libar-gsl.so` and the quality lock).
+- `native/`: payloads added to stock libraries on the device (quality lock, aptX, aptX Adaptive LE) and small tools the helper runs.
 - `profiles/`: per-device patch definitions (byte patterns + replacements, verified hashes).
 - `tools/`: build and packaging scripts.
+
+Install: flash the ZIP in KernelSU / APatch / Magisk and reboot (the installer changes nothing on the phone).
+After boot the module installs the app and starts the root helper. Open the app and allow it root access in your root manager.
+After each reboot, features that are on wait for Apply (notification, the app, or `shizuka apply`); nothing is applied automatically at boot.
 
 The ZIP carries patch definitions only. Vendor binaries are never redistributed; patches are applied on the device.
 
