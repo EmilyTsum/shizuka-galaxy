@@ -13,6 +13,8 @@ import org.json.JSONObject
 internal class Now(s: JSONObject) {
     val running = s.optBoolean("helper_running")
     val moduleVersion: String? = s.stringOrNull("module_version")
+    /** The commit and time the module ZIP was built from. */
+    val moduleBuild: String? = s.stringOrNull("module_build")
     val oldModule = s.optBoolean("old_module_present")
     val h: JSONObject? = s.optJSONObject("helper_status")
     /** The active A2DP device; when there is one, it is what plays. */

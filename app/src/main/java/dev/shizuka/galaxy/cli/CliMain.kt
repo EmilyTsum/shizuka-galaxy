@@ -467,7 +467,8 @@ developer:
 
     /** Read-only compatibility probe for any Snapdragon Galaxy device. */
     private fun probeDevice(): Int {
-        val moduleDir = File(Paths.MODULE_DIR)
+        // Before the reboot that follows an install, the files are in modules_update.
+        val moduleDir = File(Paths.MODULE_DIR).takeIf { File(it, "profiles").isDirectory } ?: File(Paths.MODULE_UPDATE_DIR)
         val mfr = RootFiles.systemProperty("ro.product.manufacturer")
         val model = RootFiles.systemProperty("ro.product.model")
         val hw = RootFiles.systemProperty("ro.hardware")

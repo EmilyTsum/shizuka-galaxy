@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
+import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.R
 import dev.shizuka.galaxy.core.stringOrNull
 import org.json.JSONObject
@@ -41,13 +42,15 @@ internal class DiagnosticsFragment : ShizukaFragment() {
     }
 
     override fun showUnreachable() {
-        fill(module, listOf("module" to getString(R.string.status_no_root_short)))
+        fill(module, listOf("app" to BuildConfig.VERSION_NAME, "module" to getString(R.string.status_no_root_short)))
     }
 
     override fun show(n: Now) {
         val h = n.h
         fill(module, listOfNotNull(
+            "app" to BuildConfig.VERSION_NAME,
             "module" to (n.moduleVersion ?: getString(R.string.status_not_installed)),
+            n.moduleBuild?.let { "module_build" to it },
             "helper" to if (n.running) "running" else "stopped",
             h?.stringOrNull("profile")?.let { "profile" to it },
             h?.opt("hal_pid")?.let { "hal_pid" to it.toString() },
