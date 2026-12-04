@@ -81,7 +81,9 @@ object AppBridge {
 
     private fun ensureNotificationPermission() {
         if (notifPermissionGranted) return
-        if (runCatching { Sys.run("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS") }.isSuccess) {
+        // Sys.run reports failure in its exit code (e.g. the app is not installed
+        // yet), so check it: otherwise a failed grant is never tried again.
+        if (runCatching { Sys.run("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS").code == 0 }.getOrDefault(false)) {
             notifPermissionGranted = true
         }
     }
