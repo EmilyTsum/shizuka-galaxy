@@ -34,7 +34,7 @@ class AcceptorRecovery(private val waitMs: Long = 2_000L) {
             attempted = false
             return false
         }
-        if (codec.address != address) {
+        if (address == null || !codec.address.equals(address, ignoreCase = true)) {
             address = codec.address
             stuckSince = null
             attempted = false
@@ -46,7 +46,8 @@ class AcceptorRecovery(private val waitMs: Long = 2_000L) {
         if (attempted) return false
         val since = stuckSince ?: run {
             stuckSince = nowMs
-            return false
+            if (waitMs > 0L) return false
+            nowMs
         }
         if (musicActive || codec.playing) return false
         return nowMs - since >= waitMs

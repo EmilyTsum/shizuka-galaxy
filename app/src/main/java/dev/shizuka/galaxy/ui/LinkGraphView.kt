@@ -7,6 +7,8 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
@@ -42,9 +44,9 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private val height2 = dp(300f).toInt()
     private val height3 = dp(450f).toInt()
 
-    private val text = themeColor(android.R.attr.textColorSecondary)
+    private val text = context.themeColor(android.R.attr.textColorSecondary)
     private val font = Typeface.create("sec", Typeface.NORMAL)
-    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = text; textSize = sp(12f); typeface = font }
+    private val label = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = text; textSize = sp(12f); typeface = font }
     private val labelW = label.measureText("0000")
     private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = text; alpha = 40; strokeWidth = dp(1f) }
     private val rssiLine = line(context.getColor(R.color.graph_rssi))
@@ -55,12 +57,6 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     private fun line(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = c; style = Paint.Style.STROKE; strokeWidth = dp(2f); strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
-    }
-
-    private fun themeColor(attr: Int): Int {
-        val tv = TypedValue()
-        context.theme.resolveAttribute(attr, tv, true)
-        return if (tv.resourceId != 0) context.getColor(tv.resourceId) else tv.data
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -91,12 +87,17 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         val left = 0f
         val right = width.toFloat()
         val titleY = top + label.textSize + dp4
-        c.drawText(title, left, titleY, label)
         val latest = values.lastOrNull()
-        if (latest != null) {
-            val formatted = if (fractional) "%.1f".format(Locale.ROOT, latest.toDouble()) else latest.toLong().toString()
-            val v = "$formatted $unit"
-            c.drawText(v, right - label.measureText(v), titleY, label)
+        val latestText = latest?.let {
+            val formatted = if (fractional) "%.1f".format(Locale.ROOT, it.toDouble()) else it.toLong().toString()
+            "$formatted $unit"
+        }
+        val valueW = if (latestText != null) label.measureText(latestText) else 0f
+        val availTitleW = (right - left - if (latestText != null) valueW + dp10 else 0f).coerceAtLeast(0f)
+        val drawTitle = TextUtils.ellipsize(title, label, availTitleW, TextUtils.TruncateAt.END).toString()
+        c.drawText(drawTitle, left, titleY, label)
+        if (latestText != null) {
+            c.drawText(latestText, right - valueW, titleY, label)
         }
         val chartTop = titleY + dp10
         val chartBottom = bottom - dp18
@@ -125,9 +126,9 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
             c.drawText(msg, left, (chartTop + chartBottom) / 2, label)
             return
         }
-        // Scale: RSSI on a fixed range (widened if needed); bitrate from 0 to a round maximum.
+        // Scale: RSSI on a fixed range (widened if needed); bitrate/lost from 0 to a round maximum.
         var lo = if (hasFixed) fixedLo else 0.0
-        var hi = if (hasFixed) fixedHi else niceMax(maxVal)
+        var hi = if (hasFixed) fixedHi else niceMax(maxVal, fractional)
         if (hasFixed) {
             if (minVal - 5 < lo) lo = minVal - 5
             if (maxVal + 5 > hi) hi = maxVal + 5
@@ -135,11 +136,13 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         val plotRight = right - labelW - dp6
         val chartSpan = chartBottom - chartTop
         val valSpan = hi - lo
+        val fractionalAxis = fractional && hi < 10.0
         for (i in 0..2) {
             val v = lo + valSpan * i / 2
             val y = chartBottom - chartSpan * i / 2
             c.drawLine(left, y, plotRight, y, grid)
-            c.drawText(v.toLong().toString(), plotRight + dp6, y + label.textSize / 3, label)
+            val axisText = if (fractionalAxis) "%.1f".format(Locale.ROOT, v) else v.toLong().toString()
+            c.drawText(axisText, plotRight + dp6, y + label.textSize / 3, label)
         }
         if (dashed != null) drawSeries(c, dashed, targetLine, left, plotRight, chartBottom, chartSpan, lo, valSpan)
         drawSeries(c, values, paint, left, plotRight, chartBottom, chartSpan, lo, valSpan)
@@ -151,7 +154,8 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         left: Float, plotRight: Float, chartBottom: Float, chartSpan: Float, lo: Double, valSpan: Double,
     ) {
         val n = points.coerceAtLeast(2)
-        val offset = n - series.size
+        val slice = series.takeLast(n)
+        val offset = n - slice.size
         val plotW = plotRight - left
         val denom = (n - 1).toFloat()
         drawPath.reset()
@@ -159,8 +163,8 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         var segmentLen = 0
         var lastX = 0f
         var lastY = 0f
-        for (i in series.indices) {
-            val num = series[i]
+        for (i in slice.indices) {
+            val num = slice[i]
             if (num == null) {
                 if (segmentLen == 1) c.drawPoint(lastX, lastY, p)
                 open = false
@@ -180,13 +184,15 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         c.drawPath(drawPath, p)
     }
 
-    private fun niceMax(v: Double): Double {
+    private fun niceMax(v: Double, fractional: Boolean): Double {
         val target = v * 1.1
-        for (s in NICE_STEPS) if (s >= target) return s
+        val steps = if (fractional) NICE_STEPS_FRACTIONAL else NICE_STEPS
+        for (s in steps) if (s >= target) return s
         return v * 1.2
     }
 
     companion object {
+        private val NICE_STEPS_FRACTIONAL = doubleArrayOf(0.2, 0.4, 1.0, 2.0, 4.0, 10.0, 20.0, 50.0, 100.0, 200.0)
         private val NICE_STEPS = doubleArrayOf(10.0, 20.0, 50.0, 100.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1600.0, 2000.0, 2400.0, 3200.0)
     }
 }

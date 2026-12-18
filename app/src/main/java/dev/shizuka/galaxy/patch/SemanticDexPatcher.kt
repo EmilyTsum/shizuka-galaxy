@@ -168,10 +168,13 @@ object SemanticDexPatcher {
         val anchorRe = Regex("""invoke-static \{p3, ([vp]\d+)\}, Lcom/android/bluetooth/a2dp/A2dpCodecConfig;->getPrioritizedCodecType\(Landroid/bluetooth/BluetoothCodecConfig;Ljava/util/List;\)I""")
         val anchor = anchorRe.find(body) ?: throw PatchException("A2dpCodecConfig: getPrioritizedCodecType anchor not found")
         val listReg = anchor.groupValues[1]
-        // The first `if-ne ..., :cond_X` after getPrioritizedCodecType jumps to the apply path.
+        // The first `if-ne` using the `move-result` register after getPrioritizedCodecType jumps to the apply path.
         val afterAnchor = body.substring(anchor.range.last + 1)
-        val branchRe = Regex("""if-ne [vp]\d+, [vp]\d+, (:[a-zA-Z0-9_]+)""")
-        val branch = branchRe.find(afterAnchor) ?: throw PatchException("A2dpCodecConfig: apply-path label not found")
+        val moveRe = Regex("""^\s*move-result ([vp]\d+)""", RegexOption.MULTILINE)
+        val move = moveRe.find(afterAnchor) ?: throw PatchException("A2dpCodecConfig: move-result after getPrioritizedCodecType not found")
+        val resReg = Regex.escape(move.groupValues[1])
+        val branchRe = Regex("""if-ne (?:$resReg, [vp]\d+|[vp]\d+, $resReg), (:[a-zA-Z0-9_]+)""")
+        val branch = branchRe.find(afterAnchor, move.range.last + 1) ?: throw PatchException("A2dpCodecConfig: apply-path label not found")
         val targetLabel = branch.groupValues[1]
         // Pick two local scratch registers that do not clobber the prioritized-codecs list register.
         val localsMatch = Regex("""^\s*\.locals (\d+)""", RegexOption.MULTILINE).find(body)
@@ -201,8 +204,10 @@ object SemanticDexPatcher {
         smali,
         "checkHqCodecState(Landroid/bluetooth/BluetoothDevice;)Z",
     ) { body ->
-        val localsRe = Regex("""(^\s*\.locals \d+\r?\n)""", RegexOption.MULTILINE)
+        val localsRe = Regex("""(^\s*\.locals (\d+)\r?\n)""", RegexOption.MULTILINE)
         val m = localsRe.find(body) ?: throw PatchException("A2dpService: .locals not found in checkHqCodecState")
+        val locals = m.groupValues[2].toInt()
+        val header = if (locals < 2) m.groupValues[1].replace(".locals $locals", ".locals 2") else m.groupValues[1]
         val insert = """
     invoke-virtual {p0, p1}, Lcom/android/bluetooth/a2dp/A2dpService;->getCodecStatus(Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothCodecStatus;
 
@@ -235,7 +240,7 @@ object SemanticDexPatcher {
 
     :s25_hq_stock
 """
-        body.replaceRange(m.range, m.groupValues[1] + insert)
+        body.replaceRange(m.range, header + insert)
     }
 
     /** Hands off active LE Audio device cleanly to A2DP when `setConnectionPolicy(dev, 0)` forbids LE Audio. */
@@ -460,12 +465,17 @@ object SemanticDexPatcher {
         val m = localsRe.find(body) ?: throw PatchException("AdapterServiceBinder: .locals not found in setRemoteAlias")
         val locals = m.groupValues[2].toInt()
         val header = if (locals < 2) m.groupValues[1].replace(".locals $locals", ".locals 2") else m.groupValues[1]
+        val invokeGetPkg = if (locals >= 13) {
+            "invoke-virtual/range {p3 .. p3}, Landroid/content/AttributionSource;->getPackageName()Ljava/lang/String;"
+        } else {
+            "invoke-virtual {p3}, Landroid/content/AttributionSource;->getPackageName()Ljava/lang/String;"
+        }
         val insert = """
     if-eqz p3, :s25_alias_allow
 
     const-string v0, "com.google.android.gms"
 
-    invoke-virtual {p3}, Landroid/content/AttributionSource;->getPackageName()Ljava/lang/String;
+    $invokeGetPkg
 
     move-result-object v1
 

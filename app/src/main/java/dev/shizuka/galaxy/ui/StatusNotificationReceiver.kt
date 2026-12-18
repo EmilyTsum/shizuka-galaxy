@@ -22,6 +22,7 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         private const val PKG = "dev.shizuka.galaxy"
         const val ACTION_UPDATE = "$PKG.action.STATUS_UPDATE"
         const val ACTION_CLEAR = "$PKG.action.STATUS_CLEAR"
+        @Volatile private var channelReady = false
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -29,13 +30,18 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_CLEAR -> nm.cancel(NOTIFICATION_ID)
             ACTION_UPDATE -> {
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
-                        setShowBadge(false)
-                        setSound(null, null)
-                        enableVibration(false)
-                    },
-                )
+                if (!channelReady) {
+                    if (nm.getNotificationChannel(CHANNEL) == null) {
+                        nm.createNotificationChannel(
+                            NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                                setShowBadge(false)
+                                setSound(null, null)
+                                enableVibration(false)
+                            },
+                        )
+                    }
+                    channelReady = true
+                }
                 nm.notify(NOTIFICATION_ID, build(context, intent))
             }
         }
@@ -69,7 +75,11 @@ class StatusNotificationReceiver : BroadcastReceiver() {
             rssiDbm.takeIf { it != Int.MIN_VALUE }?.let { context.getString(R.string.link_rssi, it) },
             lostPerS.takeIf { it >= 0.05f }?.let { context.getString(R.string.status_lost, it) },
         ).joinToString(" · ").ifEmpty {
-            if (codecType == 7 || codecType == 12 || codecType == CodecLabels.QLEA) context.getString(R.string.quality_reading) else ""
+            if (codecType == CodecLabels.APTX_ADAPTIVE || codecType == CodecLabels.APTX_LOSSLESS || codecType == CodecLabels.QLEA) {
+                context.getString(R.string.quality_reading)
+            } else {
+                ""
+            }
         }
 
         val open = PendingIntent.getActivity(

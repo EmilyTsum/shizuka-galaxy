@@ -65,6 +65,7 @@ object HciVendor {
     }
 
     private var registered: BluetoothAdapter? = null
+    private var registeredBtPid: Int? = null
 
     /**
      * Sends [ocf] with [payload] and returns the command-complete payload
@@ -74,10 +75,12 @@ object HciVendor {
     @Synchronized
     fun command(adapter: BluetoothAdapter, ocf: Int, payload: ByteArray, timeoutMs: Long): ByteArray {
         if (!adapter.isEnabled) throw IllegalStateException("Bluetooth is not on")
-        if (registered !== adapter) {
+        val btPid = Sys.bluetoothPid()
+        if (registered !== adapter || (btPid != null && btPid != registeredBtPid)) {
             unregister()
             invoke { registerMethod.invoke(adapter, emptySet<Int>(), executor, callback) }
             registered = adapter
+            registeredBtPid = btPid
         }
         val p = Pending(ocf)
         waiting.set(p)
@@ -89,7 +92,10 @@ object HciVendor {
                 unregister()
                 throw e
             }
-            if (!p.done.await(timeoutMs, TimeUnit.MILLISECONDS)) throw TimeoutException("no reply to vendor command 0x${ocf.toString(16)}")
+            if (!p.done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                unregister()
+                throw TimeoutException("no reply to vendor command 0x${ocf.toString(16)}")
+            }
             return p.reply.get()!!
         } finally {
             waiting.set(null)
@@ -98,8 +104,10 @@ object HciVendor {
 
     @Synchronized
     fun unregister() {
-        val adapter = registered ?: return
+        val adapter = registered
         registered = null
+        registeredBtPid = null
+        if (adapter == null) return
         runCatching {
             invoke { unregisterMethod.invoke(adapter, callback) }
         }

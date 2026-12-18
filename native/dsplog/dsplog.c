@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/dma-buf.h>
 #include <poll.h>
 #include <signal.h>
@@ -29,6 +30,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,6 +40,7 @@
 #define DIRECTORY "/data/vendor/audio_dsp"
 #define WATCHED "audioadsprpcd.farf"
 #define AUDIO_UID 1013
+#define PREFIX_EQ(s, lit) (strncmp((s), (lit), sizeof(lit) - 1) == 0)
 
 static const char farf_config[] =
     "0x00000004 aptx-adaptive-param-r3.c,aptx-adadptive-ctl-r3.c,capi_aptx_adaptive_enc_utils.cpp,"
@@ -49,12 +52,54 @@ static void stop(int signal_number) { (void)signal_number; stopped = 1; }
 static double monotonic(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec / 1e9;
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
 static void pause_poll(void) {
     struct timespec t = {.tv_nsec = 20000000};
     nanosleep(&t, NULL);
+}
+
+static ssize_t read_all(int fd, void *buf, size_t count) {
+    unsigned char *p = buf;
+    size_t total = 0;
+    while (total < count) {
+        ssize_t n = read(fd, p + total, count - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    return (ssize_t)total;
+}
+
+static int write_all(int fd, const void *buf, size_t count) {
+    const unsigned char *p = buf;
+    size_t total = 0;
+    while (total < count) {
+        ssize_t n = write(fd, p + total, count - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) { errno = EIO; return -1; }
+        total += (size_t)n;
+    }
+    return 0;
+}
+
+static int poll_deadline(struct pollfd *pfd, double timeout_s, int check_stopped) {
+    double end = monotonic() + timeout_s;
+    for (;;) {
+        if (check_stopped && stopped) return -1;
+        double rem = end - monotonic();
+        int ms = rem > 0.0 ? (int)(rem * 1000.0 + 0.999) : 0;
+        int rc = poll(pfd, 1, ms);
+        if (rc >= 0) return rc;
+        if (errno != EINTR) return -1;
+    }
 }
 
 static int same_file(const struct stat *a, const struct stat *b) {
@@ -79,7 +124,7 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
 #define QLEA_PERIOD 0.1
 #define QLEA_FIELDS 13
 static double qlea_last[QLEA_FIELDS];
-static unsigned long qlea_tx_bytes;
+static uint64_t qlea_tx_bytes;
 static unsigned int qlea_tx_frames;
 static double qlea_tx_last;
 
@@ -88,10 +133,10 @@ static double qlea_tx_last;
  * without dropping packets, and emits one summary line per QLEA_PERIOD so
  * QleaLinkStats can compute measured/effective bitrate like Classic R2.
  */
-static void qlea_flush_tx(double time) {
+static void qlea_flush_tx(double time, int force) {
     if (!qlea_tx_bytes) return;
-    if (qlea_tx_last != 0 && time - qlea_tx_last < QLEA_PERIOD) return;
-    printf("%.3f SHZ_QLEA_TX bytes=%lu frames=%u\n", time, qlea_tx_bytes, qlea_tx_frames);
+    if (!force && qlea_tx_last != 0 && time - qlea_tx_last < QLEA_PERIOD) return;
+    printf("%.3f SHZ_QLEA_TX bytes=%" PRIu64 " frames=%u\n", time, qlea_tx_bytes, qlea_tx_frames);
     qlea_tx_bytes = 0;
     qlea_tx_frames = 0;
     qlea_tx_last = time;
@@ -106,25 +151,25 @@ static int qlea_relevant(const char *text, double time) {
         /* Indices 0..8 match strings starting immediately after "QLEA: ", 11..12 after "New ". */
         int idx = -1;
         switch (p[0]) {
-        case 'E': if (!strncmp(p, "Encoding State- ", 16)) idx = 0; break;
+        case 'E': if (PREFIX_EQ(p, "Encoding State- ")) idx = 0; break;
         case 'P':
-            if (!strncmp(p, "Profile- ", 9)) idx = 1;
-            else if (!strncmp(p, "Payload size- ", 14)) idx = 3;
+            if (PREFIX_EQ(p, "Profile- ")) idx = 1;
+            else if (PREFIX_EQ(p, "Payload size- ")) idx = 3;
             break;
         case 'B':
-            if (!strncmp(p, "Bit rate- ", 10)) idx = 2;
-            else if (!strncmp(p, "BN- ", 4)) idx = 5;
+            if (PREFIX_EQ(p, "Bit rate- ")) idx = 2;
+            else if (PREFIX_EQ(p, "BN- ")) idx = 5;
             break;
-        case 'Q': if (!strncmp(p, "QHS- ", 5)) idx = 4; break;
+        case 'Q': if (PREFIX_EQ(p, "QHS- ")) idx = 4; break;
         case 'N':
-            if (!strncmp(p, "Negotiated sample rate- ", 24)) idx = 6;
-            else if (!strncmp(p, "New Packet Stats for Channel [", 30)) {
+            if (PREFIX_EQ(p, "Negotiated sample rate- ")) idx = 6;
+            else if (PREFIX_EQ(p, "New Packet Stats for Channel [")) {
                 if (p[30] == '0' && p[31] == ']') idx = 11;
                 else if (p[30] == '1' && p[31] == ']') idx = 12;
             }
             break;
-        case 'R': if (!strncmp(p, "RSSI level- ", 12)) idx = 7; break;
-        case 'W': if (!strncmp(p, "Wifi 2.4 GHz active- ", 21)) idx = 8; break;
+        case 'R': if (PREFIX_EQ(p, "RSSI level- ")) idx = 7; break;
+        case 'W': if (PREFIX_EQ(p, "Wifi 2.4 GHz active- ")) idx = 8; break;
         default: break;
         }
         if (idx < 0) return 0;
@@ -142,13 +187,13 @@ static int qlea_relevant(const char *text, double time) {
             while (*out == ' ') ++out;
             long bytes = strtol(out, NULL, 10);
             if (bytes > 0 && bytes <= 8192) {
-                qlea_tx_bytes += (unsigned long)bytes * 2UL;
+                qlea_tx_bytes += (uint64_t)bytes * 2u;
                 qlea_tx_frames += 1U;
-                qlea_flush_tx(time);
+                qlea_flush_tx(time, 0);
             }
             return 0;
         }
-        if (!strncmp(p, "stream 0 rssi ", 14)) {
+        if (PREFIX_EQ(p, "stream 0 rssi ")) {
             if (qlea_last[10] != 0 && time - qlea_last[10] < QLEA_PERIOD) return 0;
             qlea_last[10] = time;
             return 1;
@@ -218,7 +263,7 @@ static unsigned long long process_start(int pid) {
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
-    ssize_t size = read(fd, text, sizeof(text) - 1);
+    ssize_t size = read_all(fd, text, sizeof(text) - 1);
     close(fd);
     if (size <= 0) return 0;
     text[size] = 0;
@@ -236,11 +281,23 @@ static unsigned long long process_start(int pid) {
 static int boot_id(char *out, size_t capacity) {
     int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
-    ssize_t size = read(fd, out, capacity - 1);
+    ssize_t size = read_all(fd, out, capacity - 1);
     close(fd);
     if (size < 36) return -1;
     out[36] = 0;
     return 0;
+}
+
+static int is_our_farf(int file, struct stat *identity, int require_single_link) {
+    char content[sizeof(farf_config)];
+    if (fstat(file, identity) || !S_ISREG(identity->st_mode) || identity->st_uid != AUDIO_UID)
+        return 0;
+    if (require_single_link && identity->st_nlink != 1)
+        return 0;
+    if (identity->st_size != (off_t)(sizeof(farf_config) - 1))
+        return 0;
+    return read_all(file, content, sizeof(content)) == (ssize_t)(sizeof(farf_config) - 1) &&
+           memcmp(content, farf_config, sizeof(farf_config) - 1) == 0;
 }
 
 /* Removes the FARF files of earlier runs whose process is gone. */
@@ -255,15 +312,11 @@ static int recover(int dir, const char *boot) {
     while ((entry = readdir(listing))) {
         int pid; unsigned long long ticks; char previous_boot[37]; char tail;
         if (sscanf(entry->d_name, ".shizuka-dsplog-%d-%llu-%36[0-9a-f-].tmp%c", &pid, &ticks, previous_boot, &tail) != 3) continue;
-        if (!strcmp(boot, previous_boot) && process_start(pid) == ticks) { live_stage = 1; continue; } /* still running */
+        if (!strcmp(boot, previous_boot) && pid > 0 && ticks != 0 && process_start(pid) == ticks) { live_stage = 1; continue; } /* still running */
         int file = openat(dir, entry->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (file < 0) { result = -1; continue; }
         struct stat identity;
-        char content[sizeof(farf_config)];
-        int ours = !fstat(file, &identity) && S_ISREG(identity.st_mode) && identity.st_uid == AUDIO_UID &&
-                   identity.st_size == sizeof(farf_config) - 1 &&
-                   read(file, content, sizeof(content)) == sizeof(farf_config) - 1 &&
-                   !memcmp(content, farf_config, sizeof(farf_config) - 1);
+        int ours = is_our_farf(file, &identity, 0);
         close(file);
         if (!ours) { result = -1; continue; }
         int u_watched = unlink_owned(dir, WATCHED, &identity);
@@ -277,12 +330,7 @@ static int recover(int dir, const char *boot) {
         int file = openat(dir, WATCHED, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (file >= 0) {
             struct stat identity;
-            char content[sizeof(farf_config)];
-            int orphan = !fstat(file, &identity) && S_ISREG(identity.st_mode) &&
-                         identity.st_nlink == 1 && identity.st_uid == AUDIO_UID &&
-                         identity.st_size == sizeof(farf_config) - 1 &&
-                         read(file, content, sizeof(content)) == sizeof(farf_config) - 1 &&
-                         !memcmp(content, farf_config, sizeof(farf_config) - 1);
+            int orphan = is_our_farf(file, &identity, 1);
             close(file);
             if (orphan && unlink_owned(dir, WATCHED, &identity)) result = -1;
         }
@@ -304,7 +352,7 @@ static int daemon_pid(void) {
         snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        ssize_t size = read(fd, command, sizeof(command));
+        ssize_t size = read_all(fd, command, sizeof(command));
         close(fd);
         if (size == (ssize_t)sizeof(expected) && !memcmp(command, expected, sizeof(expected))) {
             if (found != -1) { found = -1; break; }
@@ -340,7 +388,7 @@ static size_t rings(int pid, Ring *out, size_t capacity) {
 }
 
 /* A child that removes the FARF file once this process is gone. */
-static int watchdog(int dir, const char *stage, const struct stat *identity, int seconds) {
+static int watchdog(int dir, int daemon, const char *stage, const struct stat *identity, int seconds) {
     int self = (int)syscall(SYS_pidfd_open, getpid(), 0), ready[2];
     if (self < 0 || pipe2(ready, O_CLOEXEC)) { if (self >= 0) close(self); return -1; }
     pid_t child = fork();
@@ -350,21 +398,21 @@ static int watchdog(int dir, const char *stage, const struct stat *identity, int
         signal(SIGINT, SIG_DFL);
         signal(SIGPIPE, SIG_DFL);
         close(ready[0]);
+        if (daemon >= 0) close(daemon);
         if (setsid() < 0) _exit(1);
         int null = open("/dev/null", O_RDWR);
         if (null < 0) _exit(1);
         dup2(null, 0); dup2(null, 1); dup2(null, 2);
         if (null > 2) close(null);
-        if (write(ready[1], "R", 1) != 1) _exit(1);
+        if (write_all(ready[1], "R", 1) != 0) _exit(1);
         close(ready[1]);
         struct pollfd parent = {.fd = self, .events = POLLIN};
-        int status;
-        do { status = poll(&parent, 1, (seconds + 5) * 1000); } while (status < 0 && errno == EINTR);
+        int status = poll_deadline(&parent, (double)(seconds + 5), 0);
         if (status == 0) {
             syscall(SYS_pidfd_send_signal, self, SIGKILL, NULL, 0);
-            do { status = poll(&parent, 1, 1000); } while (status < 0 && errno == EINTR);
+            (void)poll_deadline(&parent, 1.0, 0);
         }
-        if (status > 0) {
+        if (status >= 0) {
             unlink_owned(dir, WATCHED, identity);
             unlink_owned(dir, stage, identity);
         }
@@ -373,11 +421,14 @@ static int watchdog(int dir, const char *stage, const struct stat *identity, int
     close(self); close(ready[1]);
     struct pollfd wait_ready = {.fd = ready[0], .events = POLLIN};
     char byte = 0;
-    int prc;
-    do { prc = poll(&wait_ready, 1, 1000); } while (prc < 0 && errno == EINTR);
-    int ok = prc > 0 && read(ready[0], &byte, 1) == 1 && byte == 'R';
+    int prc = poll_deadline(&wait_ready, 1.0, 1);
+    int ok = prc > 0 && read_all(ready[0], &byte, 1) == 1 && byte == 'R';
     close(ready[0]);
-    return ok ? 0 : -1;
+    if (!ok) {
+        (void)waitpid(child, NULL, WNOHANG);
+        return -1;
+    }
+    return 0;
 }
 
 static int poll_alive(struct pollfd *alive) {
@@ -429,22 +480,29 @@ int main(int argc, char **argv) {
 
     char stage[128];
     unsigned long long ticks = process_start(getpid());
+    if (ticks == 0) {
+        fputs("FARF staging failed: process start time unavailable\n", stderr);
+        close(daemon);
+        close(dir);
+        return 68;
+    }
     snprintf(stage, sizeof(stage), ".shizuka-dsplog-%d-%llu-%s.tmp", (int)getpid(), ticks, boot);
     int file = openat(dir, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (file < 0) { perror("FARF stage"); return 68; }
     struct stat identity = {0};
     int staged = !fstat(file, &identity) &&
-                 write(file, farf_config, sizeof(farf_config) - 1) == sizeof(farf_config) - 1 &&
+                 write_all(file, farf_config, sizeof(farf_config) - 1) == 0 &&
                  !fchown(file, AUDIO_UID, AUDIO_UID) && !fsync(file);
     close(file);
-    if (!staged || watchdog(dir, stage, &identity, (int)seconds)) {
+    if (!staged || watchdog(dir, daemon, stage, &identity, (int)seconds)) {
         fputs("FARF staging or cleanup watchdog failed\n", stderr);
         unlink_owned(dir, stage, &identity);
         return 68;
     }
 
     int result = 69, fd = -1;
-    unsigned char *mapping = MAP_FAILED, *copy = NULL;
+    const unsigned char *mapping = MAP_FAILED;
+    unsigned char *copy = NULL;
     double start = monotonic();
     struct pollfd alive = {.fd = daemon, .events = POLLIN};
     if (linkat(dir, stage, dir, WATCHED, 0)) { perror("FARF publish"); goto cleanup; }
@@ -480,23 +538,30 @@ int main(int argc, char **argv) {
     uint32_t last = 0;
     int first = 1;
     result = 0;
-    while (!stopped && monotonic() - start < seconds) {
+    while (!stopped && monotonic() - start < (double)seconds) {
         if (poll_alive(&alive) != 0) { result = 73; break; }
-        if (dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
-        uint32_t pos = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
-        if (pos >= CAPACITY) {
-            dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
-            fputs("bad ring position\n", stderr);
-            result = 74;
-            break;
-        }
-        if (!first && pos == last) {
-            if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
-            pause_poll();
-            continue;
-        }
+        int copied = 0;
         size_t len = 0;
-        if (!first) {
+        uint32_t pos = 0;
+        for (int tries = 0; tries < 4 && !stopped; ++tries) {
+            if (dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
+            pos = __atomic_load_n((const uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
+            if (pos >= CAPACITY) {
+                dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+                fputs("bad ring position\n", stderr);
+                result = 74;
+                break;
+            }
+            if (first) {
+                if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
+                first = 0;
+                last = pos;
+                break;
+            }
+            if (pos == last) {
+                if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
+                break;
+            }
             /* Copy only the unread slice [last, pos) instead of the entire 256 KiB ring. */
             if (pos > last) {
                 len = pos - last;
@@ -507,18 +572,31 @@ int main(int argc, char **argv) {
                 if (pos) memcpy(copy + tail, mapping, pos);
                 len = tail + pos;
             }
+            if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ) ||
+                dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
+                perror("DMA sync");
+                result = 74;
+                break;
+            }
+            uint32_t next = __atomic_load_n((const uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
+            if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
+            if (next >= CAPACITY) {
+                fputs("bad ring position\n", stderr);
+                result = 74;
+                break;
+            }
+            size_t advance = next >= pos ? (size_t)(next - pos) : (CAPACITY - pos + next);
+            if (pos == next || len + advance < CAPACITY) {
+                copied = 1;
+                break;
+            }
+            /* Real wraparound into [last, pos) while copying: resync and retry immediately. */
+            last = next;
+            decoder.used = 0;
+            decoder.skip = 1;
         }
-        if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ) ||
-            dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
-            perror("DMA sync");
-            result = 74;
-            break;
-        }
-        uint32_t next = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
-        if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
-        if (pos != next) { pause_poll(); continue; } /* written while copying: take it again */
-        if (first) { first = 0; last = pos; }
-        else {
+        if (result) break;
+        if (copied) {
             double now = monotonic();
             for (size_t i = 0; i < len; ++i) consume(&decoder, copy[i], now);
             last = pos;
@@ -526,9 +604,10 @@ int main(int argc, char **argv) {
         if (ferror(stdout)) break;
         pause_poll();
     }
+    qlea_flush_tx(monotonic(), 1);
 
 cleanup:
-    if (mapping != MAP_FAILED) munmap(mapping, RING_SIZE);
+    if (mapping != MAP_FAILED) munmap((void *)mapping, RING_SIZE);
     free(copy);
     if (fd >= 0) close(fd);
     int u_watched = unlink_owned(dir, WATCHED, &identity);

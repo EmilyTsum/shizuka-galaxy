@@ -25,7 +25,14 @@ enum class FeatureId(val key: String) {
 }
 
 /** OFF: not mounted. TRIAL: mounted, rolls back unless confirmed (#6, #18). ON: mounted, re-applied at boot. */
-enum class Phase { OFF, TRIAL, ON }
+enum class Phase {
+    OFF, TRIAL, ON;
+
+    companion object {
+        fun parse(s: String): Phase? =
+            entries.firstOrNull { it.name.equals(s, ignoreCase = true) }
+    }
+}
 
 /**
  * One patched file, bind-mounted over [target] in each of [namespaces]:
@@ -92,7 +99,7 @@ data class FeatureRecord(
             mounts.sortedBy { it.target }.joinToString("+") { it.ownSha256 ?: it.payloadSha256 }
 
         fun parse(j: JSONObject) = FeatureRecord(
-            phase = Phase.valueOf(j.getString("phase").uppercase(Locale.ROOT)),
+            phase = Phase.parse(j.optString("phase")) ?: Phase.OFF,
             mounts = j.optJSONArray("mounts")?.let { a -> (0 until a.length()).map { FeatureMount.parse(a.getJSONObject(it)) } }
                 ?: emptyList(),
             confirmed = j.optJSONArray("confirmed")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
@@ -117,17 +124,21 @@ object FeatureStore {
 
     fun load(file: File = FILE): Map<FeatureId, FeatureRecord> {
         if (!file.isFile) return emptyMap()
-        val j = JSONObject(file.readText()).getJSONObject("features")
-        return j.keys().asSequence().mapNotNull { k -> FeatureId.parse(k)?.let { it to FeatureRecord.parse(j.getJSONObject(k)) } }
-            .toMap()
+        val j = JSONObject(file.readText()).optJSONObject("features") ?: return emptyMap()
+        return j.keys().asSequence().mapNotNull { k ->
+            val id = FeatureId.parse(k) ?: return@mapNotNull null
+            val obj = j.optJSONObject(k) ?: return@mapNotNull null
+            id to FeatureRecord.parse(obj)
+        }.toMap()
     }
 
     fun toJson(records: Map<FeatureId, FeatureRecord>): JSONObject = JSONObject().put("schema", 1).put(
         "features", JSONObject().apply { records.forEach { (id, r) -> put(id.key, r.toJson()) } },
     )
 
-    fun save(records: Map<FeatureId, FeatureRecord>) {
-        RootFiles.writeAtomic(FILE, toJson(records).toString(2) + "\n", 0b110_000_000)
-        OLD_BOOT_PLAN.delete()
+    fun save(records: Map<FeatureId, FeatureRecord>, file: File = FILE) {
+        file.parentFile?.let { RootFiles.ensureDir(it, 0b111_000_000) }
+        RootFiles.writeAtomic(file, toJson(records).toString(2) + "\n", 0b110_000_000)
+        if (file == FILE) OLD_BOOT_PLAN.delete()
     }
 }

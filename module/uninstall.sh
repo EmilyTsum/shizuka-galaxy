@@ -58,8 +58,17 @@ cleanup() {
 if [ -n "${SHIZUKA_UNINSTALL_NOW:-}" ]; then
   cleanup
 else
-  (
-    until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
-    cleanup
-  ) </dev/null >/dev/null 2>&1 &
+  # Detach from the root manager's session so it does not kill us when
+  # uninstall.sh returns, and hold the script in argv because the module
+  # directory (including $0) is removed right after.
+  SCRIPT=$(cat "$0" 2>/dev/null || true)
+  if [ -n "$SCRIPT" ]; then
+    setsid sh -c 'trap "" HUP; until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done; SHIZUKA_UNINSTALL_NOW=1 sh -c "$1"' _ "$SCRIPT" </dev/null >/dev/null 2>&1 &
+  else
+    (
+      trap '' HUP
+      until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
+      cleanup
+    ) </dev/null >/dev/null 2>&1 &
+  fi
 fi

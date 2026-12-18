@@ -36,8 +36,6 @@ internal class MainFragment : ShizukaFragment() {
     private lateinit var featuresRow: Preference
     private lateinit var notifySwitch: SwitchPreferenceCompat
     private lateinit var moduleRow: Preference
-    private var pendingGameMode: Boolean? = null
-    private var pendingGameModeUntil = 0L
     private var pendingNotify: Boolean? = null
     private var pendingNotifyUntil = 0L
 
@@ -98,11 +96,7 @@ internal class MainFragment : ShizukaFragment() {
             StatusHub.rememberLeFormat(n.lePriority)
             val working = Busy.LE_PRIORITY in busy
             gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy
-            val nowMs = SystemClock.elapsedRealtime()
-            if (pendingGameMode != null && (n.leGameMode == pendingGameMode || (!working && nowMs >= pendingGameModeUntil))) {
-                pendingGameMode = null
-            }
-            if (!working) gameModeSwitch.isChecked = pendingGameMode ?: n.leGameMode
+            gameModeSwitch.isChecked = StatusHub.holdLeGameMode(n)
             gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         }
         if (n.connected) {
@@ -146,12 +140,8 @@ internal class MainFragment : ShizukaFragment() {
     }
 
     private fun setGameMode(enabled: Boolean) {
-        pendingGameMode = enabled
-        pendingGameModeUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
-        if (StatusHub.toggleLeGameMode(enabled, onError = { pendingGameMode = null })) {
+        if (StatusHub.toggleLeGameMode(enabled)) {
             gameModeSwitch.isChecked = enabled
-        } else {
-            pendingGameMode = null
         }
     }
 

@@ -102,7 +102,11 @@ internal class StatusText(private val c: Context) {
     /** "L −44 / R −39" from the per-earbud IMCL reports, or null when neither reported [key]. */
     fun ears(q: JSONObject, key: String, fmt: (Double) -> String): String? {
         val ears = q.optJSONArray("ears")
-        val (l, r) = (0..1).map { i -> ears?.optJSONObject(i)?.let { e -> if (e.isNull(key)) null else e.optDouble(key) } }
+        val (l, r) = (0..1).map { i ->
+            ears?.optJSONObject(i)?.let { e ->
+                if (e.isNull(key)) null else e.optDouble(key).takeIf { it.isFinite() }
+            }
+        }
         if (l == null && r == null) return null
         return c.getString(R.string.link_ears, l?.let(fmt) ?: "–", r?.let(fmt) ?: "–")
     }

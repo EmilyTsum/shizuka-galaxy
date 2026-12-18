@@ -58,9 +58,6 @@ class QleaLinkStats {
         val counts = ArrayDeque<Pair<Double, Long>>() // (time, running total)
     }
 
-    private fun isFresh(now: Double, at: Double): Boolean =
-        now.isFinite() && at.isFinite() && (now - at) in 0.0..LinkStats.FRESH_S
-
     /** Feeds one message; returns false if it is not a QLEA encoder message. */
     fun feed(time: Double, text: String): Boolean {
         if (!time.isFinite()) return false
@@ -68,9 +65,10 @@ class QleaLinkStats {
             TX_SUMMARY.find(text)?.let { m ->
                 val bytes = m.groupValues[1].toLongOrNull()?.takeIf { it >= 0 } ?: return true
                 val frames = m.groupValues[2].toIntOrNull()?.takeIf { it >= 0 } ?: return true
+                if (txChunks.isNotEmpty() && time < txChunks.last().time) return true
                 txChunks.addLast(TxChunk(time, bytes, frames))
                 lastTxS = if (lastTxS.isNaN()) time else maxOf(lastTxS, time)
-                while (txChunks.size > 2 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
+                while (txChunks.size > 1 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
             }
             return true
         }
@@ -147,6 +145,7 @@ class QleaLinkStats {
     }
 
     private fun count(ear: Ear, time: Double, flushed: Long) {
+        if (ear.counts.isNotEmpty() && time < ear.counts.last().first) return
         val prev = ear.lastCount
         // The counter restarts with each CIS; a drop means a new one began at 0.
         val delta = when {
@@ -157,7 +156,7 @@ class QleaLinkStats {
         ear.lastCount = flushed
         ear.total += delta
         ear.counts.addLast(time to ear.total)
-        while (ear.counts.size > 2 && time - ear.counts.first().first > LOSS_WINDOW_S) ear.counts.removeFirst()
+        while (ear.counts.size > 1 && time - ear.counts.first().first > LOSS_WINDOW_S) ear.counts.removeFirst()
     }
 
     private fun reset() {
@@ -199,7 +198,7 @@ class QleaLinkStats {
                 }
             }
         }
-        return bitrateBps
+        return bitrateBps.takeIf { isFresh(now, lastS) }
     }
 
     /** Whether the encoder logged a state recently (i.e. aptX Adaptive LE is streaming). */
@@ -213,6 +212,7 @@ class QleaLinkStats {
 
     /** Packets per second the controller flushed for earbud [ch] over the last [LOSS_WINDOW_S]. */
     fun lostPerSecond(ch: Int, now: Double): Double? {
+        if (ch !in ears.indices) return null
         val c = ears[ch].counts
         if (c.size < 2 || !isFresh(now, c.last().first)) return null
         val span = c.last().first - c.first().first

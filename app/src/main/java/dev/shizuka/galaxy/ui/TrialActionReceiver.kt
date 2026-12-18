@@ -33,7 +33,11 @@ class TrialActionReceiver : BroadcastReceiver() {
         app.getSystemService(NotificationManager::class.java).cancel(feature.hashCode())
         // The helper answers with TRIAL_ENDED, which posts the result; wait briefly
         // so `su` starts cleanly without risking the 10 s broadcast timeout.
-        runBounded(goAsync(), onStartFailure = null, "trial", op, feature)
+        runBounded(
+            goAsync(),
+            onStartFailure = { TrialReceiver().showTrialError(app, feature, it.message ?: it.toString()) },
+            "trial", op, feature,
+        )
     }
 
     private fun runBounded(pending: PendingResult, onStartFailure: ((Throwable) -> Unit)?, vararg args: String) {

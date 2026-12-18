@@ -37,7 +37,7 @@ class LinkObserver(
     @Volatile private var appObservingCached = false
     @Volatile var lastError: String? = null
         private set
-    private var retryAt = 0L
+    @Volatile private var retryAt = 0L
     private var lastLoggedMode: String? = null
 
     /** Whether the app recently requested live 10 Hz link observation (refreshed on [tick]). */
@@ -121,14 +121,16 @@ class LinkObserver(
         rt?.interrupt()
     }
 
-    private fun stop() {
+    fun stop() {
+        val t = thread
         thread = null
+        t?.interrupt()
         val p = synchronized(procLock) { process }
         if (p != null) {
             p.destroy()
-            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+            if (!runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
                 p.destroyForcibly()
-                runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+                runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }
             }
             synchronized(procLock) {
                 if (process === p) process = null
@@ -179,6 +181,19 @@ class LinkObserver(
             }
             proc = p
             p.outputStream.close()
+            val errBuf = StringBuilder()
+            val errDrainer = Thread({
+                runCatching {
+                    p.errorStream.bufferedReader().use { r ->
+                        val chunk = CharArray(4096)
+                        while (true) {
+                            val n = r.read(chunk)
+                            if (n < 0) break
+                            if (errBuf.length < 4096) errBuf.append(chunk, 0, minOf(n, 4096 - errBuf.length))
+                        }
+                    }
+                }
+            }, "link-stderr").apply { isDaemon = true; start() }
             p.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     if (thread !== Thread.currentThread()) { p.destroy(); break }
@@ -194,7 +209,8 @@ class LinkObserver(
                 }
             }
             val code = p.waitFor()
-            val err = p.errorStream.bufferedReader().readText().trim()
+            runCatching { errDrainer.join(500) }
+            val err = errBuf.toString().trim()
             if (code == 0) {
                 lastError = null
             } else if (code != 143) {

@@ -21,9 +21,7 @@ class FooterPreference(context: Context) : DescriptionPreference(context) {
         super.onBindViewHolder(holder)
         (holder.findViewById(dev.oneuiproject.oneui.design.R.id.title) as? TextView)?.apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            val tv = TypedValue()
-            context.theme.resolveAttribute(android.R.attr.textColorSecondary, tv, true)
-            setTextColor(if (tv.resourceId != 0) context.getColorStateList(tv.resourceId) else android.content.res.ColorStateList.valueOf(tv.data))
+            setTextColor(context.themeColor(android.R.attr.textColorSecondary))
         }
     }
 }

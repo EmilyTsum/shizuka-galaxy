@@ -37,25 +37,6 @@ class ControllerFwFeature(
 
     private fun source(name: String) = File(fw!!.sourceDir, name)
 
-    private fun halService(p: ControllerFwProfile): String = when {
-        RootFiles.systemProperty("init.svc.${p.halService}").isNotEmpty() -> p.halService
-        RootFiles.systemProperty("init.svc.vendor.bluetooth-aidl-qti").isNotEmpty() -> "vendor.bluetooth-aidl-qti"
-        RootFiles.systemProperty("init.svc.vendor.bluetooth-1-1-qti").isNotEmpty() -> "vendor.bluetooth-1-1-qti"
-        else -> p.halService
-    }
-
-    /** Discovers all board NVM files for this controller (e.g. /vendor/firmware/hmtnv20.b*). */
-    private fun nvmTargets(p: ControllerFwProfile): List<String> {
-        val dir = File(p.nvm.target).parent ?: return listOf(p.nvm.target)
-        val prefix = File(p.nvm.target).name.substringBeforeLast('.') + ".b"
-        val found = Sys.initView(dir).listFiles()
-            ?.filter { it.isFile && it.name.startsWith(prefix) }
-            ?.map { "$dir/${it.name}" }
-            ?.sorted()
-            .orEmpty()
-        return if (found.isNotEmpty()) found else listOf(p.nvm.target)
-    }
-
     override fun unsupportedReason(): String? {
         val p = fw ?: return if (profileFile.isFile) "controller-fw.json is unreadable" else "no controller firmware profile for this device"
         if (RootFiles.systemProperty(p.socProperty) != p.socValue) return "not a ${p.socValue} Bluetooth controller"
@@ -65,7 +46,7 @@ class ControllerFwFeature(
         }
         val fwStock = Sys.initView(p.firmware.target)
         if (!fwStock.isFile) return "${p.firmware.target} not found"
-        val targets = nvmTargets(p)
+        val targets = RadioCycle.nvmTargets(p.nvm.target)
         if (targets.none { Sys.initView(it).isFile }) return "${p.nvm.target} not found"
         val fwSha = Sys.sha256(source(p.firmware.source))
         val nvSha = Sys.sha256(source(p.nvm.source))
@@ -80,11 +61,11 @@ class ControllerFwFeature(
         return null
     }
 
-    override fun notReadyReason(): String? = fw?.let { radio.notReadyReason(halService(it)) }
+    override fun notReadyReason(): String? = fw?.let { radio.notReadyReason(RadioCycle.halService(it.halService)) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val p = fw ?: throw Unsupported("no controller firmware profile for this device")
-        val targets = nvmTargets(p)
+        val targets = RadioCycle.nvmTargets(p.nvm.target)
         if (Sys.mountedInInit(p.firmware.target)) throw Unsupported("${p.firmware.target} already has a mount")
         for (t in targets) if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
         val fwStock = Sys.initView(p.firmware.target)
@@ -124,7 +105,7 @@ class ControllerFwFeature(
      */
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val p = fw ?: return false
-        val hal = Sys.servicePid(halService(p)) ?: return false
+        val hal = Sys.servicePid(RadioCycle.halService(p.halService)) ?: return false
         if (mounts.any { Sys.sha256(Sys.view(hal, it.target)) != it.payloadSha256 }) return false
         if (!radio.readController(p.ocf) { p.qhsOn(it) }) throw IOException("the controller does not report QHS after loading the new NVM")
         return true

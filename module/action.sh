@@ -2,9 +2,19 @@
 # Module "Action" button: open the Shizuka app.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-if am start -n dev.shizuka.galaxy/.ui.MainActivity >/dev/null 2>&1; then
+out=$(am start -n dev.shizuka.galaxy/.ui.MainActivity 2>&1)
+rc=$?
+ok=0
+if [ "$rc" -eq 0 ]; then
+  case "$out" in
+    *Error*|*Exception*) ;;
+    *) ok=1 ;;
+  esac
+fi
+if [ "$ok" -eq 1 ]; then
   echo "Shizuka app opened"
 else
+  [ -n "$out" ] && echo "$out"
   echo "Shizuka app is not installed. Run: shizuka status"
-  shizuka status
+  "${0%/*}/system/bin/shizuka" status
 fi

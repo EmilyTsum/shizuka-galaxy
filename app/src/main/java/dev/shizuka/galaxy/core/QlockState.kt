@@ -77,6 +77,13 @@ data class QlockState(
             return starts
         }
 
+        private fun readFullyOrFalse(mem: RandomAccessFile, buf: ByteArray): Boolean = try {
+            mem.readFully(buf)
+            true
+        } catch (_: java.io.EOFException) {
+            false
+        }
+
         /** Address of the record in [pid], or null if the hook is not loaded there. */
         fun locate(pid: Int): Long? {
             val starts = File("/proc/$pid/maps").useLines { parseMapStarts(it) }
@@ -84,8 +91,13 @@ data class QlockState(
             RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
                 val b = ByteArray(8)
                 for (start in starts) {
-                    mem.seek(start)
-                    if (mem.read(b) == 8 && b.contentEquals(MAGIC)) return start
+                    try {
+                        mem.seek(start)
+                        mem.readFully(b)
+                    } catch (_: java.io.IOException) {
+                        continue
+                    }
+                    if (b.contentEquals(MAGIC)) return start
                 }
             }
             return null
@@ -104,11 +116,11 @@ data class QlockState(
                 val b2 = ByteArray(BYTES)
                 repeat(10) {
                     mem.seek(address)
-                    if (mem.read(b1) != BYTES || !hasValidHeader(b1)) return null
+                    if (!readFullyOrFalse(mem, b1) || !hasValidHeader(b1)) return null
                     val s1 = parse(b1)
                     if ((s1.sequence and 1L) == 0L) {
                         mem.seek(address)
-                        if (mem.read(b2) != BYTES || !hasValidHeader(b2)) return null
+                        if (!readFullyOrFalse(mem, b2) || !hasValidHeader(b2)) return null
                         val s2 = parse(b2)
                         if (s1 == s2 && (s1.sequence and 1L) == 0L) return s1
                     }

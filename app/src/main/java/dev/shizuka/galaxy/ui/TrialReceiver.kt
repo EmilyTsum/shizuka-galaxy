@@ -86,7 +86,8 @@ class TrialReceiver : BroadcastReceiver() {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(PendingIntent.getActivity(context, APPLY_ID,
-                Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(Notification.Action.Builder(null, context.getString(R.string.apply_button),
                 PendingIntent.getBroadcast(context, APPLY_ID,
                     Intent(context, TrialActionReceiver::class.java).setAction(ACTION_APPLY),
@@ -119,6 +120,18 @@ class TrialReceiver : BroadcastReceiver() {
             .build())
     }
 
+    fun showTrialError(context: Context, feature: String, message: String) {
+        val text = context.getString(R.string.request_failed, FeatureLabels.humanize(context, message))
+        manager(context).notify(feature.hashCode(), Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.trial_title, label(context, feature)))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setTimeoutAfter(60_000)
+            .build())
+    }
+
     private fun action(context: Context, action: String, feature: String, code: Int): PendingIntent =
         PendingIntent.getBroadcast(
             context, feature.hashCode() * 4 + code,
@@ -127,6 +140,11 @@ class TrialReceiver : BroadcastReceiver() {
         )
 
     private fun started(context: Context, feature: String, deadline: Long): Notification {
+        val open = PendingIntent.getActivity(
+            context, feature.hashCode() * 4,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val b = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.trial_title, label(context, feature)))
@@ -134,6 +152,7 @@ class TrialReceiver : BroadcastReceiver() {
             .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.trial_text)))
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, context.getString(R.string.trial_confirm),
                 action(context, ACTION_CONFIRM, feature, 1)).build())
             .addAction(Notification.Action.Builder(null, context.getString(R.string.trial_rollback),
@@ -150,7 +169,13 @@ class TrialReceiver : BroadcastReceiver() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(
                 if (confirmed) R.string.trial_confirmed else R.string.trial_rolled_back, label(context, feature)))
-            .apply { if (!confirmed && !note.isNullOrEmpty()) setContentText(FeatureLabels.humanize(context, note)) }
+            .apply {
+                if (!confirmed && !note.isNullOrEmpty()) {
+                    val text = FeatureLabels.humanize(context, note)
+                    setContentText(text)
+                    setStyle(Notification.BigTextStyle().bigText(text))
+                }
+            }
             .setAutoCancel(true)
             .setTimeoutAfter(60_000)
             .build()

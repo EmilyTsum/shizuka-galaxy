@@ -46,11 +46,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
 
     /** This device's path of [t]: libbluetooth_jni.so is in com.android.bt or com.android.btservices. */
-    private fun pathOf(t: AppendTarget): String {
-        if (!t.path.startsWith("/apex/com.android.bt/") || Sys.initView(t.path).isFile) return t.path
-        val alt = t.path.replace("/apex/com.android.bt/", "/apex/com.android.btservices/")
-        return if (Sys.initView(alt).isFile) alt else t.path
-    }
+    private fun pathOf(t: AppendTarget): String = Sys.resolveBtApexPath(t.path)
 
     private val jniPath: String? get() = jniTarget?.let(::pathOf)
 
@@ -265,6 +261,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
             }
         }
         val getpropLines = Sys.run("getprop").text.lines()
+        val toWrite = mutableListOf<Pair<String, String>>()
         for (p in a.properties) {
             val existed = getpropLines.any { it.startsWith("[${p.name}]:") }
             val current = RootFiles.systemProperty(p.name)
@@ -280,22 +277,27 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
                     .put("before", current)
                     .put("written", wanted)
             }
+            toWrite += p.name to wanted
+        }
+        if (existing.isNotEmpty() || toWrite.isNotEmpty()) {
             val saved = JSONArray().apply { existing.values.forEach { put(it) } }
             RootFiles.writeAtomic(propsFile, JSONObject().put("properties", saved).toString(2) + "\n", 0b110_000_000)
-            Sys.check("setprop", p.name, wanted)
         }
-        val saved = JSONArray().apply { existing.values.forEach { put(it) } }
-        RootFiles.writeAtomic(propsFile, JSONObject().put("properties", saved).toString(2) + "\n", 0b110_000_000)
+        for ((name, wanted) in toWrite) {
+            Sys.check("setprop", name, wanted)
+        }
     }
 
     private fun restoreProperties() {
         if (!propsFile.isFile) return
-        val saved = JSONObject(propsFile.readText()).getJSONArray("properties")
-        for (i in 0 until saved.length()) {
-            val s = saved.getJSONObject(i)
-            val name = s.getString("name")
-            if (RootFiles.systemProperty(name) != s.getString("written")) continue
-            Sys.run("setprop", name, if (s.getBoolean("existed")) s.getString("before") else "")
+        val saved = runCatching { JSONObject(propsFile.readText()).getJSONArray("properties") }.getOrNull()
+        if (saved != null) {
+            for (i in 0 until saved.length()) {
+                val s = saved.optJSONObject(i) ?: continue
+                val name = s.optString("name").takeIf { it.isNotEmpty() } ?: continue
+                if (RootFiles.systemProperty(name) != s.optString("written")) continue
+                Sys.run("setprop", name, if (s.optBoolean("existed")) s.optString("before") else "")
+            }
         }
         propsFile.delete()
     }

@@ -29,8 +29,9 @@ internal class NoticeSection(private val category: PreferenceCategory, problems:
     }
     // After a reboot, features that are on wait here to be applied together.
     private val applyNotice: NoticePreference = notice(R.string.notice_apply_title, 0).apply {
+        val app = ctx.applicationContext
         buttons = listOf(NoticePreference.Button(ctx.getString(R.string.apply_button), primary = true) {
-            StatusHub.request(Busy.APPLY, "apply") { ctx.getString(R.string.apply_done) }
+            StatusHub.request(Busy.APPLY, "apply") { app.getString(R.string.apply_done) }
         })
     }
 
@@ -47,9 +48,10 @@ internal class NoticeSection(private val category: PreferenceCategory, problems:
     }
 
     private fun endTrial(f: FeatureLabels.Feature, keep: Boolean) {
-        val title = ctx.getString(f.title)
-        if (keep) StatusHub.request(Busy.feature(f.key), "trial", "confirm", f.key) { ctx.getString(R.string.trial_confirmed, title) }
-        else StatusHub.request(Busy.feature(f.key), "trial", "rollback", f.key) { ctx.getString(R.string.trial_rolled_back, title) }
+        val app = ctx.applicationContext
+        val title = app.getString(f.title)
+        if (keep) StatusHub.request(Busy.feature(f.key), "trial", "confirm", f.key) { app.getString(R.string.trial_confirmed, title) }
+        else StatusHub.request(Busy.feature(f.key), "trial", "rollback", f.key) { app.getString(R.string.trial_rolled_back, title) }
     }
 
     fun showUnreachable() {

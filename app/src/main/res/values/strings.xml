@@ -13,7 +13,7 @@
     <string name="notice_old_module_title">The old module is still installed</string>
     <string name="notice_old_module_text">Remove s25_aptx_adaptive in your root manager and restart the phone.</string>
     <string name="notice_apply_title">Features waiting to be applied</string>
-    <string name="notice_apply_text">%1$s are on but not applied since the phone started. Applying stops Bluetooth audio once, for a few seconds.</string>
+    <string name="notice_apply_text">Waiting to apply since startup: %1$s. Applying stops Bluetooth audio once, for a few seconds.</string>
     <string name="trial_notice_text">Play something. If it sounds fine, keep it; otherwise it is undone in %1$d:%2$02d.</string>
     <string name="trial_keep">Keep</string>
 
@@ -136,7 +136,7 @@
     <string name="trial_confirmed">%1$s is on</string>
     <string name="trial_rolled_back">%1$s was undone</string>
     <string name="apply_title">Shizuka is ready to apply</string>
-    <string name="apply_text">%1$s are on but not applied since the phone started. Applying restarts Bluetooth audio once.</string>
+    <string name="apply_text">Waiting to apply since startup: %1$s. Applying restarts Bluetooth audio once.</string>
     <string name="apply_button">Apply</string>
     <string name="apply_working">Applying… Bluetooth audio restarts for a few seconds</string>
     <string name="apply_done">Applied</string>
@@ -238,7 +238,7 @@
     <string name="signal_wifi_summary">It shares the band with Bluetooth and can cause dropouts</string>
     <string name="signal_dbm">%1$s dBm</string>
     <string name="signal_kbps_payload">%1$d kbps · %2$d bytes per packet</string>
-    <string name="signal_percent">%1$s %%</string>
+    <string name="signal_percent">%1$s%%</string>
     <string name="signal_lost_value">%1$s per second · %2$d in total</string>
     <string name="group_a2dp">A2DP (Classic)</string>
     <string name="group_controller">Bluetooth controller</string>

@@ -3,6 +3,9 @@ package dev.shizuka.galaxy.root
 
 import android.content.ComponentName
 import android.content.Intent
+import android.os.RemoteException
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 
 /**
  * Tells the app about trials (design #18) and live playback status
@@ -25,6 +28,11 @@ object AppBridge {
     private const val FLAGS_INT = 0x10000020
     private const val FLAGS = "0x10000020"
     @Volatile private var notifPermissionGranted = false
+    @Volatile private var cachedAm: Any? = null
+    @Volatile private var cachedBroadcastMethod: Method? = null
+    private val binderLock = Any()
+
+    private fun log(msg: String) = println("${System.currentTimeMillis()} appbridge: $msg")
 
     fun trialStarted(feature: String, deadlineMs: Long) {
         ensureNotificationPermission()
@@ -51,16 +59,16 @@ object AppBridge {
         broadcast(ACTION_APPLY_RESULT, "--ez", "ok", ok.toString(), "--es", "message", message)
     }
 
-    /** Shows or updates the playback notification with [status]. */
-    fun updateStatusNotification(status: PlaybackStatus) {
+    /** Shows or updates the playback notification with [status]. Returns whether delivery succeeded. */
+    fun updateStatusNotification(status: PlaybackStatus): Boolean {
         ensureNotificationPermission()
-        sendToStatusReceiver(ACTION_STATUS_UPDATE, status.extras())
+        return sendToStatusReceiver(ACTION_STATUS_UPDATE, status.extras())
     }
 
-    fun clearStatusNotification() = sendToStatusReceiver(ACTION_STATUS_CLEAR, emptyList())
+    fun clearStatusNotification(): Boolean = sendToStatusReceiver(ACTION_STATUS_CLEAR, emptyList())
 
     /** A direct Binder broadcast to StatusNotificationReceiver, or `am broadcast` if that fails. */
-    private fun sendToStatusReceiver(action: String, extras: List<Pair<String, Any>>) {
+    private fun sendToStatusReceiver(action: String, extras: List<Pair<String, Any>>): Boolean {
         val intent = Intent(action).setComponent(ComponentName(PACKAGE, STATUS_RECEIVER_CLASS)).addFlags(FLAGS_INT)
         val amArgs = mutableListOf<String>()
         for ((k, v) in extras) {
@@ -74,9 +82,17 @@ object AppBridge {
             }
             amArgs += listOf(flag, k, v.toString())
         }
-        if (!sendBinderBroadcast(intent)) {
+        if (sendBinderBroadcast(intent)) return true
+        val out = runCatching {
             Sys.run("am", "broadcast", "--user", "0", "-f", FLAGS, "-n", "$PACKAGE/.ui.StatusNotificationReceiver", "-a", action, *amArgs.toTypedArray())
+        }.onFailure {
+            log("am broadcast $action failed: ${it.message}")
+        }.getOrNull() ?: return false
+        if (out.code != 0) {
+            log("am broadcast $action exited ${out.code}: ${out.text}")
+            return false
         }
+        return true
     }
 
     private fun ensureNotificationPermission() {
@@ -88,11 +104,26 @@ object AppBridge {
         }
     }
 
-    private fun sendBinderBroadcast(intent: Intent): Boolean = runCatching {
-        val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null) ?: return false
-        val method = am.javaClass.methods.firstOrNull { m ->
+    private fun resolveActivityManager(): Pair<Any, Method>? = synchronized(binderLock) {
+        val am = cachedAm
+        val method = cachedBroadcastMethod
+        if (am != null && method != null) return am to method
+        val resolvedAm = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null) ?: return null
+        val resolvedMethod = resolvedAm.javaClass.methods.firstOrNull { m ->
             m.name == "broadcastIntentWithFeature" && m.parameterTypes.any { it == Intent::class.java }
-        } ?: return false
+        } ?: return null
+        cachedAm = resolvedAm
+        cachedBroadcastMethod = resolvedMethod
+        resolvedAm to resolvedMethod
+    }
+
+    private fun invalidateActivityManager() = synchronized(binderLock) {
+        cachedAm = null
+        cachedBroadcastMethod = null
+    }
+
+    private fun sendBinderBroadcast(intent: Intent): Boolean = try {
+        val (am, method) = resolveActivityManager() ?: return false
         val params = method.parameterTypes
         var intSeen = 0
         val args = Array<Any?>(params.size) { i ->
@@ -112,8 +143,18 @@ object AppBridge {
             }
         }
         val rc = method.invoke(am, *args) as? Int ?: -1
-        rc == 0
-    }.getOrDefault(false)
+        if (rc != 0) {
+            log("binder broadcast ${intent.action} returned $rc")
+            false
+        } else {
+            true
+        }
+    } catch (t: Throwable) {
+        val cause = if (t is InvocationTargetException) t.cause ?: t else t
+        if (cause is RemoteException) invalidateActivityManager()
+        log("binder broadcast ${intent.action} failed: ${cause.javaClass.simpleName}: ${cause.message}")
+        false
+    }
 
     private fun broadcast(action: String, vararg extras: String) {
         Sys.run("am", "broadcast", "--user", "0", "-f", FLAGS, "-n", TRIAL_RECEIVER, "-a", action, *extras)

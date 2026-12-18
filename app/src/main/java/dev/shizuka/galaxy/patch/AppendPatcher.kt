@@ -75,10 +75,15 @@ object AppendPatcher {
         require(segs.isNotEmpty() && segs.all { it.flags and 3 != 3 && it.vaddr > metadataVa + PAGE }) {
             "payload segments must be above the metadata page and not W+X"
         }
-        require(segs.all { it.vaddr % PAGE == 0L }) {
-            "payload segments must be 16 KB aligned"
+        require(segs.all {
+            it.vaddr % PAGE == 0L && it.offset >= 0 && it.filesz >= 0 && it.filesz <= it.memsz &&
+                it.offset <= payload.size && it.filesz <= payload.size - it.offset
+        }) {
+            "payload segments must be 16 KB aligned and within payload bounds"
         }
-        val stockEnd = old.phdrs.filter { it.type == Elf64.PT_LOAD }.maxOf { it.vaddr + it.memsz }
+        val stockLoads = old.phdrs.filter { it.type == Elf64.PT_LOAD }
+        require(stockLoads.isNotEmpty()) { "stock has no PT_LOAD segments" }
+        val stockEnd = stockLoads.maxOf { it.vaddr + it.memsz }
         require(metadataVa >= stockEnd) { "metadata page overlaps the stock image" }
 
         val raw = stock.copyOf()
@@ -140,13 +145,8 @@ object AppendPatcher {
                 require(i in changed || i in 0x20 until 0x28 || i in 0x38 until 0x3a) { "unlisted change at 0x${i.toString(16)}" }
             }
         }
-        val new = Elf64(raw)
+        val new = Elf64.validateLoads(raw, PAGE)
         require(new.phoff == metaOff) { "program header table not moved" }
-        val loads = new.phdrs.filter { it.type == Elf64.PT_LOAD }
-        require(loads.all { it.flags and 3 != 3 }) { "writable and executable segment" }
-        require(loads.all { it.filesz <= it.memsz && it.offset + it.filesz <= raw.size }) { "segment out of file" }
-        val ranges = loads.map { it.vaddr / PAGE * PAGE to align(it.vaddr + it.memsz, PAGE) }.sortedBy { it.first }
-        require(ranges.zipWithNext().all { (a, b) -> a.second <= b.first }) { "overlapping segments" }
         for (e in target.edits) {
             val off = new.fileOffset(e.vaddr, e.after.size)
             require(raw.copyOfRange(off, off + e.after.size).contentEquals(e.after)) { "${e.what} not applied" }

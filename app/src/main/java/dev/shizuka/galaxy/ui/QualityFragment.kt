@@ -12,6 +12,7 @@ import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.StatusHub.Busy
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.util.Locale
 
 /**
  * The encoder's quality: what it does now, and how it is held.
@@ -42,7 +43,8 @@ internal class QualityFragment : ShizukaFragment() {
     private val main = Handler(Looper.getMainLooper())
     private var lockSettings = JSONObject()
     private var lockAddress: String? = null
-    private var lockGen = 0
+    private var loadGen = 0
+    private val modeGen = mutableMapOf<String, Int>()
     /** The Classic lock mode of what plays now ("hq96", "hq48", "lossless"), marked on its slider. */
     private var lockModeNow: String? = null
 
@@ -58,7 +60,7 @@ internal class QualityFragment : ShizukaFragment() {
         }.showsValue().apply { setSummary(R.string.lock_off_summary) }
         for (mode in StatusText.LOCK_MODES) levels[mode] = levelBar().apply {
             setTitle(StatusText.lockModeTitle(mode))
-            setOnPreferenceChangeListener { _, value -> setLevel(mode, value as Int); true }
+            setOnPreferenceChangeListener { _, value -> setLevel(mode, value as Int) }
             a2dpCategory.addPreference(this)
         }
         a2dpFooter = footer(R.string.levels_footer)
@@ -93,6 +95,11 @@ internal class QualityFragment : ShizukaFragment() {
         loadLevels()
     }
 
+    override fun onDestroyView() {
+        main.removeCallbacksAndMessages(null)
+        super.onDestroyView()
+    }
+
     override fun show(n: Now) {
         setSubtitle(n.name)
         val lockFeature = n.feature("quality_lock")
@@ -125,7 +132,7 @@ internal class QualityFragment : ShizukaFragment() {
         val address = n.dev?.stringOrNull("address")
         if (address != null && address != lockAddress) {
             lockAddress = address
-            val saved = lockSettings.optJSONObject(address.uppercase())
+            val saved = lockSettings.optJSONObject(address.uppercase(Locale.ROOT))
             for (mode in StatusText.LOCK_MODES) levels[mode]?.value = saved?.optInt(mode, 0) ?: 0
         }
         for (mode in StatusText.LOCK_MODES) levels[mode]?.let { it.summary = levelText(mode, it.value) }
@@ -137,11 +144,11 @@ internal class QualityFragment : ShizukaFragment() {
     }
 
     private fun loadLevels() {
-        val gen = ++lockGen
+        val gen = ++loadGen
         StatusHub.background {
             val settings = runCatching { RootShell.shizukaJson("lock") }.getOrNull() ?: return@background
             main.post {
-                if (gen != lockGen || !isAdded) return@post
+                if (gen != loadGen || !isAdded) return@post
                 lockSettings = settings.optJSONObject("quality_lock") ?: JSONObject()
                 lockAddress = null // re-apply slider positions on the next frame
                 StatusHub.redraw()
@@ -149,10 +156,12 @@ internal class QualityFragment : ShizukaFragment() {
         }
     }
 
-    private fun setLevel(mode: String, level: Int) {
-        val address = lockAddress ?: return
-        val gen = ++lockGen
-        val normKey = address.uppercase()
+    private fun setLevel(mode: String, level: Int): Boolean {
+        val address = lockAddress ?: return false
+        ++loadGen
+        val gen = (modeGen[mode] ?: 0) + 1
+        modeGen[mode] = gen
+        val normKey = address.uppercase(Locale.ROOT)
         val prevLevel = lockSettings.optJSONObject(normKey)?.optInt(mode, 0) ?: 0
         levels[mode]?.summary = levelText(mode, level)
         val app = requireContext().applicationContext
@@ -161,24 +170,26 @@ internal class QualityFragment : ShizukaFragment() {
             main.post {
                 val answer = result.getOrNull()
                 if (answer != null) {
-                    val savedAll = answer.optJSONObject("quality_lock")
-                    if (savedAll != null) {
-                        lockSettings = savedAll
-                    } else {
-                        val respAddr = (answer.stringOrNull("address") ?: normKey).uppercase()
-                        val respMode = answer.stringOrNull("mode") ?: mode
-                        val respLevel = answer.optInt("level", level)
-                        val perDev = lockSettings.optJSONObject(respAddr)
-                            ?: JSONObject().also { lockSettings.put(respAddr, it) }
-                        if (respLevel == 0) perDev.remove(respMode) else perDev.put(respMode, respLevel)
-                    }
-                    if (gen == lockGen && isAdded) {
-                        val applied = lockSettings.optJSONObject(normKey)?.optInt(mode, level) ?: level
-                        levels[mode]?.summary = levelText(mode, applied)
+                    if (gen == modeGen[mode]) {
+                        val savedAll = answer.optJSONObject("quality_lock")
+                        if (savedAll != null) {
+                            lockSettings = savedAll
+                        } else {
+                            val respAddr = (answer.stringOrNull("address") ?: normKey).uppercase(Locale.ROOT)
+                            val respMode = answer.stringOrNull("mode") ?: mode
+                            val respLevel = answer.optInt("level", level)
+                            val perDev = lockSettings.optJSONObject(respAddr)
+                                ?: JSONObject().also { lockSettings.put(respAddr, it) }
+                            if (respLevel == 0) perDev.remove(respMode) else perDev.put(respMode, respLevel)
+                        }
+                        if (isAdded) {
+                            val applied = lockSettings.optJSONObject(normKey)?.optInt(mode, level) ?: level
+                            levels[mode]?.summary = levelText(mode, applied)
+                        }
                     }
                 } else {
                     Toasts.show(app, R.string.level_failed)
-                    if (gen == lockGen && isAdded) {
+                    if (gen == modeGen[mode] && isAdded) {
                         levels[mode]?.let { bar ->
                             bar.value = prevLevel
                             bar.summary = levelText(mode, prevLevel)
@@ -187,6 +198,7 @@ internal class QualityFragment : ShizukaFragment() {
                 }
             }
         }
+        return true
     }
 
     // --- LE Audio ---

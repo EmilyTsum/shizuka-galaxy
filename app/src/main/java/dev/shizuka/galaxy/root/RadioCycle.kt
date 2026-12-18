@@ -2,6 +2,8 @@
 package dev.shizuka.galaxy.root
 
 import android.bluetooth.BluetoothAdapter
+import dev.shizuka.galaxy.core.RootFiles
+import java.io.File
 import java.io.IOException
 
 /**
@@ -24,12 +26,31 @@ class RadioCycle(private val adapter: () -> BluetoothAdapter?) {
             val a = adapter()
             if (a != null && a.isEnabled) {
                 val r = runCatching { HciVendor.command(a, ocf, ByteArray(0), 5_000) }.onFailure { last = it }.getOrNull()
-                if (r != null) parse(r)?.let { return it } ?: run { last = IOException("unexpected reply ${r.hex()}") }
+                if (r != null) parse(r)?.let { return it } ?: run { last = IOException("unexpected reply ${r.toHex()}") }
             }
             Thread.sleep(1000)
         }
         throw IOException("controller unreadable: ${last?.message ?: "Bluetooth is not on"}")
     }
 
-    private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    companion object {
+        fun halService(preferred: String): String = when {
+            RootFiles.systemProperty("init.svc.$preferred").isNotEmpty() -> preferred
+            RootFiles.systemProperty("init.svc.vendor.bluetooth-aidl-qti").isNotEmpty() -> "vendor.bluetooth-aidl-qti"
+            RootFiles.systemProperty("init.svc.vendor.bluetooth-1-1-qti").isNotEmpty() -> "vendor.bluetooth-1-1-qti"
+            else -> preferred
+        }
+
+        /** Discovers all board NVM files for this controller (e.g. /vendor/firmware/hmtnv20.b*). */
+        fun nvmTargets(defaultTarget: String): List<String> {
+            val dir = File(defaultTarget).parent ?: return listOf(defaultTarget)
+            val prefix = File(defaultTarget).name.substringBeforeLast('.') + ".b"
+            val found = Sys.initView(dir).listFiles()
+                ?.filter { it.isFile && it.name.startsWith(prefix) }
+                ?.map { "$dir/${it.name}" }
+                ?.sorted()
+                .orEmpty()
+            return if (found.isNotEmpty()) found else listOf(defaultTarget)
+        }
+    }
 }

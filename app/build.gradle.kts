@@ -20,6 +20,10 @@ android {
             // The same APK is the app_process classpath for the root helper
             // and the CLI, so entry points must not be renamed or removed.
             isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // Dev builds: sign with the debug key until a release key exists.
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -29,9 +33,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         buildConfig = true
     }
@@ -39,13 +40,29 @@ android {
         unitTests.all {
             // Real-library checks run only when the stock file is supplied.
             it.environment("SHIZUKA_ROOT", rootDir.absolutePath)
-            System.getenv("SHIZUKA_STOCK_GSL")?.let { path -> it.environment("SHIZUKA_STOCK_GSL", path) }
-            System.getenv("SHIZUKA_STOCK_DIR")?.let { path -> it.environment("SHIZUKA_STOCK_DIR", path) }
-            System.getenv("SHIZUKA_STOCK_NVM")?.let { path -> it.environment("SHIZUKA_STOCK_NVM", path) }
+            for (name in listOf(
+                "SHIZUKA_STOCK_GSL",
+                "SHIZUKA_STOCK_DIR",
+                "SHIZUKA_STOCK_NVM",
+                "SHIZUKA_QLEA_STOCK_DIR",
+                "SHIZUKA_SOURCE_NVM",
+                "SHIZUKA_BOARD_NVMS",
+            )) {
+                providers.environmentVariable(name).orNull?.let { value -> it.environment(name, value) }
+            }
+            it.testLogging {
+                events("failed", "skipped")
+            }
         }
     }
     packaging {
         resources.excludes += "META-INF/DEPENDENCIES"
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 

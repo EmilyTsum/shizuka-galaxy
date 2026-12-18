@@ -8,6 +8,7 @@ cd "$ROOT"
 
 . tools/lib.sh
 
+rm -f build/native/aptx-*.elf
 ./gradlew --quiet :app:assembleRelease
 tools/build-native.sh >/dev/null
 tools/build-aptx.sh >/dev/null
@@ -18,6 +19,8 @@ tools/build-qlea.sh >/dev/null
 APK=app/build/outputs/apk/release/app-release.apk
 VERSION=$(app_version)
 VERSION_CODE=$(app_version_code)
+[ -n "$VERSION" ] || die "could not read versionName from app/build.gradle.kts"
+[ -n "$VERSION_CODE" ] || die "could not read versionCode from app/build.gradle.kts"
 
 STAGE=build/module
 rm -rf "$STAGE"
@@ -33,8 +36,8 @@ cp -R profiles "$STAGE/profiles"
 rm -f "$STAGE/profiles/README.md"
 # Which commit (and when) this ZIP came from, so `shizuka status` and the
 # boot log show when an older module has replaced a newer one.
-BUILD="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet HEAD 2>/dev/null || echo -dirty) $(date -u +%Y-%m-%dT%H:%MZ)"
-sed -i.bak -e "s/@VERSION@/$VERSION/" -e "s/@VERSION_CODE@/$VERSION_CODE/" -e "s/@BUILD@/$BUILD/" "$STAGE/module.prop"
+BUILD=$(module_build_id)
+sed -i.bak -e "s|@VERSION@|$VERSION|" -e "s|@VERSION_CODE@|$VERSION_CODE|" -e "s|@BUILD@|$BUILD|" "$STAGE/module.prop"
 rm "$STAGE/module.prop.bak"
 cp tools/magisk/update-binary "$STAGE/META-INF/com/google/android/update-binary"
 echo "#MAGISK" >"$STAGE/META-INF/com/google/android/updater-script"

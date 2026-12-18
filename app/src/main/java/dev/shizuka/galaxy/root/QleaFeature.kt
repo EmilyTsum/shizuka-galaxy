@@ -73,11 +73,7 @@ class QleaFeature(
         return profile.file(moduleDir, "qlea.json")
     }
 
-    private fun resolveBtApexPath(path: String): String {
-        if (Sys.initView(path).isFile) return path
-        val alt = path.replace("/apex/com.android.bt/", "/apex/com.android.btservices/")
-        return if (Sys.initView(alt).isFile) alt else path
-    }
+    private fun resolveBtApexPath(path: String): String = Sys.resolveBtApexPath(path)
 
     private fun resolveUsecaseKvPath(fallback: String): String {
         if (Sys.initView(fallback).isFile) return fallback
@@ -392,10 +388,10 @@ class QleaFeature(
                 }
             }
             if (lastErr != null) {
-                log("qlea: hci 0x${q.qhsHciOcf.toString(16)} ${cmd.joinToString("") { "%02x".format(it) }} failed: ${lastErr.message}")
+                log("qlea: hci 0x${q.qhsHciOcf.toString(16)} ${cmd.toHex()} failed: ${lastErr.message}")
                 allOk = false
             } else if (reply == null || reply.isEmpty() || reply[0].toInt() != 0) {
-                log("qlea: hci 0x${q.qhsHciOcf.toString(16)} ${cmd.joinToString("") { "%02x".format(it) }} status=${reply?.firstOrNull()?.toInt()?.and(0xff)}")
+                log("qlea: hci 0x${q.qhsHciOcf.toString(16)} ${cmd.toHex()} status=${reply?.firstOrNull()?.toInt()?.and(0xff)}")
                 allOk = false
             }
         }

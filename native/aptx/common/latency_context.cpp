@@ -9,7 +9,15 @@ __attribute__((visibility("hidden"), aligned(16))) S25LatencyContext s25_latency
 namespace {
 uint8_t writer_lock;
 struct Guard {
-    Guard() { while (__atomic_test_and_set(&writer_lock, __ATOMIC_ACQUIRE)) {} }
+    Guard() {
+        while (__atomic_test_and_set(&writer_lock, __ATOMIC_ACQUIRE)) {
+#if defined(__aarch64__) || defined(__arm__)
+            asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+            asm volatile("pause" ::: "memory");
+#endif
+        }
+    }
     ~Guard() { __atomic_clear(&writer_lock, __ATOMIC_RELEASE); }
 };
 uint32_t le32(const uint8_t *p) {
@@ -80,7 +88,9 @@ bool tag_fields_valid(const s25::AdaptiveConfig &a, const uint8_t *tag, uint32_t
 
 namespace s25 {
 uint32_t latency_config_fingerprint(const uint8_t *cfg) {
+    if (!cfg) return 0;
     const auto &a = *reinterpret_cast<const AdaptiveConfig *>(cfg + 0x18);
+    if (stream_size(a) < S25_LATENCY_STREAM_BYTES) return 0;
     uint32_t h = word_hash(UINT32_C(2166136261), UINT32_C(0x31464341)); // ACF1
     h = word_hash(h, uint32_t(a.sample_rate));
     h = word_hash(h, uint32_t(a.channel_mode));

@@ -60,8 +60,13 @@ static jobject named_type(JNIEnv *env, int index) {
         : index == s25::kPrivateAdaptive                                    ? "aptX Adaptive"
         : index == 3                                                        ? "aptX HD"
                                                                             : "aptX");
-    if (!name)
+    if (!name || env->ExceptionCheck()) {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        if (name)
+            env->DeleteLocalRef(name);
         return nullptr;
+    }
     jvalue args[3]{};
     args[0].i = index == s25::ll::kPrivateIndex  ? s25::ll::kPublicIndex
                 : index == s25::kPrivateAdaptive ? kAdaptiveIndex
@@ -74,13 +79,20 @@ static jobject named_type(JNIEnv *env, int index) {
                                                  : 0x01004fffLL;
     args[2].l = name;
     jobject result = env->NewObjectA((jclass)meta[0], (jmethodID)meta[1], args);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        if (result) {
+            env->DeleteLocalRef(result);
+            result = nullptr;
+        }
+    }
     env->DeleteLocalRef(name);
     return result;
 }
 extern "C" jobject s25_new_type(void *callback_env, int index) {
     if (index == s25::ll::kPrivateIndex || index == s25::ll::kPublicIndex ||
         index == s25::kPublicLossless || index == s25::kPrivateAdaptive || index == 2 || index == 3)
-        return named_type(*(JNIEnv **)callback_env, index);
+        return callback_env ? named_type(*(JNIEnv **)callback_env, index) : nullptr;
     return tramp_new_type(callback_env, index);
 }
 extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
@@ -109,80 +121,62 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
                 return result;
             env->SetObjectArrayElement(result, (jsize)i, type);
             env->DeleteLocalRef(type);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                return result;
+            }
         }
-    if (!found) {
-        auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
-        if (!meta[0])
-            return result;
-        jobjectArray extended = env->NewObjectArray(length + 2, (jclass)meta[0], nullptr);
-        if (!extended)
-            return result;
-        for (jsize i = 0; i < length; i++) {
-            jobject item = env->GetObjectArrayElement(result, i);
-            env->SetObjectArrayElement(extended, i, item);
-            env->DeleteLocalRef(item);
-        }
-        jobject type = named_type(env, s25::kPrivateAdaptive);
-        if (!type) {
+    int append[3];
+    jsize extra = 0;
+    if (!found)
+        append[extra++] = s25::kPrivateAdaptive;
+    append[extra++] = s25::kPublicLossless;
+    if (!found_ll)
+        append[extra++] = s25::ll::kPublicIndex;
+    auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
+    if (!meta[0])
+        return result;
+    jobjectArray extended = env->NewObjectArray(length + extra, (jclass)meta[0], nullptr);
+    if (!extended || env->ExceptionCheck()) {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        if (extended)
             env->DeleteLocalRef(extended);
-            return result;
-        }
-        env->SetObjectArrayElement(extended, length, type);
-        env->DeleteLocalRef(type);
-        type = named_type(env, s25::kPublicLossless);
-        if (!type) {
-            env->DeleteLocalRef(extended);
-            return result;
-        }
-        env->SetObjectArrayElement(extended, length + 1, type);
-        env->DeleteLocalRef(type);
-        env->DeleteLocalRef(result);
-        result = extended;
-    } else {
-        auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
-        if (!meta[0])
-            return result;
-        jobjectArray extended = env->NewObjectArray(length + 1, (jclass)meta[0], nullptr);
-        if (!extended)
-            return result;
-        for (jsize i = 0; i < length; i++) {
-            jobject item = env->GetObjectArrayElement(result, i);
-            env->SetObjectArrayElement(extended, i, item);
-            env->DeleteLocalRef(item);
-        }
-        jobject type = named_type(env, s25::kPublicLossless);
-        if (!type) {
-            env->DeleteLocalRef(extended);
-            return result;
-        }
-        env->SetObjectArrayElement(extended, length, type);
-        env->DeleteLocalRef(type);
-        env->DeleteLocalRef(result);
-        result = extended;
+        return result;
     }
-    if (found_ll)
-        return result;
-    auto *llmeta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
-    if (!llmeta[0])
-        return result;
-    jsize llcount = env->GetArrayLength(result);
-    jobjectArray with_ll = env->NewObjectArray(llcount + 1, (jclass)llmeta[0], nullptr);
-    if (!with_ll)
-        return result;
-    for (jsize i = 0; i < llcount; i++) {
+    for (jsize i = 0; i < length; i++) {
         jobject item = env->GetObjectArrayElement(result, i);
-        env->SetObjectArrayElement(with_ll, i, item);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            if (item)
+                env->DeleteLocalRef(item);
+            env->DeleteLocalRef(extended);
+            return result;
+        }
+        env->SetObjectArrayElement(extended, i, item);
         env->DeleteLocalRef(item);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(extended);
+            return result;
+        }
     }
-    jobject lltype = named_type(env, s25::ll::kPublicIndex);
-    if (!lltype) {
-        env->DeleteLocalRef(with_ll);
-        return result;
+    for (jsize i = 0; i < extra; i++) {
+        jobject type = named_type(env, append[i]);
+        if (!type) {
+            env->DeleteLocalRef(extended);
+            return result;
+        }
+        env->SetObjectArrayElement(extended, length + i, type);
+        env->DeleteLocalRef(type);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(extended);
+            return result;
+        }
     }
-    env->SetObjectArrayElement(with_ll, llcount, lltype);
-    env->DeleteLocalRef(lltype);
     env->DeleteLocalRef(result);
-    return with_ll;
+    return extended;
 }
 extern "C" s25::Vector s25_prepare(JNIEnv *env, jobjectArray configs) {
     s25::Vector v = tramp_prepare(env, configs);
@@ -211,15 +205,13 @@ extern "C" s25::Vector s25_prepare(JNIEnv *env, jobjectArray configs) {
             bool lossless = *(uint32_t *)p == s25::kPublicLossless;
             unsigned r = *(uint32_t *)(p + 8), b = *(uint32_t *)(p + 12);
             uint64_t mode = *(uint64_t *)(p + 24);
+            // Selecting Adaptive must leave the separate Lossless entry, including rate=NONE.
             int selected_mode = lossless ? s25::kModeLossless
                                 : mode
                                     ? (mode == 4096 || mode == 12288 ? 4096
                                        : mode == 8192                ? 8192
                                                                      : 0)
                                     : (s25::current_mode() == 12288 ? 4096 : s25::current_mode());
-            // Selecting Adaptive must leave the separate Lossless entry, including rate=NONE.
-            if (!lossless && mode == 0)
-                selected_mode = s25::current_mode() == 12288 ? 4096 : s25::current_mode();
             int hz = selected_mode == 12288 ? 44100
                      : r                    ? (r == 8                    ? 96000
                                                : r == 2                  ? 48000
@@ -258,8 +250,10 @@ extern "C" s25::Vector s25_prepare(JNIEnv *env, jobjectArray configs) {
     return v;
 }
 static s25::Vector copy_caps(s25::Vector *src, uint8_t *dst, bool selectable) {
+    if (!src)
+        return {nullptr, nullptr, nullptr};
     uintptr_t n = (uintptr_t)src->end - (uintptr_t)src->begin;
-    if (!src->begin || n > 32 * 64 || n % 64)
+    if (!src->begin || (uintptr_t)src->end < (uintptr_t)src->begin || n > 32 * 64 || n % 64)
         return *src;
     memcpy(dst, src->begin, n);
     uintptr_t extra = 0;
@@ -295,6 +289,10 @@ static s25::Vector copy_caps(s25::Vector *src, uint8_t *dst, bool selectable) {
 }
 extern "C" void s25_callback(void *addr, uint8_t *cfg, s25::Vector *local, s25::Vector *selectable,
                              unsigned arg4, unsigned arg5) {
+    if (!cfg) {
+        tramp_callback(addr, cfg, local, selectable, arg4, arg5);
+        return;
+    }
     alignas(16) uint8_t current[64], l[33 * 64], s[33 * 64];
     memcpy(current, cfg, 64);
     if (*(uint32_t *)current == s25::ll::kPrivateIndex) {
@@ -316,6 +314,6 @@ extern "C" void s25_callback(void *addr, uint8_t *cfg, s25::Vector *local, s25::
     }
     s25::Vector lc = copy_caps(local, l, false), sc = copy_caps(selectable, s, true);
     // Disassembly confirms these three incoming value parameters are not freed by the callee.
-    tramp_callback(addr, current, &lc, &sc, arg4, arg5);
+    tramp_callback(addr, current, local ? &lc : nullptr, selectable ? &sc : nullptr, arg4, arg5);
 }
 #endif

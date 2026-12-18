@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.ui
 
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.View
+import androidx.annotation.AttrRes
 import androidx.appcompat.app.AlertDialog
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -63,6 +65,8 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
     override fun onDestroyView() {
         uiHandler.removeCallbacks(flushFrame)
         pendingFrame = null
+        subtitle = null
+        subtitleSet = false
         activeDialog?.dismiss()
         activeDialog = null
         super.onDestroyView()
@@ -228,9 +232,7 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
     /** [label] with [note] under it, smaller and in the secondary text colour. */
     private fun twoLines(label: String, note: String?): CharSequence {
         if (note == null) return label
-        val tv = TypedValue()
-        requireContext().theme.resolveAttribute(android.R.attr.textColorSecondary, tv, true)
-        val color = if (tv.resourceId != 0) requireContext().getColor(tv.resourceId) else tv.data
+        val color = requireContext().themeColor(android.R.attr.textColorSecondary)
         return SpannableStringBuilder(label).append('\n').apply {
             val start = length
             append(note)
@@ -238,4 +240,10 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
             setSpan(ForegroundColorSpan(color), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
+}
+
+internal fun Context.themeColor(@AttrRes attr: Int): Int {
+    val tv = TypedValue()
+    theme.resolveAttribute(attr, tv, true)
+    return if (tv.resourceId != 0) getColor(tv.resourceId) else tv.data
 }

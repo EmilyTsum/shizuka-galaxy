@@ -185,6 +185,7 @@ internal class CodecFragment : ShizukaFragment() {
         mode.isVisible = cur?.family == ADAPTIVE
         rate.isVisible = caps != null
         bits.isVisible = caps != null
+        a2dpFooter.setTitle(if (cur?.family == LOSSLESS) R.string.codec_a2dp_footer_lossless else R.string.codec_a2dp_footer)
         if (cur == null || caps == null) return
         mode.isEnabled = n.running && !waiting
         mode.offer(listOf(HQ, LL).map { it to A2dpCodecs.modeLabel(ctx, it) }, cur.mode)
@@ -195,7 +196,6 @@ internal class CodecFragment : ShizukaFragment() {
         bits.isEnabled = n.running && !waiting && caps.bits.size > 1
         bits.offer(caps.bits.map { it.toString() to A2dpCodecs.bitsLabel(it) }, cur.bits.toString(),
             summary = A2dpCodecs.bitsLabel(cur.bits))
-        a2dpFooter.setTitle(if (cur.family == LOSSLESS) R.string.codec_a2dp_footer_lossless else R.string.codec_a2dp_footer)
     }
 
     private fun switchTo(t: A2dpCodecs.Setting?) {
@@ -210,7 +210,7 @@ internal class CodecFragment : ShizukaFragment() {
         StatusHub.rememberLeFormat(priority)
         val working = Busy.LE_PRIORITY in busy
         leGameMode.isEnabled = n.running && !StatusHub.leBusy
-        if (!working) leGameMode.isChecked = n.leGameMode
+        leGameMode.isChecked = StatusHub.holdLeGameMode(n)
         leGameMode.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         leCodec.isEnabled = n.running && !StatusHub.leBusy
         leCodec.offer(
@@ -240,6 +240,7 @@ internal class CodecFragment : ShizukaFragment() {
 
     private fun setLePriority(key: String) {
         if (key == now?.lePriority) return
+        StatusHub.clearLeGameModeHold()
         StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", key) { null }
     }
 
@@ -248,10 +249,11 @@ internal class CodecFragment : ShizukaFragment() {
     private fun pickConnection() {
         val n = now?.takeIf { it.running && it.qleaOn } ?: return
         val address = n.address ?: n.transportSwitch?.stringOrNull("address") ?: return
+        val aptxActive = n.feature("aptx")?.let { it.stringOrNull("phase") != "off" && !it.optBoolean("pending_apply") } == true
         val options = listOf(
             Option("le", getString(R.string.connection_le), getString(R.string.connection_le_note)),
             Option("a2dp", getString(R.string.connection_a2dp), getString(
-                if (n.phase("aptx") == "on") R.string.connection_a2dp_note else R.string.connection_a2dp_stock_note)),
+                if (aptxActive) R.string.connection_a2dp_note else R.string.connection_a2dp_stock_note)),
         )
         val currentMode = when {
             n.leDev != null -> "le"

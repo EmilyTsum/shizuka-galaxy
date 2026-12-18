@@ -44,7 +44,6 @@ object QleaJniPatcher {
     private const val SEGMENT_ALIGN = 0x1000L
     private const val MIN_PAGE = 0x1000L
     private const val MAX_PAGE = 0x4000L
-    private const val NOP = 0xd503201fL
 
     class Analysis(
         /** Template address -> this build's address, for every window instruction and stock branch target in them. */
@@ -53,13 +52,15 @@ object QleaJniPatcher {
         val caveVa: Long,
         val caveLen: Int,
         val newSegmentSize: Long,
+        val covered: Set<Long> = emptySet(),
     )
 
     /** Finds every window in [stock] and a code cave for a [caveLen]-byte stub. Throws [PatchException] on any mismatch. */
     fun analyze(stock: ByteArray, caveLen: Int): Analysis {
+        require(caveLen > 0 && caveLen % 4 == 0) { "QLEA stub size ($caveLen) must be a positive multiple of 4" }
         val elf = Elf64(stock)
         if (elf.machine != Elf64.EM_AARCH64 || elf.type != Elf64.ET_DYN) throw PatchException("libbluetooth_jni.so is not an AArch64 shared object")
-        val addresses = SignatureMap.match(elf, WINDOWS).addresses
+        val m = SignatureMap.match(elf, WINDOWS)
 
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("libbluetooth_jni.so has no R+X PT_LOAD")
@@ -80,7 +81,7 @@ object QleaJniPatcher {
         for (o in (rx.offset + rx.filesz) until rx.offset + newSize) {
             if (stock[o.toInt()] != 0.toByte()) throw PatchException("libbluetooth_jni.so code cave at 0x${caveOff.toString(16)} is not empty")
         }
-        return Analysis(addresses, rxIndex, caveVa, caveLen, newSize)
+        return Analysis(m.addresses, rxIndex, caveVa, caveLen, newSize, m.covered)
     }
 
     /**
@@ -92,6 +93,7 @@ object QleaJniPatcher {
             ?: throw PatchException("qlea.json jni has no code cave edit")
         val tCave = cave.offset.toLong()
         val stub = cave.after
+        require(stub.size % 4 == 0) { "qlea.json jni stub size (${stub.size}) is not a multiple of 4" }
         val a = analyze(stock, stub.size)
         val elf = Elf64(stock)
         val out = stock.copyOf()
@@ -121,7 +123,7 @@ object QleaJniPatcher {
                 }
                 else -> A64.encode(word, nPc, resolve(t))
             }
-            ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(caveOff + o, nw.toInt())
+            w.putInt(caveOff + o, nw.toInt())
         }
 
         // 3. The sites: branches into the stub or within the library, and plain instruction replacements.
@@ -130,12 +132,20 @@ object QleaJniPatcher {
             if (e.before.size % 4 != 0) throw PatchException("qlea.json jni edit at 0x${e.offset.toString(16)} is not whole instructions")
             val bb = ByteBuffer.wrap(e.before).order(ByteOrder.LITTLE_ENDIAN)
             val ab = ByteBuffer.wrap(e.after).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until e.before.size / 4) {
-                val before = bb.getInt(i * 4).toLong() and 0xffffffffL
+            val count = e.before.size / 4
+            val beforeWords = LongArray(count) { i -> bb.getInt(i * 4).toLong() and 0xffffffffL }
+            val masks = A64.masksOf(beforeWords)
+            for (i in 0 until count) {
+                val before = beforeWords[i]
                 val after = ab.getInt(i * 4).toLong() and 0xffffffffL
                 if (before == after) continue
                 val tPc = e.offset + 4L * i
+                if (tPc !in a.covered) throw PatchException("qlea.json jni edit at 0x${tPc.toString(16)} is not covered by any window")
                 val nPc = resolve(tPc)
+                val stockWord = elf.u32(elf.fileOffset(nPc, 4))
+                if ((stockWord and masks[i]) != (before and masks[i])) {
+                    throw PatchException("qlea.json jni edit at 0x${tPc.toString(16)}: stock bytes differ from template")
+                }
                 val t = A64.target(after, tPc)
                 put(nPc, when {
                     t != null && t in tCave until tCave + stub.size -> A64.encode(after, nPc, t - tCave + a.caveVa)
@@ -144,6 +154,7 @@ object QleaJniPatcher {
                 })
             }
         }
+        Elf64.validateLoads(out)
         return out
     }
 

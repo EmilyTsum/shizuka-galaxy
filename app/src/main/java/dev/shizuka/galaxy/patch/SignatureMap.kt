@@ -2,6 +2,7 @@
 package dev.shizuka.galaxy.patch
 
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import org.tukaani.xz.XZInputStream
 
 /**
@@ -23,7 +24,16 @@ import org.tukaani.xz.XZInputStream
  */
 object SignatureMap {
     class Window(val name: String, val function: String, val templateVa: Long, hex: String) {
-        val words: LongArray = LongArray(hex.length / 8) { hex.substring(it * 8, it * 8 + 8).toLong(16) }
+        init {
+            require(hex.isNotEmpty() && hex.length % 8 == 0) { "$name: window hex length (${hex.length}) must be a positive multiple of 8" }
+        }
+        val words: LongArray = LongArray(hex.length / 8) {
+            try {
+                hex.substring(it * 8, it * 8 + 8).toLong(16)
+            } catch (e: NumberFormatException) {
+                throw PatchException("$name: invalid hex in window: ${e.message}")
+            }
+        }
         val masks: LongArray = A64.masksOf(words)
     }
 
@@ -55,7 +65,12 @@ object SignatureMap {
         }
         elf.section(".dynsym")?.let { add(elf.symbols(it)) }
         elf.section(".gnu_debugdata")?.let { s ->
-            val mini = Elf64(XZInputStream(ByteArrayInputStream(elf.sectionData(s))).readBytes())
+            val decompressed = try {
+                XZInputStream(ByteArrayInputStream(elf.sectionData(s))).use { it.readBytes() }
+            } catch (e: IOException) {
+                throw PatchException("corrupt .gnu_debugdata XZ stream: ${e.message}")
+            }
+            val mini = Elf64(decompressed)
             mini.section(".symtab")?.let { add(mini.symbols(it)) }
         }
         return out - ambiguous
@@ -145,10 +160,33 @@ object A64 {
         val adrpRegs = HashSet<Int>()
         return LongArray(words.size) { i ->
             val w = words[i]
-            pcRelMask(w)?.also { if (isAdrp(w)) adrpRegs += (w and 0x1f).toInt() } ?: run {
+            val rd = (w and 0x1f).toInt()
+            pcRelMask(w)?.also {
+                when {
+                    isAdrp(w) -> adrpRegs += rd
+                    w and 0x9f000000L == 0x10000000L || (w and 0x3b000000L == 0x18000000L && (w and 0x04000000L) == 0L) ->
+                        adrpRegs.remove(rd)
+                }
+            } ?: run {
                 val rn = ((w shr 5) and 0x1f).toInt()
-                if (rn in adrpRegs && lo12(w) != null) 0xffc003ffL else 0xffffffffL
+                val mask = if (rn in adrpRegs && lo12(w) != null) 0xffc003ffL else 0xffffffffL
+                if (writesGpRd(w)) {
+                    adrpRegs.remove(rd)
+                    if ((w and 0x3a400000L) == 0x28400000L) adrpRegs.remove(((w shr 10) and 0x1f).toInt())
+                }
+                mask
             }
+        }
+    }
+
+    private fun writesGpRd(w: Long): Boolean {
+        val op0 = ((w shr 25) and 0xfL).toInt()
+        return when {
+            (op0 and 0xe) == 0x8 -> true // Data Processing - Immediate
+            (op0 and 0x7) == 0x5 -> true // Data Processing - Register
+            (op0 and 0x5) == 0x4 && (w and 0x04000000L) == 0L && (w and 0x00400000L) != 0L -> true // GP Loads
+            (w and 0xfff00000L) == 0xd5300000L -> true // MRS
+            else -> false
         }
     }
 

@@ -78,21 +78,24 @@ class BluetoothBridge private constructor(
      */
     fun isLeAudioMusicPlaying(): Boolean = runCatching {
         val am = context.getSystemService(AudioManager::class.java) ?: return false
-        if (!am.isMusicActive) return false
+        val active = am.isMusicActive
+        if (!active) return false
         val mediaAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
-        val routed = runCatching {
-            call(am, "getDevicesForAttributes", arrayOf(AudioAttributes::class.java), mediaAttrs) as? Iterable<*>
-        }.getOrNull()?.filterNotNull().orEmpty()
-        if (routed.isNotEmpty()) {
-            return routed.any { dev ->
-                val t = runCatching { (call(dev, "getType", emptyArray()) as? Number)?.toInt() }.getOrNull()
-                t != null && t in BLE_OUTPUT_TYPES
-            }
+        val routedTypes = runCatching {
+            (call(am, "getDevicesForAttributes", arrayOf(AudioAttributes::class.java), mediaAttrs) as? Iterable<*>)
+                ?.mapNotNull { dev ->
+                    dev?.let { runCatching { (call(it, "getType", emptyArray()) as? Number)?.toInt() }.getOrNull() }
+                }
+        }.getOrNull()
+        val outputTypes = if (routedTypes.isNullOrEmpty()) {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        } else {
+            emptyList()
         }
-        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in BLE_OUTPUT_TYPES }
+        isLeAudioRouteActive(active, routedTypes, outputTypes)
     }.getOrDefault(false)
 
     private fun deviceName(device: BluetoothDevice): String? =
@@ -225,10 +228,13 @@ class BluetoothBridge private constructor(
                     invokeProfileAction(BluetoothProfile.HEADSET, "connect", device)
                 }
                 postTransport(TRANSPORT_RETRY_DELAY_MS) {
-                    if (!adapter.isEnabled || isProfileConnected(BluetoothProfile.A2DP, device)) return@postTransport
-                    log("transport: retrying A2DP connect for ${device.address}")
-                    invokeProfileAction(BluetoothProfile.A2DP, "connect", device)
+                    if (!adapter.isEnabled) return@postTransport
+                    if (!isProfileConnected(BluetoothProfile.A2DP, device)) {
+                        log("transport: retrying A2DP connect for ${device.address}")
+                        invokeProfileAction(BluetoothProfile.A2DP, "connect", device)
+                    }
                     if (!isProfileConnected(BluetoothProfile.HEADSET, device)) {
+                        log("transport: retrying HEADSET connect for ${device.address}")
                         invokeProfileAction(BluetoothProfile.HEADSET, "connect", device)
                     }
                 }
@@ -368,6 +374,18 @@ class BluetoothBridge private constructor(
             AudioDeviceInfo.TYPE_BLE_SPEAKER,
             AudioDeviceInfo.TYPE_BLE_BROADCAST,
         )
+
+        internal fun isLeAudioRouteActive(
+            musicActive: Boolean,
+            routedTypes: List<Int>?,
+            outputTypes: List<Int>,
+        ): Boolean {
+            if (!musicActive) return false
+            if (!routedTypes.isNullOrEmpty()) {
+                return routedTypes.any { it in BLE_OUTPUT_TYPES }
+            }
+            return outputTypes.any { it in BLE_OUTPUT_TYPES }
+        }
         private val MANAGED_PROFILES = listOf(
             BluetoothProfile.A2DP,
             BluetoothProfile.HEADSET,

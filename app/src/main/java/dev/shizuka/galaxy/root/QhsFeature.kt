@@ -35,25 +35,6 @@ class QhsFeature(
     private val qhs: QhsProfile? = runCatching { QhsProfile.parse(profileFile.readText()) }.getOrNull()
     private val radio = RadioCycle(adapter)
 
-    private fun halService(q: QhsProfile): String = when {
-        RootFiles.systemProperty("init.svc.${q.halService}").isNotEmpty() -> q.halService
-        RootFiles.systemProperty("init.svc.vendor.bluetooth-aidl-qti").isNotEmpty() -> "vendor.bluetooth-aidl-qti"
-        RootFiles.systemProperty("init.svc.vendor.bluetooth-1-1-qti").isNotEmpty() -> "vendor.bluetooth-1-1-qti"
-        else -> q.halService
-    }
-
-    /** Discovers all board NVM files for this controller (e.g. /vendor/firmware/hmtnv20.b*). */
-    private fun nvmTargets(q: QhsProfile): List<String> {
-        val dir = File(q.target).parent ?: return listOf(q.target)
-        val prefix = File(q.target).name.substringBeforeLast('.') + ".b"
-        val found = Sys.initView(dir).listFiles()
-            ?.filter { it.isFile && it.name.startsWith(prefix) }
-            ?.map { "$dir/${it.name}" }
-            ?.sorted()
-            .orEmpty()
-        return if (found.isNotEmpty()) found else listOf(q.target)
-    }
-
     override fun unsupportedReason(): String? {
         val q = qhs ?: return if (profileFile.isFile) "qhs.json is unreadable" else "no QHS profile for this device"
         if (RootFiles.systemProperty(q.socProperty) != q.socValue) return "not a ${q.socValue} Bluetooth controller"
@@ -61,7 +42,7 @@ class QhsFeature(
         if (Sys.mountedInInit(q.firmwarePath)) return "already on with controller_fw (its NVM turns QHS on)"
         val fw = Sys.initView(q.firmwarePath)
         if (!fw.isFile) return "${q.firmwarePath} not found"
-        val targets = nvmTargets(q)
+        val targets = RadioCycle.nvmTargets(q.target)
         if (targets.none { Sys.initView(it).isFile }) return "${q.target} not found"
         if (targets.any { Sys.mountedInInit(it) }) return null // ours while applied
         // Verify at least one stock NVM parses cleanly and can have QHS enabled.
@@ -73,11 +54,11 @@ class QhsFeature(
         return null
     }
 
-    override fun notReadyReason(): String? = qhs?.let { radio.notReadyReason(halService(it)) }
+    override fun notReadyReason(): String? = qhs?.let { radio.notReadyReason(RadioCycle.halService(it.halService)) }
 
     override fun build(outDir: File): List<FeatureMount> {
         val q = qhs ?: throw Unsupported("no QHS profile for this device")
-        val targets = nvmTargets(q)
+        val targets = RadioCycle.nvmTargets(q.target)
         for (t in targets) if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
         val mounts = mutableListOf<FeatureMount>()
         for (t in targets) {
@@ -97,7 +78,7 @@ class QhsFeature(
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val q = qhs ?: return false
-        val hal = Sys.servicePid(halService(q)) ?: return false
+        val hal = Sys.servicePid(RadioCycle.halService(q.halService)) ?: return false
         if (mounts.any { Sys.sha256(Sys.view(hal, it.target)) != it.payloadSha256 }) return false
         if (!radio.readController(q.ocf) { q.features(it).qhsOn }) {
             throw IOException("controller does not report QHS after loading the patched NVM")

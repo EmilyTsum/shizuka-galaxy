@@ -69,13 +69,22 @@ object Sys {
         val major = ((dev ushr 8) and 0xfff) or ((dev ushr 32) and 0xfffff000L)
         val minor = (dev and 0xff) or ((dev ushr 12) and 0xffffff00L)
         val majMin = "$major:$minor"
-        return File("/proc/$pid/mountinfo").useLines { lines ->
-            lines.any { line ->
-                if (!line.contains(target)) return@any false
-                val f = line.split(' ')
-                f.getOrNull(4) == target && f.getOrNull(2) == majMin
+        return runCatching {
+            File("/proc/$pid/mountinfo").useLines { lines ->
+                lines.any { line ->
+                    if (!line.contains(target)) return@any false
+                    val f = line.split(' ')
+                    f.getOrNull(4) == target && f.getOrNull(2) == majMin
+                }
             }
-        }
+        }.getOrDefault(false)
+    }
+
+    /** Resolves a Bluetooth APEX path across /apex/com.android.bt/ and /apex/com.android.btservices/. */
+    fun resolveBtApexPath(path: String): String {
+        if (!path.startsWith("/apex/com.android.bt/") || initView(path).isFile) return path
+        val alt = path.replace("/apex/com.android.bt/", "/apex/com.android.btservices/")
+        return if (initView(alt).isFile) alt else path
     }
 
     fun bindIn(pid: Int, source: String, target: String) {
@@ -192,11 +201,11 @@ object Sys {
                 md.update(buf, 0, n)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return md.digest().toHex()
     }
 
     fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
 
     fun label(file: File): String =
         String(Os.getxattr(file.path, "security.selinux"), Charsets.US_ASCII).trimEnd('\u0000')
@@ -246,3 +255,5 @@ object Sys {
 
     fun elapsedMs(): Long = android.os.SystemClock.elapsedRealtime()
 }
+
+internal fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }

@@ -60,6 +60,7 @@ object HelperMain {
         val state: String,
         val error: String? = null,
         val startedAtMs: Long = 0L,
+        val updatedAtMs: Long = startedAtMs,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("address", address)
@@ -113,6 +114,11 @@ object HelperMain {
     private var recoveringUntilMs = 0L
     private var transportSwitch: TransportSwitchState? = null
     private var lastQhsHciBtPid: Int? = null
+    private var qhsHciAttemptBtPid: Int? = null
+    private var qhsHciAttempts = 0
+    private var qhsHciNextRetryMs = 0L
+    private const val QHS_HCI_MAX_ATTEMPTS = 5
+    private const val QHS_HCI_RETRY_MS = 5_000L
     @Volatile private var lastCodec: ActiveCodec? = null
     @Volatile private var lastLeDevice: Pair<String, String?>? = null
     @Volatile private var statusSnapshot = StatusSnapshot()
@@ -122,6 +128,7 @@ object HelperMain {
     private var lastPlayingMs = 0L
     private var lastTransportKey: String? = null
     private var notifyShown = false
+    private var startupNotifyCleared = false
     private var lastNotified: PlaybackStatus? = null
     private const val NOTIFY_GRACE_MS = 4_000L
 
@@ -159,8 +166,8 @@ object HelperMain {
         Looper.prepareMainLooper()
         handler = Handler(Looper.getMainLooper())
         profile = DeviceProfile.detect(moduleDir) ?: run {
-            log("no device profile matches this device; quality lock stays off")
-            Looper.loop()
+            log("no device profile matches this device; exiting")
+            System.exit(0)
             return
         }
         log("device profile ${profile.id}")
@@ -203,6 +210,9 @@ object HelperMain {
         if (systemServer == null) systemServer = ss
         if (ss != null && ss != systemServer) {
             log("system_server restarted ($systemServer -> $ss); restarting the helper")
+            fastLinkTask?.cancel(false)
+            fastLinkTask = null
+            runCatching { link.stop() }
             System.exit(EXIT_RESTART)
         }
         try {
@@ -249,7 +259,7 @@ object HelperMain {
                 }
                 throw t
             }
-            maybeSendQhsHci(b)
+            maybeSendQhsHci(b, now)
             lastLeDevice = runCatching { b.activeLeAudioDevice() }
                 .onFailure { if (isDeadBluetooth(it)) resetDeadBridge(b, it) }
                 .getOrNull()
@@ -286,11 +296,11 @@ object HelperMain {
                     recoveringUntilMs = now + 2_500L
                     handler.postDelayed({
                         val activeAddr = runCatching { bridge?.activeCodec()?.address }.getOrNull()
-                        if (activeAddr != null && activeAddr.equals(recoveryAddr, ignoreCase = true)) {
+                        if (activeAddr != null && !activeAddr.equals(recoveryAddr, ignoreCase = true)) {
+                            log("codec: active device changed ($recoveryAddr -> $activeAddr); skipping enableOptionalCodecs")
+                        } else {
                             runCatching { bridge?.setOptionalCodecs(true) }
                                 .onFailure { log("codec: enableOptionalCodecs failed: ${it.message}") }
-                        } else {
-                            log("codec: active device changed ($recoveryAddr -> $activeAddr); skipping enableOptionalCodecs")
                         }
                     }, 800L)
                 }
@@ -339,7 +349,7 @@ object HelperMain {
                             guard.recordLiveApplied(halPid, hook.inits, decision.level)
                             log("live level ${decision.level} applied (${res.detail})")
                         } else if (codec.playing) {
-                            if (StreamRestart.phoneState() != 0 || guard.fallbackRestart()) {
+                            if (StreamRestart.phoneState() == 0 && guard.fallbackRestart()) {
                                 restartStream("live level ${decision.level} failed (${res.detail})")
                             }
                         } else {
@@ -376,7 +386,7 @@ object HelperMain {
     private fun isDeadBluetooth(t: Throwable): Boolean {
         var cur: Throwable? = t
         while (cur != null) {
-            if (cur is DeadObjectException || cur is RemoteException || cur is NullPointerException) return true
+            if (cur is DeadObjectException || cur is RemoteException) return true
             cur = cur.cause
         }
         return false
@@ -385,6 +395,11 @@ object HelperMain {
     private fun resetDeadBridge(b: BluetoothBridge, t: Throwable) {
         log("bluetooth binder lost (${t.javaClass.simpleName}: ${t.message}); resetting bridge")
         if (bridge === b) bridge = null
+        transportSwitch?.takeIf { it.state == "pending" }?.let { ts ->
+            val err = "Bluetooth binder lost"
+            transportSwitch = ts.copy(state = "failed", error = err, updatedAtMs = Sys.elapsedMs())
+            log("transport: switch to ${ts.target} failed (${ts.address}): $err")
+        }
         runCatching { b.close() }
     }
 
@@ -393,24 +408,25 @@ object HelperMain {
         if (ts.state != "pending") {
             val activeSame = codec?.address?.equals(ts.address, ignoreCase = true) == true ||
                 leDevice?.first?.equals(ts.address, ignoreCase = true) == true
+            val elapsedSinceUpdate = now - ts.updatedAtMs
             val ttl = if (ts.state == "done") 5_000L else 30_000L
-            if (now - ts.startedAtMs >= ttl || (ts.state == "failed" && activeSame && now - ts.startedAtMs >= TRANSPORT_SWITCH_TIMEOUT_MS + 5_000L)) {
+            if (elapsedSinceUpdate >= ttl || (ts.state == "failed" && activeSame && elapsedSinceUpdate >= 5_000L)) {
                 transportSwitch = null
             }
             return
         }
         when {
             ts.target == "le" && leDevice?.first?.equals(ts.address, ignoreCase = true) == true && codec == null -> {
-                transportSwitch = ts.copy(name = leDevice.second ?: ts.name, state = "done", error = null)
+                transportSwitch = ts.copy(name = leDevice.second ?: ts.name, state = "done", error = null, updatedAtMs = now)
                 log("transport: switch to le done (${ts.address})")
             }
             ts.target == "a2dp" && codec?.address?.equals(ts.address, ignoreCase = true) == true -> {
-                transportSwitch = ts.copy(name = codec.name ?: ts.name, state = "done", error = null)
+                transportSwitch = ts.copy(name = codec.name ?: ts.name, state = "done", error = null, updatedAtMs = now)
                 log("transport: switch to a2dp done (${ts.address})")
             }
             now - ts.startedAtMs >= TRANSPORT_SWITCH_TIMEOUT_MS -> {
                 val err = "timed out waiting for ${ts.target}"
-                transportSwitch = ts.copy(state = "failed", error = err)
+                transportSwitch = ts.copy(state = "failed", error = err, updatedAtMs = now)
                 log("transport: switch to ${ts.target} failed (${ts.address}): $err")
             }
         }
@@ -441,8 +457,9 @@ object HelperMain {
         val want = settings.statusNotification && (codec != null || leDevice != null) && (playing || recently)
         link.setBackgroundWanted(want)
         if (!want) {
-            if (notifyShown) {
+            if (notifyShown || !startupNotifyCleared) {
                 runCatching { AppBridge.clearStatusNotification() }
+                startupNotifyCleared = true
                 notifyShown = false
                 lastNotified = null
             }
@@ -461,8 +478,9 @@ object HelperMain {
             leStatus(leDevice!!.second, l)
         }
         if (notifyShown && status == lastNotified) return
-        runCatching {
-            AppBridge.updateStatusNotification(status)
+        val delivered = runCatching { AppBridge.updateStatusNotification(status) }.getOrDefault(false)
+        if (delivered) {
+            startupNotifyCleared = true
             notifyShown = true
             lastNotified = status
         }
@@ -503,22 +521,41 @@ object HelperMain {
     }
 
     /** Sends BTM_ConfigQHS (fc51 01 00/01/02 03) once per com.android.bluetooth lifetime when QLEA is active. */
-    private fun maybeSendQhsHci(b: BluetoothBridge) {
+    private fun maybeSendQhsHci(b: BluetoothBridge, now: Long) {
         val btPid = Sys.bluetoothPid()
         if (btPid == null || !b.adapter.isEnabled) {
             lastQhsHciBtPid = null
+            qhsHciAttemptBtPid = null
+            qhsHciAttempts = 0
+            qhsHciNextRetryMs = 0L
             return
         }
         if (!features.isFeatureActive(FeatureId.QLEA)) return
         if (btPid == lastQhsHciBtPid) return
+        if (btPid != qhsHciAttemptBtPid) {
+            qhsHciAttemptBtPid = btPid
+            qhsHciAttempts = 0
+            qhsHciNextRetryMs = 0L
+        }
+        if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS || now < qhsHciNextRetryMs) return
+        qhsHciAttempts++
         val preConnectedLe = runCatching { b.activeLeAudioDevice()?.first }.getOrNull()
-        lastQhsHciBtPid = btPid
         val sent = runCatching { qleaFeature.sendQhsEnableHci(b.adapter, btPid = btPid) }
             .onFailure { log("qlea: QHS HCI enable failed: ${it.message}") }
             .getOrDefault(false)
+        if (!sent) {
+            qhsHciNextRetryMs = now + QHS_HCI_RETRY_MS
+            if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS) {
+                log("qlea: QHS HCI enable gave up after $QHS_HCI_MAX_ATTEMPTS attempts for btPid=$btPid")
+            }
+            return
+        }
+        lastQhsHciBtPid = btPid
+        qhsHciAttempts = 0
+        qhsHciNextRetryMs = 0L
         // If an LE Audio device auto-reconnected before QHS HCI was sent, its ACL handle
         // does not have QHS enabled; cycle the LE profile once so CIS establishment succeeds.
-        if (sent && preConnectedLe != null && StreamRestart.phoneState() == 0) {
+        if (preConnectedLe != null && StreamRestart.phoneState() == 0) {
             log("qlea: $preConnectedLe connected before QHS HCI; cycling LE Audio once")
             if (b.disconnectLeAudio(preConnectedLe)) {
                 handler.postDelayed({
@@ -546,7 +583,7 @@ object HelperMain {
             .getOrElse { return fail("invalid hex: ${it.message}") }
         return runCatching {
             val reply = HciVendor.command(a, ocf, payload, 3_000L)
-            val replyHex = reply.joinToString("") { "%02x".format(it) }
+            val replyHex = reply.toHex()
             ok(replyHex).put("reply", replyHex)
         }.getOrElse { fail("hci 0x${ocf.toString(16)} failed: ${it.message}") }
     }

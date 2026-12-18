@@ -79,6 +79,11 @@ static uint64_t peers_seq;
 struct PeersLock {
     PeersLock() {
         while (__atomic_test_and_set(&peers_lock, __ATOMIC_ACQUIRE)) {
+#if defined(__aarch64__) || defined(__arm__)
+            asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+            asm volatile("pause" ::: "memory");
+#endif
         }
     }
     ~PeersLock() { __atomic_clear(&peers_lock, __ATOMIC_RELEASE); }
@@ -253,6 +258,8 @@ static Result translate(const uint8_t *in, size_t n, uint8_t *out, size_t cap, u
     const uint8_t *ad = nullptr;
     int slot = -1;
     uint8_t in_flags = 0;
+    uint8_t out_selected[43]{};
+    bool have_out_selected = false;
     for (size_t p = 0; p < n;) {
         if (n - p < 2)
             return {Error::Truncated, 0, false};
@@ -270,11 +277,12 @@ static Result translate(const uint8_t *in, size_t n, uint8_t *out, size_t cap, u
                     (in[p + 10] & 15) != 2)
                     return {Error::Unsupported, 0, false};
                 if (configuring(signal)) {
-                    uint8_t proxy[14], selected[43];
+                    uint8_t proxy[14];
                     proxy[0] = 13;
                     copy(proxy + 1, in + p + 2, 13);
-                    if (!proxy_selection(proxy, selected))
+                    if (!proxy_selection(proxy, out_selected))
                         return {Error::Unsupported, 0, false};
+                    have_out_selected = true;
                 }
                 add = 44;
                 changed = true;
@@ -323,10 +331,9 @@ static Result translate(const uint8_t *in, size_t n, uint8_t *out, size_t cap, u
             marked_payload(in + p + 2, len)) {
             uint8_t c[43];
             if (configuring(signal)) {
-                uint8_t proxy[14];
-                proxy[0] = 13;
-                copy(proxy + 1, in + p + 2, 13);
-                proxy_selection(proxy, c);
+                if (!have_out_selected)
+                    return {Error::Unsupported, 0, false};
+                copy(c, out_selected, 43);
             } else
                 wire(c, false, state->peer_seen ? state->peer : nullptr);
             out[q++] = 7;

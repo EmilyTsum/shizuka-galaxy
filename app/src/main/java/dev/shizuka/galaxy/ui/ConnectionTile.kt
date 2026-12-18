@@ -29,6 +29,7 @@ class ConnectionTile : TileService() {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var last: State? = null
+    @Volatile private var destroyed = false
     private var switching = false
 
     override fun onStartListening() {
@@ -66,9 +67,12 @@ class ConnectionTile : TileService() {
                 val finalState = s
                 main.post {
                     switching = false
-                    finalResult?.exceptionOrNull()?.let {
-                        val why = FeatureLabels.humanize(this, it.message ?: it.toString())
-                        Toast.makeText(this, getString(R.string.request_failed, why), Toast.LENGTH_LONG).show()
+                    if (destroyed) return@post
+                    finalResult?.exceptionOrNull()?.let { err ->
+                        if (err !is InterruptedException && err.cause !is InterruptedException) {
+                            val why = FeatureLabels.humanize(this, err.message ?: err.toString())
+                            Toast.makeText(this, getString(R.string.request_failed, why), Toast.LENGTH_LONG).show()
+                        }
                     }
                     show(finalState)
                 }
@@ -77,6 +81,8 @@ class ConnectionTile : TileService() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         super.onDestroy()
     }
@@ -112,7 +118,7 @@ class ConnectionTile : TileService() {
 
         h.optJSONObject("device")?.let { d ->
             val addr = d.stringOrNull("address") ?: return@let
-            val codec = CodecLabels.name(this, d.optInt("codec_type"), d.optLong("codec_specific1"))
+            val codec = CodecLabels.name(this, d.optInt("codec_type", -1), d.optLong("codec_specific1"))
             val rate = d.optInt("sample_rate_hz").takeIf { it > 0 }?.let { " · ${CodecLabels.khz(it)} kHz" }.orEmpty()
             return State(addr, le = false, codec = codec + rate, pending = tsPending)
         }

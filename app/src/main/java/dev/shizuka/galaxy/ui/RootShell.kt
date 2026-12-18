@@ -2,9 +2,11 @@
 package dev.shizuka.galaxy.ui
 
 import dev.shizuka.galaxy.core.stringOrNull
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Runs the `shizuka` CLI as root. The app talks to root only through the CLI. */
 object RootShell {
@@ -24,45 +26,56 @@ object RootShell {
         return ProcessBuilder("su", "-c", "$CLI ${args.joinToString(" ")}").redirectErrorStream(false).start()
     }
 
-    fun shizukaJson(vararg args: String): JSONObject {
+    fun shizukaJson(vararg args: String, timeoutSeconds: Long = TIMEOUT_SECONDS): JSONObject {
         val proc = start("--json", *args)
         runCatching { proc.outputStream.close() }
-        var out = ""
-        var err = ""
+        val out = AtomicReference("")
+        val err = AtomicReference("")
         val outThread = Thread({
-            out = runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault("")
+            out.set(runCatching { proc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
         }, "shizuka-stdout").apply {
             isDaemon = true
             start()
         }
         val errThread = Thread({
-            err = runCatching { proc.errorStream.bufferedReader().readText() }.getOrDefault("")
+            err.set(runCatching { proc.errorStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
         }, "shizuka-stderr").apply {
             isDaemon = true
             start()
         }
-        val finished = try {
-            proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (e: InterruptedException) {
-            proc.destroyForcibly()
-            Thread.currentThread().interrupt()
-            throw IOException("shizuka interrupted", e)
+        try {
+            val finished = try {
+                proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                proc.destroyForcibly()
+                Thread.currentThread().interrupt()
+                throw IOException("shizuka interrupted", e)
+            }
+            if (!finished) {
+                proc.destroyForcibly()
+                outThread.join(500)
+                errThread.join(500)
+                throw IOException("shizuka timed out after ${timeoutSeconds}s")
+            }
+            outThread.join(2000)
+            errThread.join(2000)
+            val code = proc.exitValue()
+            val outText = out.get()
+            if (code != 0) {
+                // Requests answer with JSON even when they fail; prefer its message.
+                val message = runCatching { JSONObject(outText).stringOrNull("message") }.getOrNull()
+                throw IOException(message ?: err.get().trim().ifEmpty { "shizuka exited $code" })
+            }
+            return try {
+                JSONObject(outText)
+            } catch (e: JSONException) {
+                throw IOException("invalid shizuka response", e)
+            }
+        } finally {
+            runCatching { proc.inputStream.close() }
+            runCatching { proc.errorStream.close() }
+            runCatching { proc.outputStream.close() }
         }
-        if (!finished) {
-            proc.destroyForcibly()
-            outThread.join(500)
-            errThread.join(500)
-            throw IOException("shizuka timed out after ${TIMEOUT_SECONDS}s")
-        }
-        outThread.join(2000)
-        errThread.join(2000)
-        val code = proc.exitValue()
-        if (code != 0) {
-            // Requests answer with JSON even when they fail; prefer its message.
-            val message = runCatching { JSONObject(out).stringOrNull("message") }.getOrNull()
-            throw IOException(message ?: err.trim().ifEmpty { "shizuka exited $code" })
-        }
-        return JSONObject(out)
     }
 
     private val WORD = Regex("[A-Za-z0-9_.:-]+")

@@ -24,11 +24,13 @@ bool ClassicBackend::configure(void *context, const Plan &p) {
 }
 bool ClassicBackend::encode(void *context, const uint8_t *in, uint8_t *out) {
     auto &self = *(ClassicBackend *)context;
-    uint32_t left[4], right[4];
+    int32_t left[4], right[4];
     uint16_t words[2]{};
     for (unsigned i = 0; i < 4; i++) {
-        left[i] = uint32_t(in[4 * i]) | (uint32_t(in[4 * i + 1]) << 8);
-        right[i] = uint32_t(in[4 * i + 2]) | (uint32_t(in[4 * i + 3]) << 8);
+        uint16_t l = uint16_t(in[4 * i]) | (uint16_t(in[4 * i + 1]) << 8);
+        uint16_t r = uint16_t(in[4 * i + 2]) | (uint16_t(in[4 * i + 3]) << 8);
+        left[i] = int32_t(int16_t(l));
+        right[i] = int32_t(int16_t(r));
     }
     self.encoder_.encode_stereo(self.encoder_.state, left, right, words);
     out[0] = words[0] >> 8;

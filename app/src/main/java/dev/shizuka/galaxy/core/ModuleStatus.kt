@@ -54,7 +54,8 @@ data class ModuleStatus(
         ): Boolean {
             val pid = readHelperPid(pidFile) ?: return false
             return runCatching {
-                File(procRoot, "$pid/cmdline").readText().startsWith("shizuka-helper")
+                val argv0 = File(procRoot, "$pid/cmdline").readText().split('\u0000', limit = 2).firstOrNull()
+                argv0 == "shizuka-helper"
             }.getOrDefault(false)
         }
 

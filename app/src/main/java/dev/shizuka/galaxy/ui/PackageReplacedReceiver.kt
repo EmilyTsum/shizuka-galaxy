@@ -15,16 +15,18 @@ class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val pending = goAsync()
-        Thread {
+        Thread({
             try {
                 runCatching {
-                    val features = RootShell.shizukaJson("status").optJSONObject("helper_status")?.optJSONObject("features")
+                    val features = RootShell.shizukaJson("status", timeoutSeconds = 6L)
+                        .optJSONObject("helper_status")
+                        ?.optJSONObject("features")
                         ?: return@runCatching
                     val receiver = TrialReceiver()
                     val pendingApply = mutableListOf<String>()
                     for (name in features.keys()) {
                         if (!TrialReceiver.FEATURE.matches(name)) continue
-                        val f = features.getJSONObject(name)
+                        val f = features.optJSONObject(name) ?: continue
                         if (f.stringOrNull("phase") == "trial") {
                             val deadline = System.currentTimeMillis() + f.optLong("trial_remaining_s") * 1000
                             receiver.showStarted(context, name, deadline)
@@ -40,6 +42,9 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             } finally {
                 pending.finish()
             }
-        }.start()
+        }, "shizuka-pkg-replaced").apply {
+            isDaemon = true
+            start()
+        }
     }
 }

@@ -20,12 +20,20 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-if [ "${1:-}" != "--no-build" ]; then
-  tools/build-module.sh >/dev/null
-fi
+case "${#}:${1:-}" in
+  0:)
+    tools/build-module.sh >/dev/null
+    ;;
+  1:--no-build)
+    ;;
+  *)
+    echo "usage: $0 [--no-build]" >&2
+    exit 2
+    ;;
+esac
 . tools/lib.sh
 ZIP=$(module_zip)
-[ -f "$ZIP" ] || { echo "no $ZIP: run tools/build-module.sh first" >&2; exit 1; }
+[ -f "$ZIP" ] || die "no $ZIP: run tools/build-module.sh first"
 BUILD=$(unzip -p "$ZIP" module.prop | sed -n 's/^build=//p')
 echo "deploying $ZIP (build $BUILD)"
 
@@ -38,13 +46,35 @@ U=/data/adb/modules_update/shizuka_galaxy
 S=/data/adb/shizuka_galaxy
 Z=/data/local/tmp/shizuka-deploy.zip
 T=/data/local/tmp/shizuka-deploy
+trap 'rm -rf "$T" "$Z"' EXIT
+mkdir -p "$S" && chmod 0700 "$S"
 log() { echo "$(date +%s)000 deploy-dev: $1" >>"$S/helper.log"; echo "$1"; }
 
 if [ ! -f "$M/.shizuka-galaxy" ]; then
-  rm -f "$Z"
   echo "the module is not installed: flash the ZIP in the root manager once, then reboot" >&2
   exit 1
 fi
+
+# Stop supervisor and helper BEFORE replacing $M so running processes never
+# read overwritten files (e.g. shizuka.apk).
+kill_if_match() {
+  pid=$1
+  pattern=$2
+  [ -n "$pid" ] || return 0
+  if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "$pattern"; then
+    kill "$pid" 2>/dev/null || true
+  fi
+}
+
+sup=$(cat "$S/service.pid" 2>/dev/null || true)
+[ -n "$sup" ] || sup=$(cat /dev/.shizuka_galaxy_service/pid 2>/dev/null || true)
+pid=$(cat "$S/helper.pid" 2>/dev/null || true)
+kill_if_match "$sup" 'service\.sh'
+kill_if_match "$pid" 'shizuka-helper'
+sleep 1
+rm -f "$S/helper.pid" "$S/service.pid"
+rm -rf /dev/.shizuka_galaxy_service 2>/dev/null || true
+
 if [ -d "$U" ]; then
   log "dropped a flashed module waiting for reboot (build $(sed -n 's/^build=//p' "$U/module.prop" 2>/dev/null))"
   rm -rf "$U"
@@ -66,25 +96,29 @@ chown -R 0:0 "$M"
 find "$M" -type d -exec chmod 0755 {} +
 find "$M" -type f -exec chmod 0644 {} +
 chown 0:2000 "$M/system/bin/shizuka"
-chmod 0755 "$M/system/bin/shizuka" "$M/service.sh" "$M/action.sh"
+chmod 0755 "$M/system/bin/shizuka" "$M/service.sh" "$M/action.sh" "$M/uninstall.sh"
 chmod 0700 "$M/native/dsplog" "$M/native/agmlock"
 log "module build $(sed -n 's/^build=//p' "$M/module.prop")"
 
 # service.sh installs the app (its APK differs from app.sha256), records it
-# and starts the helper. Its run-once guard is cleared first.
-pid=$(cat "$S/helper.pid" 2>/dev/null || true)
-sup=$(cat /dev/.shizuka_galaxy_service/pid 2>/dev/null || true)
-[ -n "$sup" ] && kill "$sup" 2>/dev/null || true
-[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-sleep 1
-rm -rf /dev/.shizuka_galaxy_service 2>/dev/null || true
+# and starts the helper.
 setsid sh "$M/service.sh" </dev/null >/dev/null 2>&1 &
+started=0
 i=0
 while [ $i -lt 30 ]; do
   sleep 1
   i=$((i + 1))
   pid=$(cat "$S/helper.pid" 2>/dev/null || true)
-  [ -n "$pid" ] && grep -q shizuka-helper "/proc/$pid/cmdline" 2>/dev/null && break
+  if [ -n "$pid" ] && grep -q shizuka-helper "/proc/$pid/cmdline" 2>/dev/null; then
+    started=1
+    break
+  fi
 done
-sh "$M/system/bin/shizuka" status | sed -n '1,3p'
+if [ "$started" -ne 1 ]; then
+  echo "helper failed to start within 30s; tail of $S/helper.log:" >&2
+  tail -n 30 "$S/helper.log" >&2 || true
+  exit 1
+fi
+status=$(sh "$M/system/bin/shizuka" status)
+printf '%s\n' "$status" | sed -n '1,3p'
 EOF

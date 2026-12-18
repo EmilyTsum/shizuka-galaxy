@@ -4,6 +4,7 @@ package dev.shizuka.galaxy.ui
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import dev.shizuka.galaxy.R
 import dev.shizuka.galaxy.core.stringOrNull
 import java.util.concurrent.Executors
@@ -77,6 +78,8 @@ internal object StatusHub {
     /** Last non-game LE Audio priority ("48k" or "96k"), restored when Game mode is turned off. */
     var lastNonGameLePriority: String = "48k"
     private var prefsLoaded = false
+    private var pendingLeGameMode: Boolean? = null
+    private var pendingLeGameModeUntil = 0L
 
     private fun ensurePrefsLoaded() {
         if (prefsLoaded || !::app.isInitialized) return
@@ -100,14 +103,41 @@ internal object StatusHub {
         }
     }
 
+    /** Effective LE Audio Game mode state, holding a recent optimistic toggle until the daemon catches up. */
+    fun holdLeGameMode(n: Now): Boolean {
+        val pending = pendingLeGameMode ?: return n.leGameMode
+        val working = Busy.LE_PRIORITY in busy
+        if (n.leGameMode == pending || (!working && SystemClock.elapsedRealtime() >= pendingLeGameModeUntil)) {
+            pendingLeGameMode = null
+            return n.leGameMode
+        }
+        return pending
+    }
+
+    fun clearLeGameModeHold() {
+        pendingLeGameMode = null
+    }
+
     /** Switches LE Audio Game mode (LC3 7.5 ms low latency) on or off; returns true if a request was sent. */
     fun toggleLeGameMode(enabled: Boolean, onError: (() -> Unit)? = null): Boolean {
         ensurePrefsLoaded()
         val current = last?.lePriority ?: "48k"
         rememberLeFormat(current)
         val next = if (enabled) "lc3_ll" else lastNonGameLePriority
-        if (next == current) return false
-        request(Busy.LE_PRIORITY, "qlea", "priority", next, onError = onError) {
+        if (next == current) {
+            pendingLeGameMode = null
+            return false
+        }
+        pendingLeGameMode = enabled
+        pendingLeGameModeUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
+        request(
+            Busy.LE_PRIORITY,
+            "qlea", "priority", next,
+            onError = {
+                pendingLeGameMode = null
+                onError?.invoke()
+            },
+        ) {
             refresh()
             null
         }
@@ -207,7 +237,20 @@ internal object StatusHub {
             var p: Process? = null
             try {
                 p = RootShell.start("--json", "status", "--observe", "--watch")
+                if (watchThread !== Thread.currentThread()) return@Thread
                 watchProcess = p
+                val proc = p
+                Thread({
+                    runCatching {
+                        proc.errorStream.use { s ->
+                            val buf = ByteArray(1024)
+                            while (s.read(buf) != -1) Unit
+                        }
+                    }
+                }, "status-watch-err").apply {
+                    isDaemon = true
+                    start()
+                }
                 // Keep p.outputStream open so CliMain.watchStatus() stays alive until stopWatchNow() closes it.
                 p.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
@@ -223,6 +266,7 @@ internal object StatusHub {
             } finally {
                 runCatching { p?.outputStream?.close() }
                 runCatching { p?.inputStream?.close() }
+                runCatching { p?.errorStream?.close() }
                 p?.destroyForcibly()
                 if (watchProcess === p) watchProcess = null
                 if (watchThread === Thread.currentThread()) {
@@ -246,11 +290,13 @@ internal object StatusHub {
         if (p != null) {
             runCatching { p.outputStream.close() }
             runCatching { p.inputStream.close() }
+            runCatching { p.errorStream.close() }
             p.destroyForcibly()
         }
     }
 
     private const val POLL_MS = 2000L
+    private const val OPTIMISTIC_HOLD_MS = 5000L
     private const val PREFS_NAME = "shizuka_ui"
     private const val KEY_LAST_LE_PRIORITY = "last_non_game_le_priority"
 }

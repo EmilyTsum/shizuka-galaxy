@@ -165,11 +165,14 @@ class FeatureManager(
         payloadIn(pid, m)
     }
 
-    private fun mountAll(mounts: List<FeatureMount>) {
+    private fun mountAll(mounts: List<FeatureMount>, onMounted: () -> Unit = {}) {
         for (m in mounts) {
             for (ns in m.namespaces) {
                 val pid = Sys.namespacePid(ns)
-                if (!payloadIn(pid, m)) Sys.bindIn(pid, m.payload, m.target)
+                if (!payloadIn(pid, m)) {
+                    Sys.bindIn(pid, m.payload, m.target)
+                    onMounted()
+                }
             }
             if (!isMountedPayload(m)) throw IllegalStateException("${m.target} does not show the patched file after mounting")
         }
@@ -261,10 +264,16 @@ class FeatureManager(
      * each contributor in [active] with its new entry. Failures go to [errors],
      * or are thrown without it.
      */
-    private fun install(composed: Map<String, ComposedTarget?>, active: Set<FeatureId>, errors: MutableList<String>? = null) {
+    private fun install(
+        composed: Map<String, ComposedTarget?>,
+        active: Set<FeatureId>,
+        errors: MutableList<String>? = null,
+        onMounted: () -> Unit = {},
+    ) {
         for ((t, c) in composed) {
             try {
                 swapMount(t, c?.namespaces ?: sharedNamespaces(t), c?.payload, c?.payloadSha256)
+                onMounted()
             } catch (e: Exception) {
                 errors?.add("$t: ${e.message}") ?: throw e
             }
@@ -357,16 +366,28 @@ class FeatureManager(
             val count = if (w.watch.countsCrashes) w.watch.crashCount() else null
             val crashed = if (!w.watch.countsCrashes) true else count != null && w.crashes != null && count > w.crashes!!
             // Services restart on their own while the system comes up (a soft
-            // reboot restarts the audio HAL): not crashes.
+            // reboot restarts the audio HAL): suppress ON crashes during boot, never TRIAL.
             val booting = nowMono - startedElapsed < BOOT_STABLE_MS
-            log("$name restarted (${w.pid} -> $pid)${if (crashed && !booting) ", counted as a crash" else if (crashed) ", during boot, not counted" else ""}")
+            val hasTrial = records.any { (id, r) -> r.phase == Phase.TRIAL && specs[id]?.watches?.any { it.name == name } == true }
+            val note = when {
+                !crashed -> ""
+                !booting -> ", counted as a crash"
+                hasTrial -> ", during boot (counted for trial)"
+                else -> ", during boot, not counted"
+            }
+            log("$name restarted (${w.pid} -> $pid)$note")
             w.pid = pid
             w.crashes = count
-            if (!crashed || booting) continue
-            val times = crashTimes.getOrPut(name) { mutableListOf() }
-            times += nowMono
-            times.removeAll { nowMono - it > ON_CRASH_WINDOW_MS }
-            for ((id, r) in records.toMap()) {
+            if (!crashed) continue
+            val times = if (!booting) {
+                crashTimes.getOrPut(name) { mutableListOf() }.also { t ->
+                    t += nowMono
+                    t.removeAll { nowMono - it > ON_CRASH_WINDOW_MS }
+                }
+            } else null
+            for (id in records.keys.toList()) {
+                val r = record(id)
+                if (r.phase == Phase.OFF) continue
                 if (specs[id]?.watches?.any { it.name == name } != true) continue
                 when (r.phase) {
                     Phase.TRIAL -> {
@@ -374,7 +395,9 @@ class FeatureManager(
                         trialCrashes[id] = n
                         if (n >= TRIAL_CRASHES) disable(id, "rolled back: $name crashed $n times during the trial")
                     }
-                    Phase.ON -> if (times.size >= ON_CRASHES) disable(id, "turned off: $name crashed ${times.size} times within two minutes")
+                    Phase.ON -> if (!booting && (times?.size ?: 0) >= ON_CRASHES) {
+                        disable(id, "turned off: $name crashed ${times!!.size} times within two minutes")
+                    }
                     Phase.OFF -> {}
                 }
             }
@@ -456,9 +479,11 @@ class FeatureManager(
         val mounts = exclusiveMounts + composed.values.mapNotNull { it?.mountsByFeature?.get(id) }
         // Other features whose shared files now carry this one's layer too.
         val coActive = activeBefore.filter { o -> sharedTargetsOf(o).any { it in sharedTargets } }
+        var mountedOrRestarted = false
         try {
-            if (!alreadyMounted) mountAll(exclusiveMounts)
-            install(composed, activeAfter)
+            if (!alreadyMounted) mountAll(exclusiveMounts) { mountedOrRestarted = true }
+            install(composed, activeAfter) { mountedOrRestarted = true }
+            mountedOrRestarted = true
             restart(listOf(spec), true)
             if (!spec.isLive(mounts)) throw IllegalStateException(NOT_LOADED)
             for (o in coActive) {
@@ -468,8 +493,10 @@ class FeatureManager(
         } catch (e: Exception) {
             unmountAll(exclusiveMounts)
             resync(sharedTargets, activeBefore)
-            runCatching { restart(listOf(spec), false) }
-            runCatching { watchAll(spec) }
+            if (mountedOrRestarted) {
+                runCatching { restart(listOf(spec), false) }
+                runCatching { watchAll(spec) }
+            }
             setOff(id, "failed to apply: ${e.message}")
             save()
             log("${id.key}: failed to apply: ${e.message}")
@@ -513,6 +540,8 @@ class FeatureManager(
             runCatching { mountAll(oldExclusive) }
             return fail("${id.key} reconfigure failed: ${e.message}")
         }
+        val coActive = active.filter { it != id && sharedTargetsOf(it).any { t -> t in sharedTargets } }
+        val recordSnapshot = (listOf(id) + coActive).associateWith { record(it) }
         try {
             unmountAll(oldExclusive.filter { old -> newExclusive.none { it.target == old.target } })
             for (m in newExclusive) swapMount(m.target, m.namespaces, m.payload, m.payloadSha256)
@@ -521,6 +550,13 @@ class FeatureManager(
             if (!spec.isLive(newExclusive + shared(id, record(id).mounts))) throw IllegalStateException("the restarted processes did not load the updated files")
             watchAll(spec)
         } catch (e: Exception) {
+            unmountAll(newExclusive.filter { n -> oldExclusive.none { it.target == n.target } })
+            for (m in oldExclusive) runCatching { swapMount(m.target, m.namespaces, m.payload, m.payloadSha256) }
+            for ((fid, rec) in recordSnapshot) records[fid] = rec
+            resync(sharedTargets, active)
+            runCatching { Restarts.run(plan) { spec.whileBluetoothOff(true) } }
+            runCatching { watchAll(spec) }
+            save()
             log("${id.key}: reconfigure failed: ${e.message}")
             return fail("${id.key} reconfigure failed: ${e.message}")
         }
@@ -559,7 +595,7 @@ class FeatureManager(
             }
         }
         val activeBefore = activeMountedIds()
-        val touched = built.keys.flatMap { sharedTargetsOf(it) }.toSet()
+        val touched = built.keys.flatMap { sharedTargetsOf(it) }.toMutableSet()
         // What each feature's shared files will be, to check against what the user confirmed.
         val preview = touched.associateWith { t ->
             runCatching { buildSharedTarget(t, activeBefore + built.keys) }.onFailure { log("shared target $t build failed: ${it.message}") }.getOrNull()
@@ -576,6 +612,15 @@ class FeatureManager(
             } catch (e: Exception) {
                 runCatching { unmountAll(ex) }
                 drop(id, "${e.message}")
+            }
+        }
+        // QLEA requires controller_fw: if controller_fw was turned off before restart, drop QLEA too.
+        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF) {
+            if (mounted.remove(FeatureId.QLEA)) {
+                built[FeatureId.QLEA]?.let { runCatching { unmountAll(it) } }
+                drop(FeatureId.QLEA, "controller_fw failed to apply")
+            } else if (FeatureId.QLEA in pendingApply) {
+                drop(FeatureId.QLEA, "controller_fw failed to apply")
             }
         }
         // Recompose for exactly the features that passed, then restart once for all of them.
@@ -598,6 +643,17 @@ class FeatureManager(
                 setOff(id, "failed to apply: $why")
                 failed += "${id.key} ($why)"
             }
+        }
+        // If controller_fw failed post-restart and was turned off, revert QLEA before resync/restart.
+        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF && isFeatureEnabled(FeatureId.QLEA)) {
+            val qleaMounts = built[FeatureId.QLEA] ?: exclusive(FeatureId.QLEA, record(FeatureId.QLEA).mounts)
+            runCatching { unmountAll(qleaMounts) }
+            specs[FeatureId.QLEA]?.let { if (it !in revert) revert += it }
+            applied.remove(FeatureId.QLEA.key)
+            pendingApply.remove(FeatureId.QLEA)
+            touched += sharedTargetsOf(FeatureId.QLEA)
+            setOff(FeatureId.QLEA, "failed to apply: controller_fw failed to apply")
+            failed += "${FeatureId.QLEA.key} (controller_fw failed to apply)"
         }
         if (revert.isNotEmpty()) resync(touched, activeMountedIds())
         runCatching { restart(revert, false) }

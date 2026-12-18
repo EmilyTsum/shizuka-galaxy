@@ -72,7 +72,10 @@ object GslPatcher {
         val segs = pl.phdrs.filter { it.type == Elf64.PT_LOAD && it.memsz > 0 }
         require(segs.size == 2 && segs[0].flags == 5 && segs[1].flags == 6) { "payload must have RX then RW segments" }
         require(segs[0].filesz == segs[0].memsz) { "payload RX segment must not have BSS" }
-        require(segs.all { it.vaddr % PAGE == 0L && it.filesz <= it.memsz && it.memsz <= MAX_PAYLOAD_SEGMENT }) {
+        require(segs.all {
+            it.vaddr % PAGE == 0L && it.offset >= 0 && it.filesz >= 0 && it.filesz <= it.memsz &&
+                it.memsz <= MAX_PAYLOAD_SEGMENT && it.offset <= payload.size && it.filesz <= payload.size - it.offset
+        }) {
             "payload segment alignment or size"
         }
         require(pl.sections.none { (it.type == Elf64.SHT_RELA || it.type == Elf64.SHT_REL) && it.size > 0 }) {
@@ -84,6 +87,7 @@ object GslPatcher {
 
         // Layout: [stock][pad][PH table page][payload RX][payload RW]
         val stockLoads = old.phdrs.filter { it.type == Elf64.PT_LOAD }
+        require(stockLoads.isNotEmpty()) { "stock has no PT_LOAD segments" }
         val metaRva = align(stockLoads.maxOf { it.vaddr + it.memsz }, PAGE)
         val delta = metaRva + PAGE - segs[0].vaddr
         val headers = old.phdrs.map { it.copy() }.toMutableList()
@@ -107,6 +111,7 @@ object GslPatcher {
         }
 
         // Section headers: originals plus three named views of the new segments.
+        require(old.shstrndx in old.sections.indices) { "stock has invalid shstrndx ${old.shstrndx}" }
         val names = ByteArrayOutputStream().apply { write(old.sectionData(old.sections[old.shstrndx])) }
         fun addName(n: String): Int = names.size().also { names.write((n + "\u0000").toByteArray(Charsets.US_ASCII)) }
         val extra = mutableListOf<LongArray>()
@@ -138,8 +143,9 @@ object GslPatcher {
 
         val raw = out.toByteArray()
         val w = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        require(count <= 0xffff && old.shnum + extra.size <= 0xffff) { "ELF header table count overflow" }
         headers.forEachIndexed { i, h ->
-            val o = (metaOff + i * Elf64.PH_SIZE).toInt()
+            val o = offInt(metaOff + i.toLong() * Elf64.PH_SIZE, "phdr offset")
             w.putInt(o, h.type); w.putInt(o + 4, h.flags)
             w.putLong(o + 8, h.offset); w.putLong(o + 16, h.vaddr); w.putLong(o + 24, h.paddr)
             w.putLong(o + 32, h.filesz); w.putLong(o + 40, h.memsz); w.putLong(o + 48, h.align)
@@ -152,6 +158,8 @@ object GslPatcher {
         // PLT: each hooked entry is [optional bti c] adrp x16 / ldr x17,[x16,#got] / add / br x17 (16 or 24 B stride).
         val rela = old.section(".rela.plt") ?: throw PatchException("stock has no .rela.plt")
         val plt = old.section(".plt") ?: throw PatchException("stock has no .plt")
+        require(plt.size >= 32) { "stock .plt is too small" }
+        require(rela.link in old.sections.indices) { "stock .rela.plt has invalid symbol table link" }
         val relas = old.relas(rela)
         val stride = if (relas.isNotEmpty()) ((plt.size - 32) / relas.size).takeIf { it == 16L || it == 24L } ?: 24L else 24L
         val dynsym = old.symbols(old.sections[rela.link])
@@ -159,6 +167,7 @@ object GslPatcher {
         val pltByName = mutableMapOf<String, Long>()
         val edits = mutableListOf<Edit>()
         relas.forEachIndexed { i, r ->
+            require(r.sym in dynsym.indices) { "stock .rela.plt[$i] has out-of-bounds symbol index ${r.sym}" }
             val name = dynsym[r.sym].name
             gotByName[name] = r.offset
             if (name !in HOOKS && name != GOT_ALLOC && name != GOT_FREE) return@forEachIndexed
@@ -189,7 +198,10 @@ object GslPatcher {
         if (profile.graphRegister != 28) {
             require(profile.graphRegister in 19..28) { "unsupported graph register x${profile.graphRegister}" }
             val gwSym = psym("shz_acdb_gateway")
-            val movOff = (segOffsets[0] + gwSym - segs[0].vaddr + 12).toInt()
+            require(gwSym >= segs[0].vaddr && gwSym + 16 <= segs[0].vaddr + segs[0].filesz) {
+                "shz_acdb_gateway is outside payload RX segment"
+            }
+            val movOff = offInt(segOffsets[0] + gwSym - segs[0].vaddr + 12, "shz_acdb_gateway offset")
             require(w.getInt(movOff).toLong() and 0xffffffffL == 0xaa1c03e7L) {
                 "shz_acdb_gateway + 12 is not mov x7, x28"
             }
@@ -198,19 +210,19 @@ object GslPatcher {
 
         // Fill the payload's profile block.
         val profileSym = psym("shz_profile")
-        val profileOff = (segOffsets[1] + profileSym - segs[1].vaddr).toInt()
         require(profileSym >= segs[1].vaddr && profileSym + 36 <= segs[1].vaddr + segs[1].filesz) {
             "shz_profile is not initialized data"
         }
+        val profileOff = offInt(segOffsets[1] + profileSym - segs[1].vaddr, "shz_profile offset")
         require(String(raw, profileOff, 8, Charsets.US_ASCII) == "SHZQLP1\u0000" && w.getInt(profileOff + 8) == 2) {
             "payload profile block magic/version"
         }
-        w.putInt(profileOff + 12, (profileSym + delta).toInt())
-        w.putInt(profileOff + 16, profile.spfFillReturnRva.toInt())
-        w.putInt(profileOff + 20, gotAlloc.toInt())
-        w.putInt(profileOff + 24, gotFree.toInt())
-        w.putInt(profileOff + 28, profile.encoderSg.toInt())
-        w.putInt(profileOff + 32, profile.graphPortOffset.toInt())
+        w.putInt(profileOff + 12, u32Int(profileSym + delta, "profileRva"))
+        w.putInt(profileOff + 16, u32Int(profile.spfFillReturnRva, "spfFillReturnRva"))
+        w.putInt(profileOff + 20, u32Int(gotAlloc, "gotAlloc"))
+        w.putInt(profileOff + 24, u32Int(gotFree, "gotFree"))
+        w.putInt(profileOff + 28, u32Int(profile.encoderSg, "encoderSg"))
+        w.putInt(profileOff + 32, u32Int(profile.graphPortOffset, "graphPortOffset"))
 
         validate(stock, raw, old, edits)
         return Result(raw, Report(
@@ -235,12 +247,7 @@ object GslPatcher {
         for (i in stock.indices) {
             require(stock[i] == raw[i] || i in allowed) { "unlisted change at file offset 0x${i.toString(16)}" }
         }
-        val new = Elf64(raw)
-        val loads = new.phdrs.filter { it.type == Elf64.PT_LOAD }
-        require(loads.all { it.flags and 3 != 3 }) { "writable and executable segment" }
-        require(loads.all { it.filesz <= it.memsz && it.offset + it.filesz <= raw.size }) { "segment out of file" }
-        val ranges = loads.map { it.vaddr / PAGE * PAGE to align(it.vaddr + it.memsz, PAGE) }.sortedBy { it.first }
-        require(ranges.zipWithNext().all { (a, b) -> a.second <= b.first }) { "overlapping segments" }
+        val new = Elf64.validateLoads(raw, PAGE)
         val oldDyn = old.section(".dynamic") ?: throw PatchException("stock has no .dynamic section")
         val newDyn = new.section(".dynamic") ?: throw PatchException("patched ELF has no .dynamic section")
         require(old.sectionData(oldDyn).contentEquals(new.sectionData(newDyn))) { "dynamic section changed" }
@@ -268,6 +275,14 @@ object GslPatcher {
 
     private fun signExtend(v: Long, bits: Int): Long = (v shl (64 - bits)) shr (64 - bits)
     private fun align(v: Long, a: Long): Long = (v + a - 1) / a * a
+    private fun u32Int(v: Long, what: String): Int {
+        require(v in 0L..0xffffffffL) { "$what out of 32-bit range: 0x${v.toString(16)}" }
+        return v.toInt()
+    }
+    private fun offInt(v: Long, what: String): Int {
+        require(v in 0L..Int.MAX_VALUE.toLong()) { "$what out of Int range: 0x${v.toString(16)}" }
+        return v.toInt()
+    }
 
     private fun putShdr(b: ByteBuffer, f: LongArray) {
         b.putInt(f[0].toInt()); b.putInt(f[1].toInt()); b.putLong(f[2]); b.putLong(f[3]); b.putLong(f[4])

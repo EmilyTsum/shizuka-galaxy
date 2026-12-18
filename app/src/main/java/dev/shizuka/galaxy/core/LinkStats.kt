@@ -54,9 +54,6 @@ class LinkStats(private val historySize: Int = 200) {
     private var lastS = Double.NaN
     private val history = ArrayDeque<Sample>()
 
-    private fun isFresh(now: Double, at: Double): Boolean =
-        now.isFinite() && at.isFinite() && (now - at) in 0.0..FRESH_S
-
     /** Feeds one controller-read raw RSSI sample (e.g. Qualcomm HCI OCF 0x3ff). */
     fun feedControllerRssi(time: Double, dbm: Int) {
         if (!time.isFinite()) return
@@ -97,9 +94,10 @@ class LinkStats(private val historySize: Int = 200) {
         if (text.contains("dispatching ")) {
             DISPATCH.find(text)?.let { m ->
                 val len = m.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } ?: return
+                if (packets.isNotEmpty() && time < packets.last().first) return
                 packets.addLast(time to len)
-                lastPacketS = time
-                while (packets.size > 2 && time - packets.first().first > WINDOW_S) packets.removeFirst()
+                lastPacketS = if (lastPacketS.isNaN()) time else maxOf(lastPacketS, time)
+                while (packets.size > 1 && time - packets.first().first > WINDOW_S) packets.removeFirst()
                 return
             }
         }
@@ -151,8 +149,8 @@ class LinkStats(private val historySize: Int = 200) {
         }
         if (text.contains("QHS- ")) R3_QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
         if (text.contains("Wifi 2.4 GHz- ")) R3_WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
-        if (text.contains("Wi-fi 2.4GHz is ")) WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0"; return }
-        if (text.contains("QHS support is ")) QHS.find(text)?.let { qhs = it.groupValues[1] != "0"; return }
+        if (text.contains("Wi-fi 2.4GHz is ")) WIFI.find(text)?.let { wifi24 = it.groupValues[1] != "0" }
+        if (text.contains("QHS support is ")) QHS.find(text)?.let { qhs = it.groupValues[1] != "0" }
         if (text.contains("Number of BT links is ")) LINKS.find(text)?.let { m ->
             m.groupValues[1].toIntOrNull()?.let { btLinks = it }
             return
@@ -245,7 +243,7 @@ class LinkStats(private val historySize: Int = 200) {
             .put("rssi_source", rssi?.second ?: JSONObject.NULL)
             .put("feedback_cut", feedbackCut && !le)
             .put("wifi_24ghz", (if (le) qlea.wifi24 else wifi24) ?: JSONObject.NULL)
-            .put("qhs", if (le) qlea.qhsLevel != null else qhs ?: JSONObject.NULL)
+            .put("qhs", if (le) (qlea.qhsLevel ?: 0) > 0 else qhs ?: JSONObject.NULL)
             .put("bt_links", if (le) JSONObject.NULL else btLinks ?: JSONObject.NULL)
             .put("qlea", if (le) qlea.toJson(now) else JSONObject.NULL)
             .put("history", JSONObject()
@@ -275,3 +273,6 @@ class LinkStats(private val historySize: Int = 200) {
         private val LINKS = Regex("Number of BT links is (\\d+)")
     }
 }
+
+internal fun isFresh(now: Double, at: Double): Boolean =
+    now.isFinite() && at.isFinite() && (now - at) in 0.0..LinkStats.FRESH_S

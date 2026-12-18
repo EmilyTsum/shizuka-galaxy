@@ -11,11 +11,11 @@ aptX Adaptive LE（LE Audio）を使えるようにし、エンコーダの品�
 
 | 機能 | 内容 |
 |---|---|
-| aptX Adaptive | A2DP で aptX Adaptive（最大 96 kHz / 24 bit）と aptX Lossless を使えるようにする |
+| aptX Adaptive | A2DP で aptX Adaptive（最大 96 kHz / 24 bit）・aptX Lossless・aptX HD を使えるようにする |
 | 品質固定 | A2DP の aptX Adaptive の品質レベルをイヤホン×モードごとに固定する |
 | コントローラのファームウェア | 同じチップ向けの新しい Bluetooth ファームウェアに差し替える（QHS も有効になる） |
 | QHS | 純正ファームウェアのまま QHS（コントローラの高速リンク）だけを有効にする |
-| aptX Adaptive LE | LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）を使えるようにする。品質は「自動・QHS 5 まで」などから選ぶ |
+| aptX Adaptive LE | LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）や低遅延ゲームモード（LC3 7.5 ms、`lc3_ll`）を使えるようにする。品質は「自動・QHS 5 まで」などから選ぶ |
 
 ほかに、LE Audio / A2DP を切り替えるクイック設定タイル、再生中のステータス通知、同じ操作ができる CLI（`shizuka help`）があります。
 
@@ -78,8 +78,8 @@ A root module and companion app for Snapdragon Galaxy phones where aptX Adaptive
 It enables aptX Adaptive / aptX Lossless over A2DP and aptX Adaptive LE over LE Audio, and can lock the encoder quality level.
 
 Features (each turned on and off in the app; the first time runs as a trial that is undone unless you keep it):
-aptX Adaptive, quality lock (A2DP, per earbuds and mode), controller firmware (newer Bluetooth firmware for the same chip, with QHS),
-QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with a quality setting).
+aptX Adaptive (including aptX Lossless and aptX HD), quality lock (A2DP, per earbuds and mode), controller firmware (newer Bluetooth firmware for the same chip, with QHS),
+QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with a quality setting and a low-latency LC3 7.5 ms `lc3_ll` game mode).
 Also a quick settings tile to switch between LE Audio and A2DP, a playback status notification, and a CLI (`shizuka help`).
 
 > **Work in progress**: there is no working release yet. See [docs/design-decisions.md](docs/design-decisions.md) (Japanese).

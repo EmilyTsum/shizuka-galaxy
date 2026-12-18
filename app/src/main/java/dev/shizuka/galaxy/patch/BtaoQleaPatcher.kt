@@ -22,7 +22,7 @@ import java.nio.ByteOrder
 object BtaoQleaPatcher {
     private const val MIN_PAGE = 0x1000L
     private const val MAX_PAGE = 0x4000L
-    private const val STUB_BYTES = 248
+    private const val STUB_BYTES = 256
 
     data class Sites(
         val fmtSites: List<Pair<Long, Int>>,   // (vaddr of `mov wD, #0x2b000000`, rd)
@@ -79,6 +79,7 @@ object BtaoQleaPatcher {
             throw PatchException("expected 1 audio_le_audio_config block in btaudio_offload_if.so, found ${sturSites.size}")
         }
         val (sturPc, baseReg) = sturSites.single()
+        require(baseReg in 19..28) { "audio_le_audio_config base register x$baseReg is not callee-saved (x19..x28)" }
 
         // Find the terminating unconditional branch `b <returnTarget>` within +16 instructions of sturPc.
         var branchSite: Long? = null
@@ -106,13 +107,17 @@ object BtaoQleaPatcher {
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("btaudio_offload_if.so has no RX PT_LOAD segment")
         val rx = elf.phdrs[rxIndex]
+        require(rx.filesz == rx.memsz && rx.offset >= 0 && rx.filesz >= 0 && rx.offset <= stock.size && rx.filesz <= stock.size - rx.offset) {
+            "btaudio_offload_if.so RX segment has an unexpected layout"
+        }
         val page = rx.align.takeIf { it in MIN_PAGE..MAX_PAGE && (it and (it - 1L)) == 0L } ?: MIN_PAGE
         val caveVa = (rx.vaddr + rx.filesz + 63L) and 63L.inv()
         val caveFileOff = (rx.offset + (caveVa - rx.vaddr)).toInt()
+        val newSz = ((caveVa + STUB_BYTES - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
         val pageEnd = ((rx.vaddr + rx.memsz + page - 1) / page) * page
         val nextOff = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.offset > rx.offset }.minOfOrNull { it.offset } ?: stock.size.toLong()
         val nextVa = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.vaddr > rx.vaddr }.minOfOrNull { it.vaddr } ?: Long.MAX_VALUE
-        if (caveVa + STUB_BYTES > pageEnd || caveVa + STUB_BYTES > nextVa || caveFileOff + STUB_BYTES > nextOff || caveFileOff + STUB_BYTES > stock.size) {
+        if (rx.vaddr + newSz > pageEnd || rx.vaddr + newSz > nextVa || rx.offset + newSz > nextOff || rx.offset + newSz > stock.size) {
             throw PatchException("RX page slack too small for QLEA hook stub")
         }
         for (i in 0 until STUB_BYTES) {
@@ -145,11 +150,14 @@ object BtaoQleaPatcher {
             cur += 4
         }
 
-        // Scratch regs for format hooks (avoiding target rd).
+        // Scratch regs for format hooks (avoiding target rd and store base rn).
         fun emitFmtHook(site: Long, rd: Int): Long {
             val entry = cur
-            val tmp1 = if (rd != 9) 9 else 11
-            val tmp2 = if (rd != 10) 10 else 12
+            val rn = ((u32At(elf, site + 4) shr 5) and 0x1fL).toInt()
+            val scratch = listOf(9, 10, 11, 12, 13, 14, 15).filter { it != rd && it != rn }
+            require(scratch.size >= 2) { "no free scratch registers for format hook at 0x${site.toString(16)}" }
+            val tmp1 = scratch[0]
+            val tmp2 = scratch[1]
             emit(ldrWSp(tmp1, s.frameDurSpOffset))     // ldr wT1, [sp, #frameDurSpOffset]
             emit(movzW(tmp2, 15000))                    // mov wT2, #15000
             emit(cmpW(tmp1, tmp2))                      // cmp wT1, wT2
@@ -219,7 +227,7 @@ object BtaoQleaPatcher {
 
         val fmtVa = cur
         val fmtBytes = "btaudio_offload_if: QLEA V2 active! fmt=0x30000000 sr=%u oct=%u fd=%u bits=%u\u0000".toByteArray(Charsets.US_ASCII)
-        require(cur + fmtBytes.size <= s.caveVa + STUB_BYTES + 16) { "QLEA btao stub overflow" }
+        require(cur + fmtBytes.size <= s.caveVa + STUB_BYTES) { "QLEA btao stub overflow" }
         System.arraycopy(fmtBytes, 0, out, (rx.offset + (fmtVa - rx.vaddr)).toInt(), fmtBytes.size)
 
         w.putInt(adrVsOff, adrInsn(9, adrVsPc, vsVa).toInt())
@@ -231,6 +239,7 @@ object BtaoQleaPatcher {
         w.putInt(elf.fileOffset(s.fmtSites[1].first, 4), bInsn(s.fmtSites[1].first, fmt1Entry).toInt())
         w.putInt(elf.fileOffset(s.cfgBranchSite, 4), bInsn(s.cfgBranchSite, cfgEntry).toInt())
 
+        Elf64.validateLoads(out)
         return out
     }
 
@@ -268,13 +277,14 @@ object BtaoQleaPatcher {
     private fun resolvePlt(elf: Elf64, symbol: String): Long? {
         val rela = elf.section(".rela.plt") ?: return null
         val plt = elf.section(".plt") ?: return null
+        if (plt.size < 32 || rela.link !in elf.sections.indices) return null
         val relas = elf.relas(rela)
         if (relas.isEmpty()) return null
         val dynsym = elf.symbols(elf.sections[rela.link])
         // Support both 16-byte standard AArch64 PLT and 24-byte BTI/PAC PLT entries.
         val stride = ((plt.size - 32) / relas.size).takeIf { it == 16L || it == 24L } ?: 16L
         relas.forEachIndexed { i, r ->
-            if (dynsym[r.sym].name == symbol) {
+            if (r.sym in dynsym.indices && dynsym[r.sym].name == symbol) {
                 val entry = plt.addr + 32 + i * stride
                 if (pltGot(elf, entry) == r.offset) return entry
             }

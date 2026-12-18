@@ -53,7 +53,13 @@ object RootFiles {
         }.getOrNull() == true
         if (!ok) {
             val p = ProcessBuilder("chcon", label, file.path).redirectErrorStream(true).start()
-            if (p.waitFor() != 0) throw java.io.IOException("chcon $label ${file.path} failed")
+            runCatching { p.outputStream.close() }
+            val out = p.inputStream.bufferedReader().use { it.readText().trim() }
+            val rc = p.waitFor()
+            if (rc != 0) {
+                val detail = if (out.isNotEmpty()) ": $out" else ""
+                throw java.io.IOException("chcon $label ${file.path} failed (exit $rc)$detail")
+            }
         }
     }
 

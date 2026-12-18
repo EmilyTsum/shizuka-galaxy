@@ -146,26 +146,33 @@ static void native_start_response(VscComplete *p) {
         }
     }
 }
+static void qti_busy(VscCallback cb, uint8_t sub) {
+    uint8_t status = 0x0c; // HCI Command Disallowed: another stream transaction owns the slot.
+    VscComplete event{0xfc0a, 1, &status};
+    qti_response(&event, cb, sub);
+}
 static void native_start(uint8_t n, uint8_t *p, VscCallback cb) {
+    bool busy = false;
     bool tracked = false;
     {
         QtiLock guard;
-        if (qti_owned) {
+        if (qti_start_pending || native_start_pending || qti_stop_pending) {
+            busy = true;
+        } else if (qti_owned) {
             start_callback = cb;
             native_start_pending = true;
             tracked = true;
         }
+    }
+    if (busy) {
+        qti_busy(cb, 1);
+        return;
     }
     if (!tracked) {
         tramp_vendor(0xfd5d, n, p, cb);
         return;
     }
     tramp_vendor(0xfd5d, n, p, native_start_response);
-}
-static void qti_busy(VscCallback cb, uint8_t sub) {
-    uint8_t status = 0x0c; // HCI Command Disallowed: another stream transaction owns the slot.
-    VscComplete event{0xfc0a, 1, &status};
-    qti_response(&event, cb, sub);
 }
 extern "C" void s25_vendor(uint16_t opcode, uint8_t n, uint8_t *p, VscCallback cb) {
     if (opcode == 0xfd5d && p && n == 57 && p[0] == 1) {
@@ -260,6 +267,10 @@ extern "C" uint8_t s25_prs_cfg(void *cfg, uint8_t *p, uint16_t n, uint8_t *elem,
     if (!s25::ll::translate(p, n, translated, sizeof translated, &translated_size, false, sig)) {
         if (elem)
             *elem = 7;
+        {
+            Lock guard;
+            state.selected_seen = 0;
+        }
         return 0x29;
     }
     s25::Result r;
@@ -277,14 +288,15 @@ extern "C" uint8_t s25_prs_cfg(void *cfg, uint8_t *p, uint16_t n, uint8_t *elem,
     return tramp_prs_cfg(cfg, local, (uint16_t)r.size, elem, sig);
 }
 extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
-    uint8_t internal[256], output[256];
+    uint8_t internal[512], output[512];
     uint8_t *end = internal;
     tramp_bld_cfg(&end, cfg);
     size_t n = (size_t)(end - internal);
     // AVDT_CMD_BUF_SIZE must be established by the profile before this hook is deployable.
     uint8_t sig = 12;
     auto *c = (uint8_t *)cfg;
-    if (s25::proxy_codec(c) && (c[9] == 0x12 || c[9] == 0x22))
+    bool is_proxy = c && (s25::proxy_codec(c) || s25::ll::proxy(c));
+    if (c && s25::proxy_codec(c) && (c[9] == 0x12 || c[9] == 0x22))
         sig = 3;
     s25::Result r;
     {
@@ -293,16 +305,28 @@ extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
         if (r.error != s25::Error::Ok)
             state.selected_seen = 0;
     }
-    if (r.error != s25::Error::Ok)
+    if (r.error != s25::Error::Ok) {
+        if (!is_proxy) {
+            memcpy(*p, internal, n);
+            *p += n;
+        }
         return;
-    uint8_t ll_output[256];
+    }
+    uint8_t ll_output[512];
     size_t ll_size;
-    if (!s25::ll::translate(output, r.size, ll_output, sizeof ll_output, &ll_size, true, sig))
+    if (!s25::ll::translate(output, r.size, ll_output, sizeof ll_output, &ll_size, true, sig)) {
+        if (!is_proxy) {
+            memcpy(*p, internal, n);
+            *p += n;
+        }
         return;
+    }
     memcpy(*p, ll_output, ll_size);
     *p += ll_size;
 }
 extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
+    if (!out || !codec)
+        return false;
     if (*(uint32_t *)((uint8_t *)codec + 0x30) == s25::ll::kPrivateIndex)
         return s25::ll::hal_view(codec, out, tramp_to_hal);
     s25::ll::deactivate();
@@ -342,8 +366,8 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     // The original converter left an aptX POD variant (tag 3); no owning vector is discarded.
     if (*(uint32_t *)(out + 0x58) != 3)
         return false;
-    auto new_bytes = reinterpret_cast<void *(*)(size_t)>(
-        *reinterpret_cast<uintptr_t *>(base() + s25_lib[s25::lib::malloc_got]));
+    auto new_bytes =
+        reinterpret_cast<void *(*)(size_t)>(base() + s25_lib[s25::lib::operator_new]);
     auto *stream = (uint8_t *)new_bytes(S25_LATENCY_TAGGED_BYTES);
     if (!stream)
         return false;
@@ -374,7 +398,7 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     return s25::latency_tag_write(out, flags) && s25::adaptive_valid(out);
 }
 extern "C" bool s25_adjust_offload(uint8_t *config) {
-    if (*(uint32_t *)config != 8)
+    if (!config || *(uint32_t *)config != 8)
         return false;
     uint8_t rate;
     {
@@ -391,6 +415,8 @@ extern "C" bool s25_adjust_offload(uint8_t *config) {
     return true;
 }
 extern "C" bool s25_specific(void *codec, uint8_t *config) {
+    if (!codec || !config)
+        return false;
     if (*(uint32_t *)((uint8_t *)codec + 0x30) == s25::ll::kPrivateIndex)
         return s25::ll::specific_view(codec, config, tramp_specific);
     s25::ll::deactivate();
@@ -413,6 +439,8 @@ extern "C" bool s25_specific(void *codec, uint8_t *config) {
     return ok;
 }
 extern "C" bool s25_enabled(const uint8_t *cfg) {
+    if (!cfg)
+        return false;
     // Caller owns a mutable local configuration; apply LL's budget before it is sent to HAL.
     s25::ll::limit_hal(const_cast<uint8_t *>(cfg));
     if (*(const uint32_t *)cfg == 9) {

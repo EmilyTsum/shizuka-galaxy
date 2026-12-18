@@ -3,10 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Until the reboot that follows an install, the files are in modules_update.
-APK=/data/adb/modules/shizuka_galaxy/shizuka.apk
-[ -f "$APK" ] || APK=/data/adb/modules_update/shizuka_galaxy/shizuka.apk
-if [ ! -f "$APK" ]; then
-  echo "shizuka: module files not found ($APK)" >&2
+APK_MAIN=/data/adb/modules/shizuka_galaxy/shizuka.apk
+APK_UPDATE=/data/adb/modules_update/shizuka_galaxy/shizuka.apk
+if [ -f "$APK_MAIN" ]; then
+  APK=$APK_MAIN
+elif [ -f "$APK_UPDATE" ]; then
+  APK=$APK_UPDATE
+else
+  echo "shizuka: module files not found ($APK_MAIN, $APK_UPDATE)" >&2
   exit 1
 fi
 CLASSPATH="$APK" exec app_process /system/bin --nice-name=shizuka-cli \

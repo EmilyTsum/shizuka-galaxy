@@ -29,6 +29,7 @@ fi
 # silently. Ours always ships the .shizuka-galaxy marker. Until the reboot
 # after an install, KernelSU leaves only a placeholder there (module.prop and
 # the update flag); that is the install being replaced, not another module.
+MODID=${MODID:-shizuka_galaxy}
 CUR=/data/adb/modules/$MODID
 placeholder() {
   for f in "$CUR"/* "$CUR"/.[!.]*; do
@@ -44,7 +45,7 @@ if [ -d "$CUR" ] && [ ! -f "$CUR/.shizuka-galaxy" ] && ! placeholder; then
   abort ""
 fi
 
-API=$(getprop ro.build.version.sdk)
+API=${API:-$(getprop ro.build.version.sdk)}
 if [ "${API:-0}" -lt 29 ]; then
   abort "! Android 10 or newer is required"
 fi
@@ -60,6 +61,7 @@ set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/system/bin/shizuka" 0 2000 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/native/dsplog" 0 0 0700
 set_perm "$MODPATH/native/agmlock" 0 0 0700
 

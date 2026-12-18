@@ -153,7 +153,7 @@ class SwitchGate {
             n->last_ll = false;
             n->closed = false;
         }
-        if (event == 8)
+        if (event == 8 || event == 10)
             n->closed = true;
         if (event != 3)
             return ops_.send(ccb, buffer);

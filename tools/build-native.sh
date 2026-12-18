@@ -33,7 +33,7 @@ READELF=$BIN/llvm-readelf
 if [ -n "$("$READELF" -r "$OUT/qlock.elf" | grep -E '^ *[0-9a-f]{16} ' || true)" ]; then
   echo "payload has relocations" >&2; exit 1
 fi
-LOADS=$("$READELF" -lW "$OUT/qlock.elf" | grep -E '^ *LOAD ' | sed -E 's/.* (R E|RW ) +0x4000$/\1/' | tr '\n' '|')
+LOADS=$("$READELF" -lW "$OUT/qlock.elf" | { grep -E '^ *LOAD ' || true; } | sed -E 's/.* (R E|RW ) +0x4000$/\1/' | tr '\n' '|')
 [ "$LOADS" = "R E|RW |" ] || { echo "unexpected LOAD segments: $LOADS" >&2; exit 1; }
 
 # The DSP log reader is an ordinary static executable run by the helper.

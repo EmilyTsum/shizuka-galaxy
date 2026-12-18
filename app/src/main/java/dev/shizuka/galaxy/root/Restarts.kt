@@ -45,7 +45,7 @@ object Restarts {
             return
         }
         val wasOn = Sys.bluetoothState() == "ON"
-        if (plan.controller) {
+        if (plan.controller && !scanFile.isFile) {
             val scan = Sys.run("settings", "get", "global", SCAN).text.trim()
             RootFiles.writeAtomic(scanFile, "$scan\n", 0b110_000_000)
         }
@@ -58,6 +58,11 @@ object Restarts {
                 Sys.run("kill", "-TERM", bt.toString())
                 val end = System.currentTimeMillis() + 10_000
                 while (System.currentTimeMillis() < end && File("/proc/$bt").exists()) Thread.sleep(200)
+                if (File("/proc/$bt").exists()) {
+                    Sys.run("kill", "-KILL", bt.toString())
+                    val killEnd = System.currentTimeMillis() + 3_000
+                    while (System.currentTimeMillis() < killEnd && File("/proc/$bt").exists()) Thread.sleep(100)
+                }
             }
             if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
         } finally {

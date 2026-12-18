@@ -30,13 +30,18 @@ object GslAnalyzer {
         val plt = elf.section(".plt") ?: throw PatchException("libar-gsl.so has no .plt")
         val relas = elf.relas(rela)
         if (relas.isEmpty()) throw PatchException("libar-gsl.so .rela.plt is empty")
+        require(plt.size >= 32) { "libar-gsl.so .plt is too small" }
+        require(rela.link in elf.sections.indices) { "libar-gsl.so .rela.plt has invalid symbol table link" }
         val stride = ((plt.size - 32) / relas.size).takeIf { it == 16L || it == 24L } ?: 24L
         val dynsym = elf.symbols(elf.sections[rela.link])
         val pltByName = mutableMapOf<String, Long>()
         relas.forEachIndexed { i, r ->
+            require(r.sym in dynsym.indices) { "libar-gsl.so .rela.plt[$i] has out-of-bounds symbol index ${r.sym}" }
             val name = dynsym[r.sym].name
             if (name in GslPatcher.HOOKS || name == "__gpr_cmd_alloc_ext" || name == "__gpr_cmd_free") {
-                pltByName[name] = plt.addr + 32 + i * stride
+                val entry = plt.addr + 32 + i * stride
+                require(pltGot(elf, entry) == r.offset) { "PLT entry for $name does not load its GOT slot" }
+                pltByName[name] = entry
             }
         }
         val acdbPlt = pltByName["acdb_ioctl"] ?: throw PatchException("libar-gsl.so does not import acdb_ioctl")
@@ -192,11 +197,10 @@ object GslAnalyzer {
             }
             pc += 4
         }
-        return when {
-            fromPrologue != null && fromBasic != null && fromPrologue == fromBasic -> fromPrologue
-            fromPrologue != null -> fromPrologue
-            else -> fromBasic
+        if (fromPrologue != null && fromBasic != null && fromPrologue != fromBasic) {
+            throw PatchException("conflicting gsl_graph registers: prologue=x$fromPrologue, basic_rsp=x$fromBasic")
         }
+        return fromPrologue ?: fromBasic
     }
 
     private fun findGraphPortOffset(elf: Elf64, funcStart: Long, callSite: Long, funcEnd: Long, graphReg: Int): Long? {
@@ -277,6 +281,19 @@ object GslAnalyzer {
         }
         if (end == off || end >= limit) return null
         return String(raw, off, end - off, Charsets.US_ASCII)
+    }
+
+    /** GOT address loaded by `adrp x16, page; ldr x17, [x16, #imm]` (with optional leading `bti c`). */
+    private fun pltGot(elf: Elf64, entry: Long): Long? {
+        val w0 = u32At(elf, entry)
+        val base = if (w0 == 0xd503245fL) entry + 4 else entry
+        val adrp = u32At(elf, base)
+        val ldr = u32At(elf, base + 4)
+        if (adrp and 0x9f00001fL != 0x90000010L) return null
+        if (ldr and 0xffc003ffL != 0xf9400211L) return null
+        val imm = (((adrp shr 5) and 0x7ffffL) shl 2) or ((adrp shr 29) and 3L)
+        val page = (base and 0xfffL.inv()) + (signExtend(imm, 21) shl 12)
+        return page + ((ldr shr 10) and 0xfffL) * 8
     }
 
     private fun u32At(elf: Elf64, va: Long): Long = elf.u32(elf.fileOffset(va, 4))

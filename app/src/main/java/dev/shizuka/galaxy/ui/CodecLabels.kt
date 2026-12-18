@@ -11,6 +11,12 @@ internal object CodecLabels {
     const val LE_AUDIO = 0x10000
     const val QLEA = 0x10001
 
+    /** A2DP codec type and codecSpecific1 constants for Qualcomm aptX Adaptive / Lossless. */
+    const val APTX_ADAPTIVE = 7
+    const val APTX_LOSSLESS = 12
+    const val APTX_ADAPTIVE_HQ = 4096L
+    const val APTX_ADAPTIVE_LL = 8192L
+
     fun name(context: Context, codecType: Int, specific1: Long): String = when (codecType) {
         LE_AUDIO -> "LE Audio"
         QLEA -> "aptX Adaptive LE"
@@ -21,12 +27,12 @@ internal object CodecLabels {
         4 -> "LDAC"
         5 -> "LC3"
         6 -> "Opus"
-        7 -> when (specific1) {
-            4096L -> "aptX Adaptive HQ"
-            8192L -> "aptX Adaptive LL"
+        APTX_ADAPTIVE -> when (specific1) {
+            APTX_ADAPTIVE_HQ -> "aptX Adaptive HQ"
+            APTX_ADAPTIVE_LL -> "aptX Adaptive LL"
             else -> "aptX Adaptive"
         }
-        12 -> "aptX Lossless"
+        APTX_LOSSLESS -> "aptX Lossless"
         13 -> "aptX Low Latency"
         else -> context.getString(R.string.codec_unknown, codecType)
     }

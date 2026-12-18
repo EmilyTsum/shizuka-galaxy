@@ -96,6 +96,7 @@ data class DeviceProfile(
                 val text = runCatching { f.readText() }.getOrNull() ?: continue
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: continue
                 val match = json.optJSONObject("match") ?: continue
+                if (match.length() == 0) continue
                 val matched = runCatching {
                     match.keys().asSequence().all { k ->
                         val expected = match.optStringOrNull(k) ?: return@all false

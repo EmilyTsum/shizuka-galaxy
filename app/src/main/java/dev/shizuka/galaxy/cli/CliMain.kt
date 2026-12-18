@@ -37,9 +37,11 @@ import dev.shizuka.galaxy.patch.QualcommNvm
 import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import kotlin.system.exitProcess
 
@@ -67,7 +69,7 @@ commands:
   notify [on|off]
              show or toggle the silent playback status notification
   feature    list features and their state
-  feature <name> on|off
+  feature <name> on|off [--trial-seconds <60-900>]
              apply (first time: as a trial) or remove a feature; restarts audio
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
   qlea priority <48k|96k|lc3_ll|lc3>
@@ -95,6 +97,8 @@ developer:
              ask Android to refresh the active device's selectable codecs
   dev rssi <address>
              read the controller's RSSI for a connected device
+  dev hci <ocf> <hex>
+             send a vendor-specific HCI command (ocf in 0x0..0x3ff)
   dev probe  check dynamic patcher compatibility on this Galaxy device"""
 
     @JvmStatic
@@ -122,6 +126,10 @@ developer:
         HelperMain.STATUS_FILE.takeIf { it.isFile }?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
 
     private fun status(json: Boolean, observe: Boolean, watch: Boolean = false): Int {
+        if (watch && !json) {
+            System.err.println("shizuka: --watch requires --json")
+            return 64
+        }
         if (watch && json) return watchStatus(observe)
         if (observe) runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
         val s = ModuleStatus.read()
@@ -212,22 +220,23 @@ developer:
             isDaemon = true
             start()
         }
-        var lastTouch = 0L
-        var lastModuleCheck = 0L
+        val intervalNs = 2_000_000_000L
+        var lastTouchNs = System.nanoTime() - intervalNs
+        var lastModuleCheckNs = System.nanoTime() - intervalNs
         var lastIno = -1L
         var lastLine: String? = null
         var mod = ModuleStatus.read()
         val path = HelperMain.STATUS_FILE.path
         while (!stopped.get()) {
-            val now = System.currentTimeMillis()
-            if (observe && now - lastTouch >= 2_000L) {
+            val nowNs = System.nanoTime()
+            if (observe && nowNs - lastTouchNs >= intervalNs) {
                 runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
-                lastTouch = now
+                lastTouchNs = nowNs
             }
-            val moduleTick = now - lastModuleCheck >= 2_000L
+            val moduleTick = nowNs - lastModuleCheckNs >= intervalNs
             if (moduleTick) {
                 mod = ModuleStatus.read()
-                lastModuleCheck = now
+                lastModuleCheckNs = nowNs
                 if (System.out.checkError()) return 0
             }
             // writeAtomic renames a fresh temp file on every write, so st_ino changes every frame
@@ -235,8 +244,8 @@ developer:
             val ino = runCatching { Os.stat(path).st_ino }.getOrDefault(0L)
             if (ino != lastIno || moduleTick || lastLine == null) {
                 lastIno = ino
-                val rawHelper = runCatching { HelperMain.STATUS_FILE.readText().trim() }
-                    .getOrNull()?.takeIf { it.startsWith("{") && it.endsWith("}") } ?: "null"
+                val rawHelper = runCatching { JSONObject(HelperMain.STATUS_FILE.readText()).toString() }
+                    .getOrDefault("null")
                 val modJson = mod.toJson().toString()
                 val line = modJson.dropLast(1) + ",\"helper_status\":" + rawHelper + "}"
                 if (line != lastLine) {
@@ -303,11 +312,18 @@ developer:
             return 64
         }
         val trialAt = args.indexOf("--trial-seconds")
-        val trialSeconds = if (trialAt >= 0) args.getOrNull(trialAt + 1)?.toIntOrNull() ?: return 64 else null
+        val trialSeconds = if (trialAt >= 0) {
+            val parsed = args.getOrNull(trialAt + 1)?.toIntOrNull()
+            if (parsed == null || parsed !in 60..900) {
+                System.err.println("shizuka: --trial-seconds requires an integer in 60..900")
+                return 64
+            }
+            parsed
+        } else null
         val op = when (args.getOrNull(1)) {
             "on" -> "enable"
             "off" -> "disable"
-            else -> { System.err.println("usage: shizuka feature <name> on|off"); return 64 }
+            else -> { System.err.println("usage: shizuka feature <name> on|off [--trial-seconds <60-900>]"); return 64 }
         }
         val body = JSONObject().put("op", op).put("feature", id.key)
         trialSeconds?.let { body.put("trial_seconds", it) }
@@ -376,11 +392,20 @@ developer:
             .put("sample_rate_hz", rate).put("bits_per_sample", bits), json)
     }
 
+    private fun loadSettings(json: Boolean): QualityLockSettings? = try {
+        QualityLockSettings.load()
+    } catch (e: Exception) {
+        val msg = "failed to load settings: ${e.message ?: e.javaClass.simpleName}"
+        System.err.println("shizuka: $msg")
+        if (json) println(JSONObject().put("ok", false).put("error", msg).toString())
+        null
+    }
+
     private fun qlea(args: List<String>, json: Boolean): Int {
         val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
         fun bad(): Int { System.err.println(usage); return 64 }
         if (args.isEmpty()) {
-            val s = QualityLockSettings.load().qlea
+            val s = loadSettings(json)?.qlea ?: return 1
             val leDev = helperStatus()?.optJSONObject("qlea")?.optJSONObject("le_device")
             if (json) {
                 println(s.toJson().put("le_device", leDev ?: JSONObject.NULL).toString())
@@ -415,7 +440,7 @@ developer:
     }
 
     private fun notifySetting(args: List<String>, json: Boolean): Int {
-        val current = QualityLockSettings.load()
+        val current = loadSettings(json) ?: return 1
         val updated = when {
             args.isEmpty() -> current
             args.size == 1 && args[0].lowercase(Locale.ROOT) in setOf("on", "off") -> {
@@ -431,7 +456,7 @@ developer:
     }
 
     private fun lock(args: List<String>, json: Boolean): Int {
-        val settings = QualityLockSettings.load()
+        val settings = loadSettings(json) ?: return 1
         if (args.isEmpty()) {
             if (json) println(settings.toJson().toString())
             else if (settings.levels.isEmpty()) println("no quality lock set")
@@ -471,12 +496,16 @@ developer:
 
     private fun dev(args: List<String>): Int {
         val usage = "usage: shizuka dev patch-gsl <stock.so> <payload.elf> <profile.json> <out.so> | qlock-state <pid> | " +
-            "a2dp-restart [hold-ms] | le-restart [hold-ms] | refresh-codecs | rssi <address> | probe"
+            "a2dp-restart [hold-ms] | le-restart [hold-ms] | refresh-codecs | rssi <address> | hci <ocf> <hex> | probe"
         val cmd = args.firstOrNull()
         return when {
             cmd == "qlock-state" && args.size == 2 -> {
-                val state = args[1].toIntOrNull()?.let { pid -> runCatching { QlockState.read(pid) }.getOrNull() }
-                if (state == null) { System.err.println("shizuka: no quality lock record in process ${args[1]}"); 1 }
+                val pid = args[1].toIntOrNull()?.takeIf { it > 0 } ?: run {
+                    System.err.println("shizuka: invalid pid '${args[1]}'")
+                    return 64
+                }
+                val state = runCatching { QlockState.read(pid) }.getOrNull()
+                if (state == null) { System.err.println("shizuka: no quality lock record in process $pid"); 1 }
                 else { println(state.toJson().toString()); 0 }
             }
             (cmd == "a2dp-restart" || cmd == "le-restart") && args.size <= 2 -> {
@@ -511,7 +540,7 @@ developer:
             cmd == "patch-gsl" && args.size == 5 -> patchGsl(args.drop(1))
             cmd == "hci" && args.size == 3 -> {
                 val ocf = args[1].removePrefix("0x").removePrefix("0X").toIntOrNull(16)
-                if (ocf == null) { System.err.println("shizuka: invalid hex ocf '${args[1]}'"); 64 }
+                if (ocf == null || ocf !in 0..0x3ff) { System.err.println("shizuka: invalid hex ocf '${args[1]}' (expected 0x0..0x3ff)"); 64 }
                 else request(JSONObject().put("op", "hci_vendor").put("ocf", ocf).put("hex", args[2]), false)
             }
             cmd == "probe" && args.size == 1 -> probeDevice()
@@ -601,13 +630,16 @@ developer:
                 ?.let { dir -> File(dir, "Bluetooth.apk").takeIf { it.isFile }?.let { "$apex/${dir.name}/Bluetooth.apk" } }
         }
         println("bluetooth.apk: " + if (apkPath == null) "not found" else {
-            val tmp = File("/data/local/tmp/.shz_probe_dex")
-            val res = runCatching {
-                DexPatcher.patchSemantic(ApkRewriter.read(Sys.initView(apkPath).readBytes(), "classes.dex"), tmp)
-                "OK (semantic 7/7 classes, path=$apkPath)"
-            }.getOrElse { "FAIL (${it.message})" }
-            tmp.deleteRecursively()
-            res
+            val pid = runCatching { Os.getpid() }.getOrDefault(0)
+            val tmp = File("/data/local/tmp/.shz_probe_dex.$pid")
+            try {
+                runCatching {
+                    DexPatcher.patchSemantic(ApkRewriter.read(Sys.initView(apkPath).readBytes(), "classes.dex"), tmp)
+                    "OK (semantic 7/7 classes, path=$apkPath)"
+                }.getOrElse { "FAIL (${it.message})" }
+            } finally {
+                tmp.deleteRecursively()
+            }
         })
 
         // 6. libbluetooth_jni.so QLEA hooks (profiled bytes, or ported by QleaJniPatcher)
@@ -615,19 +647,17 @@ developer:
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
         ).firstOrNull { Sys.initView(it).isFile }
-        val qleaJson = profile?.file(moduleDir, "qlea.json")?.takeIf { it.isFile }
         println("qlea jni     : " + when {
             jniPath == null -> "libbluetooth_jni.so not found"
-            qleaJson == null -> "no qlea.json template in the module"
+            qleaXmlTemplate == null -> "no qlea.json template in the module"
             else -> runCatching {
-                val q = QleaProfile.parse(qleaJson.readText())
                 val bytes = Sys.initView(jniPath).readBytes()
                 val t0 = System.nanoTime()
-                val out = QleaJniPatcher.patch(bytes, q.jni)
+                val out = QleaJniPatcher.patch(bytes, qleaXmlTemplate.jni)
                 val ms = (System.nanoTime() - t0) / 1_000_000
-                if (Sys.sha256(bytes) == q.jni.stockSha256) {
+                if (Sys.sha256(bytes) == qleaXmlTemplate.jni.stockSha256) {
                     // Self-check of the port on the template build: it must give the reviewed bytes.
-                    val same = out.contentEquals(q.patchElf(q.jni, bytes))
+                    val same = out.contentEquals(qleaXmlTemplate.patchElf(qleaXmlTemplate.jni, bytes))
                     "OK (profiled build; dynamic port ${if (same) "identical" else "DIFFERS"}, ${ms} ms)"
                 } else {
                     "OK (ported: ${QleaJniPatcher.WINDOWS.size} windows matched, patched sha=${Sys.sha256(out).take(12)}, ${ms} ms)"
@@ -689,7 +719,11 @@ developer:
                     bridge.close()
                     Looper.getMainLooper().quit()
                 }
-                tries > 20 -> { println("A2DP proxy timeout"); Looper.getMainLooper().quit() }
+                tries > 20 -> {
+                    System.err.println("shizuka: A2DP proxy timeout")
+                    bridge.close()
+                    Looper.getMainLooper().quit()
+                }
                 else -> handler.postDelayed({ step(tries + 1) }, 150)
             }
         }
@@ -721,6 +755,12 @@ developer:
         } catch (e: PatchException) {
             System.err.println("shizuka: patch-gsl: ${e.message}")
             3
+        } catch (e: IOException) {
+            System.err.println("shizuka: patch-gsl: ${e.message}")
+            1
+        } catch (e: JSONException) {
+            System.err.println("shizuka: patch-gsl: invalid profile json: ${e.message}")
+            1
         }
     }
 }

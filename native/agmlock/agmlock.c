@@ -15,9 +15,11 @@
  * Usage: agmlock <level 1..5> [encoder_miid_hex]
  * Exit 0 if applied to an active aptX session, non-zero otherwise.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -40,6 +42,19 @@ typedef int (*agm_init_fn)(void);
 typedef int (*agm_deinit_fn)(void);
 typedef int (*agm_get_buf_ts_fn)(uint32_t session_id, uint64_t *timestamp);
 typedef int (*agm_sess_set_params_fn)(uint32_t session_id, void *payload, size_t size);
+
+static int parse_ulong(const char *s, int base, unsigned long *out)
+{
+    if (!s || !s[0] || isspace((unsigned char)s[0]) || s[0] == '+' || s[0] == '-')
+        return 0;
+    errno = 0;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, base);
+    if (errno != 0 || end <= s || *end != '\0')
+        return 0;
+    *out = v;
+    return 1;
+}
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -100,8 +115,13 @@ static size_t parse_card_defs(const char *path, uint32_t *out)
     }
     size_t n = fread(buf, 1, MAX_XML_BYTES, f);
     int read_err = ferror(f);
+    if (!read_err && !feof(f))
+        (void)fgetc(f);
+    int truncated = !read_err && !feof(f);
     fclose(f);
-    if (read_err) {
+    if (read_err || truncated) {
+        if (truncated)
+            fprintf(stderr, "XML exceeds %u bytes: %s\n", MAX_XML_BYTES, path);
         free(buf);
         return 0;
     }
@@ -145,9 +165,10 @@ static size_t parse_card_defs(const char *path, uint32_t *out)
                 while (id_open < id_close && isspace((unsigned char)*id_open))
                     ++id_open;
                 if (id_open < id_close && isdigit((unsigned char)*id_open)) {
+                    errno = 0;
                     char *num_end = NULL;
                     unsigned long v = strtoul(id_open, &num_end, 10);
-                    if (num_end > id_open && num_end <= id_close && v <= 0xffffu) {
+                    if (errno == 0 && num_end > id_open && num_end <= id_close && v <= 0xffffu) {
                         const char *tail = num_end;
                         while (tail < id_close && isspace((unsigned char)*tail))
                             ++tail;
@@ -170,16 +191,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: agmlock <level 1..5> [encoder_miid_hex]\n");
         return 2;
     }
-    char *end = NULL;
-    unsigned long level = strtoul(argv[1], &end, 10);
-    if (!argv[1][0] || (end && *end) || level < 1 || level > 5) {
+    unsigned long level = 0;
+    if (!parse_ulong(argv[1], 10, &level) || level < 1 || level > 5) {
         fprintf(stderr, "invalid level: %s\n", argv[1]);
         return 2;
     }
     uint32_t miid = DEFAULT_ENCODER_MIID;
     if (argc == 3) {
-        unsigned long m = strtoul(argv[2], &end, 16);
-        if (!argv[2][0] || (end && *end) || m == 0 || m > 0xfffffffful) {
+        unsigned long m = 0;
+        if (!parse_ulong(argv[2], 16, &m) || m == 0 || m > 0xfffffffful) {
             fprintf(stderr, "invalid miid: %s\n", argv[2]);
             return 2;
         }
@@ -196,7 +216,8 @@ int main(int argc, char **argv)
             while ((de = readdir(d)) != NULL) {
                 if (de->d_name[0] == '.')
                     continue;
-                if (snprintf(alt, sizeof(alt), "%s/%s/card-defs.xml", AUDIO_ETC_DIR, de->d_name) < (int)sizeof(alt)) {
+                int ret = snprintf(alt, sizeof(alt), "%s/%s/card-defs.xml", AUDIO_ETC_DIR, de->d_name);
+                if (ret > 0 && (size_t)ret < sizeof(alt)) {
                     count = parse_card_defs(alt, sessions);
                     if (count > 0)
                         break;
@@ -216,10 +237,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "dlopen %s failed: %s\n", AGM_CLIENT_LIB, err ? err : "unknown error");
         return 4;
     }
-    agm_init_fn init = (agm_init_fn)dlsym(lib, "agm_init");
-    agm_deinit_fn deinit = (agm_deinit_fn)dlsym(lib, "agm_deinit");
-    agm_get_buf_ts_fn get_ts = (agm_get_buf_ts_fn)dlsym(lib, "agm_get_buffer_timestamp");
-    agm_sess_set_params_fn set_params = (agm_sess_set_params_fn)dlsym(lib, "agm_session_set_params");
+    agm_init_fn init = NULL;
+    agm_deinit_fn deinit = NULL;
+    agm_get_buf_ts_fn get_ts = NULL;
+    agm_sess_set_params_fn set_params = NULL;
+    void *sym;
+    sym = dlsym(lib, "agm_init");
+    memcpy(&init, &sym, sizeof(init));
+    sym = dlsym(lib, "agm_deinit");
+    memcpy(&deinit, &sym, sizeof(deinit));
+    sym = dlsym(lib, "agm_get_buffer_timestamp");
+    memcpy(&get_ts, &sym, sizeof(get_ts));
+    sym = dlsym(lib, "agm_session_set_params");
+    memcpy(&set_params, &sym, sizeof(set_params));
     if (!init || !get_ts || !set_params) {
         fprintf(stderr, "missing AGM client symbol(s):%s%s%s\n",
                 init ? "" : " agm_init",
@@ -235,7 +265,7 @@ int main(int argc, char **argv)
         return 5;
     }
 
-    uint8_t payload[40];
+    _Alignas(8) uint8_t payload[40];
     memset(payload, 0, sizeof(payload));
     put32(payload + 0, miid);
     put32(payload + 4, PARAM_IMCL_SIDEBAND);

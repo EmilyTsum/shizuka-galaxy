@@ -54,6 +54,8 @@ object AptxPort {
      */
     fun port(stock: ByteArray, payload: ByteArray, target: AppendTarget, metadataVa: Long): Ported {
         val spec = target.port ?: throw PatchException("${target.path}: aptx.json has no port data")
+        val payloadSha = AppendPatcher.sha256(payload)
+        require(payloadSha == target.payloadSha256) { "${target.payload}: payload ${payloadSha.take(16)}… does not match aptx.json" }
         val elf = Elf64(stock)
         val m = addresses(elf, spec)
         fun resolve(t: Long, what: String): Long =

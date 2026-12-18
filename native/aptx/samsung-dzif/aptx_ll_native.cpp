@@ -203,6 +203,10 @@ bool translate(const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *si
                 memcpy(out + q, wire + 1, wire_size - 1);
                 q += wire_size - 1;
                 match = true;
+            } else if (!outgoing && len == 13 && !cie[1] && cie[2] == 255 && cie[3] == 0xd7 &&
+                       !cie[4] && !cie[5] && !cie[6] && cie[7] == 0x24 && !cie[8] &&
+                       cie[10] == 0xa5 && cie[11] == 0x4c) {
+                return false;
             } else if (!outgoing && len >= 8 && !cie[1] && cie[2] == 255 &&
                        (cie[3] == 0x0a || cie[3] == 0xd7) && !cie[4] && !cie[5] && !cie[6] &&
                        cie[7] == 2 && !cie[8]) {
@@ -388,16 +392,24 @@ static bool activate(void *codec) {
 }
 bool hal_view(void *codec, uint8_t *out, bool (*convert)(uint8_t *, void *)) {
     alignas(16) uint8_t storage[0x1e0]{};
-    if (!view(codec, storage))
+    if (!view(codec, storage)) {
+        deactivate();
         return false;
+    }
     bool ok = convert(out, storage);
     destroy(storage);
-    return ok && activate(codec);
+    if (!ok || !activate(codec)) {
+        deactivate();
+        return false;
+    }
+    return true;
 }
 bool specific_view(void *codec, uint8_t *out, bool (*convert)(void *, uint8_t *)) {
     alignas(16) uint8_t storage[0x1e0]{};
-    if (!view(codec, storage))
+    if (!view(codec, storage)) {
+        deactivate();
         return false;
+    }
     bool ok = convert(storage, out);
     destroy(storage);
     if (ok) {
@@ -405,7 +417,11 @@ bool specific_view(void *codec, uint8_t *out, bool (*convert)(void *, uint8_t *)
         *(uint32_t *)(out + 8) = ((uint8_t *)codec)[0x1ad] == 1 ? 1 : 2;
         out[12] = 1;
     }
-    return ok && activate(codec);
+    if (!ok || !activate(codec)) {
+        deactivate();
+        return false;
+    }
+    return true;
 }
 // Hash-gated Samsung BtaAvCoPeer ABI: address[6], 19 sink records of26 bytes,
 // num_sup_sinks+0x3e7, selected sink pointer+0x3f0, current codec+0x400.

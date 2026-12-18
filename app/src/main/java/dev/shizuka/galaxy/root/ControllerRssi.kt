@@ -39,7 +39,6 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
     @Synchronized
     fun close() {
         invalidateHandle()
-        runCatching { HciVendor.unregister() }
     }
 
     /** Returns raw RSSI in dBm on status 0, or null on error/timeout so caller can refresh handle. */

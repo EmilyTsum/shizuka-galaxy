@@ -4,4 +4,4 @@ version=@VERSION@
 versionCode=@VERSION_CODE@
 build=@BUILD@
 author=EmilyTsum
-description=aptX Adaptive / Lossless and encoder quality lock for Snapdragon Galaxy
+description=aptX Adaptive / Lossless (A2DP), aptX Adaptive LE, QHS, controller firmware, and encoder quality lock for Snapdragon Galaxy

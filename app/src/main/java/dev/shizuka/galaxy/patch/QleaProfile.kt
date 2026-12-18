@@ -3,6 +3,7 @@ package dev.shizuka.galaxy.patch
 
 import dev.shizuka.galaxy.core.QleaPriority
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -83,7 +84,7 @@ class QleaProfile(
     }
 
     /** Inserts QLEA V2 48/96 kHz and LC3 7.5 ms low-latency codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
-    fun patchAudioSetConfigurations(stockJson: String): String {
+    fun patchAudioSetConfigurations(stockJson: String): String = try {
         val root = JSONObject(stockJson)
         val codecs = root.getJSONArray("codec_configurations")
         val qos = root.getJSONArray("qos_configurations")
@@ -125,11 +126,13 @@ class QleaProfile(
         root.put("codec_configurations", prependUniqueByName(codecs, codecEntries))
         root.put("qos_configurations", prependUniqueByName(qos, qosEntries))
         root.put("configurations", prependUniqueByName(configs, configEntries))
-        return root.toString(4) + "\n"
+        root.toString(4) + "\n"
+    } catch (e: JSONException) {
+        throw PatchException("invalid audio_set_configurations.json: ${e.message}")
     }
 
     /** Updates the "Media" and "Game" scenarios in stock audio_set_scenarios.json according to [priority]. */
-    fun patchAudioSetScenarios(stockJson: String, priority: QleaPriority): String {
+    fun patchAudioSetScenarios(stockJson: String, priority: QleaPriority): String = try {
         val root = JSONObject(stockJson)
         val scns = root.getJSONArray("scenarios")
         val managedMedia = setOf(CFG_48, CFG_96, CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155)
@@ -166,7 +169,9 @@ class QleaProfile(
             }
         }
         require(foundMedia) { "audio_set_scenarios.json has no Media scenario" }
-        return root.toString(4) + "\n"
+        root.toString(4) + "\n"
+    } catch (e: JSONException) {
+        throw PatchException("invalid audio_set_scenarios.json: ${e.message}")
     }
 
     /**
@@ -177,19 +182,19 @@ class QleaProfile(
     fun patchUsecaseKvManager(stockXml: String): String {
         val deviceHeader = Regex("""<device\s+id="${Regex.escape(usecaseKv.deviceId)}"\s*>""")
         val deviceStart = deviceHeader.find(stockXml)?.range?.first
-            ?: throw IllegalArgumentException("usecaseKvManager.xml missing device ${usecaseKv.deviceId}")
+            ?: throw PatchException("usecaseKvManager.xml missing device ${usecaseKv.deviceId}")
         val deviceEnd = stockXml.indexOf("</device>", deviceStart)
             .takeIf { it > deviceStart }
-            ?: throw IllegalArgumentException("usecaseKvManager.xml unclosed device ${usecaseKv.deviceId}")
+            ?: throw PatchException("usecaseKvManager.xml unclosed device ${usecaseKv.deviceId}")
 
         val deviceSlice = stockXml.substring(deviceStart, deviceEnd)
         val kvHeader = Regex("""<keys_and_values\b[^>]*CodecFormat="${Regex.escape(usecaseKv.codecFormat)}"[^>]*Hostless="TRUE"[^>]*>""")
         val kvMatch = kvHeader.find(deviceSlice)
-            ?: throw IllegalArgumentException("usecaseKvManager.xml missing ${usecaseKv.codecFormat} Hostless block")
+            ?: throw PatchException("usecaseKvManager.xml missing ${usecaseKv.codecFormat} Hostless block")
         val kvStart = deviceStart + kvMatch.range.first
         val kvEnd = stockXml.indexOf("</keys_and_values>", kvStart)
             .takeIf { it in (kvStart + 1)..deviceEnd }
-            ?: throw IllegalArgumentException("usecaseKvManager.xml unclosed keys_and_values for ${usecaseKv.codecFormat}")
+            ?: throw PatchException("usecaseKvManager.xml unclosed keys_and_values for ${usecaseKv.codecFormat}")
 
         val kvSlice = stockXml.substring(kvStart, kvEnd)
         val lineRegex = Regex(
@@ -222,51 +227,81 @@ class QleaProfile(
         const val STOCK_LC3_48_3_LL = "Two-OneChan-SnkAse-Lc3_48_3_Low_Latency"
         const val STOCK_LC3_48_1_LL = "Two-OneChan-SnkAse-Lc3_48_1_Low_Latency"
 
-        fun parse(text: String): QleaProfile {
+        fun parse(text: String): QleaProfile = try {
             val j = JSONObject(text)
             require(j.getInt("schema") == 1) { "unsupported qlea.json schema" }
+            val jni = parseElfTarget(j.getJSONObject("jni"))
+            val btao = parseElfTarget(j.getJSONObject("btao"))
+            val configurations = parseJsonTarget(j.getJSONObject("audio_set_configurations"))
+            val scenarios = parseJsonTarget(j.getJSONObject("audio_set_scenarios"))
+            val usecaseKv = parseXmlTarget(j.getJSONObject("usecase_kv_manager"))
+            val allPaths = listOf(jni.path, btao.path, configurations.path, scenarios.path, usecaseKv.path)
+            require(allPaths.toSet().size == allPaths.size) { "duplicate target path in qlea.json" }
+            val qhsHciOcf = parseHexInt(j.getString("qhs_hci_ocf"))
+            require(qhsHciOcf in 0..0x3ff) { "invalid qhs_hci_ocf 0x${qhsHciOcf.toString(16)}" }
             val cmds = j.getJSONArray("qhs_hci_commands")
-            return QleaProfile(
-                jni = parseElfTarget(j.getJSONObject("jni")),
-                btao = parseElfTarget(j.getJSONObject("btao")),
-                configurations = parseJsonTarget(j.getJSONObject("audio_set_configurations")),
-                scenarios = parseJsonTarget(j.getJSONObject("audio_set_scenarios")),
-                usecaseKv = parseXmlTarget(j.getJSONObject("usecase_kv_manager")),
+            val qhsHciCommands = List(cmds.length()) { decodeHex(cmds.getString(it)) }
+            require(qhsHciCommands.isNotEmpty() && qhsHciCommands.all { it.isNotEmpty() }) {
+                "qhs_hci_commands must be non-empty"
+            }
+            QleaProfile(
+                jni = jni,
+                btao = btao,
+                configurations = configurations,
+                scenarios = scenarios,
+                usecaseKv = usecaseKv,
                 dspConfigPath = j.getString("dsp_config_path"),
-                qhsHciOcf = parseHexInt(j.getString("qhs_hci_ocf")),
-                qhsHciCommands = List(cmds.length()) { decodeHex(cmds.getString(it)) },
+                qhsHciOcf = qhsHciOcf,
+                qhsHciCommands = qhsHciCommands,
             )
+        } catch (e: JSONException) {
+            throw PatchException("invalid qlea.json: ${e.message}")
+        } catch (e: NumberFormatException) {
+            throw PatchException("invalid number in qlea.json: ${e.message}")
+        }
+
+        private fun parseNamespaces(j: JSONObject, path: String): List<String> {
+            val ns = j.getJSONArray("namespaces")
+            val list = List(ns.length()) { ns.getString(it) }
+            require(list.isNotEmpty() && list.all { it == "init" || it == "zygote" }) {
+                "$path: invalid namespaces $list"
+            }
+            require(list.size == list.toSet().size) { "$path: duplicate namespaces" }
+            return list
         }
 
         private fun parseElfTarget(j: JSONObject): ElfTarget {
-            val ns = j.getJSONArray("namespaces")
+            val path = j.getString("path")
             val edits = j.getJSONArray("edits")
             return ElfTarget(
-                path = j.getString("path"),
-                namespaces = List(ns.length()) { ns.getString(it) },
+                path = path,
+                namespaces = parseNamespaces(j, path),
                 stockSha256 = j.getString("stock_sha256"),
                 testedPatchedSha256 = j.optString("tested_patched_sha256").takeIf { it.isNotEmpty() && !j.isNull("tested_patched_sha256") },
                 edits = List(edits.length()) { i ->
                     val e = edits.getJSONObject(i)
                     val off = parseHexInt(e.getString("offset"))
                     val after = decodeHex(e.getString("after"))
-                    val before = if (e.has("before_zero_len")) ByteArray(e.getInt("before_zero_len"))
-                        else decodeHex(e.getString("before"))
+                    val before = if (e.has("before_zero_len")) {
+                        val len = e.getInt("before_zero_len")
+                        require(len >= 0) { "negative before_zero_len $len" }
+                        ByteArray(len)
+                    } else decodeHex(e.getString("before"))
                     FileEdit(off, before, after)
                 },
             )
         }
 
         private fun parseJsonTarget(j: JSONObject): JsonTarget {
-            val ns = j.getJSONArray("namespaces")
-            return JsonTarget(j.getString("path"), List(ns.length()) { ns.getString(it) }, j.getString("stock_sha256"))
+            val path = j.getString("path")
+            return JsonTarget(path, parseNamespaces(j, path), j.getString("stock_sha256"))
         }
 
         private fun parseXmlTarget(j: JSONObject): XmlTarget {
-            val ns = j.getJSONArray("namespaces")
+            val path = j.getString("path")
             return XmlTarget(
-                path = j.getString("path"),
-                namespaces = List(ns.length()) { ns.getString(it) },
+                path = path,
+                namespaces = parseNamespaces(j, path),
                 deviceId = j.getString("device_id"),
                 codecFormat = j.getString("codec_format"),
                 removeKey = j.getString("remove_key"),

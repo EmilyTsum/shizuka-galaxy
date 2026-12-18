@@ -5,6 +5,7 @@ import android.content.Context
 import dev.shizuka.galaxy.R
 import dev.shizuka.galaxy.core.numbers
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -50,8 +51,8 @@ internal object A2dpCodecs {
         val rate = dev.optInt("sample_rate_hz")
         val bits = dev.optInt("bits_per_sample")
         return when (dev.optInt("codec_type", -1)) {
-            12 -> Setting(LOSSLESS, HQ, rate, bits)
-            7 -> Setting(ADAPTIVE, if (dev.optLong("codec_specific1") == 8192L) LL else HQ, rate, bits)
+            CodecLabels.APTX_LOSSLESS -> Setting(LOSSLESS, HQ, rate, bits)
+            CodecLabels.APTX_ADAPTIVE -> Setting(ADAPTIVE, if (dev.optLong("codec_specific1") == CodecLabels.APTX_ADAPTIVE_LL) LL else HQ, rate, bits)
             else -> null
         }
     }
@@ -91,7 +92,7 @@ internal object A2dpCodecs {
     /** "aptX Adaptive HQ · 96 kHz / 24 bit", for a switch the helper reports. */
     fun targetLabel(context: Context, sw: JSONObject): String {
         val family = sw.optString("family")
-        val name = if (family == ADAPTIVE) "aptX Adaptive ${sw.optString("mode").uppercase()}" else familyLabel(context, family)
+        val name = if (family == ADAPTIVE) "aptX Adaptive ${sw.optString("mode").uppercase(Locale.ROOT)}" else familyLabel(context, family)
         return "$name · ${rateLabel(sw.optInt("sample_rate_hz"))} / ${bitsLabel(sw.optInt("bits_per_sample"))}"
     }
 }

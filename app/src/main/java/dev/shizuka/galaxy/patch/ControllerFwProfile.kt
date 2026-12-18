@@ -28,6 +28,10 @@ data class ControllerFwProfile(
     val qhsMask: Int,
     val alternatives: List<SourceSet> = emptyList(),
 ) {
+    init {
+        require(qhsByte in 0..4) { "qhs_byte $qhsByte out of range 0..4" }
+        require(qhsMask in 1..0xff) { "qhs_mask 0x${qhsMask.toString(16)} out of range 1..0xff" }
+    }
     /** One replaced file: [target] on the device, [source] the user's copy in [sourceDir]. */
     data class Replaced(val target: String, val stockSha256: String, val source: String, val sourceSha256: String)
 
