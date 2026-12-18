@@ -3,7 +3,9 @@ package dev.shizuka.galaxy.core
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QleaSettingsTest {
@@ -62,6 +64,93 @@ class QleaSettingsTest {
                 val parsed = QleaSettings.parse(original.toJson())
                 assertEquals(original, parsed)
             }
+        }
+    }
+
+    @Test
+    fun renderConfigUsesStrictKeyEqualsValueWithoutSpaces() {
+        val strictKeyValue = Regex("^[A-Za-z0-9_.]+=[A-Za-z0-9_.-]+$")
+        for (quality in QleaQuality.entries) {
+            val rendered = QleaSettings(quality = quality).renderConfig()
+            assertEquals(quality.configText(), rendered)
+            val lines = rendered.lines().filter { it.isNotEmpty() }
+            assertEquals("# shizuka", lines.first())
+            for (line in lines.drop(1)) {
+                assertTrue(
+                    "Non-strict config line for ${quality.key}: '$line'",
+                    strictKeyValue.matches(line),
+                )
+            }
+            assertTrue(lines.contains("global_settings.dynamic_ft=0"))
+            assertFalse(lines.any { it.contains("dynamic_ft=1") })
+        }
+    }
+
+    @Test
+    fun renderConfigEmitsExactBlocksPerMode() {
+        assertEquals(
+            listOf(
+                "# shizuka",
+                "global_settings.dynamic_ft=0",
+                "global_settings.max_qhs=5",
+                "HQ3_UP.hold_ms=3000",
+                "HQ3_UP.avgPer=60",
+                "HQ4_LOSSLESS_UP.hold_ms=5000",
+                "HQ4_LOSSLESS_UP.instPer=60",
+                "HQ4_LOSSLESS_UP.avgPer=60",
+                "HQ4_LOSSLESS_UP.longPer=0",
+                "HQ4_LOSSLESS_UP.rssi=-78",
+                "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+                "HQ5_LOSSLESS_DOWN.instPer=120",
+                "HQ5_LOSSLESS_DOWN.avgPer=120",
+                "HQ5_LOSSLESS_DOWN.longPer=0",
+                "HQ5_LOSSLESS_DOWN.rssi=-92",
+            ),
+            QleaSettings(quality = QleaQuality.AUTO5).renderConfig().lines().filter { it.isNotEmpty() },
+        )
+
+        assertEquals(
+            listOf(
+                "# shizuka",
+                "global_settings.dynamic_ft=0",
+                "global_settings.max_qhs=6",
+                "global_settings.rolling_instant_threshold=75",
+                "HQ3_UP.hold_ms=3000",
+                "HQ3_UP.avgPer=60",
+                "HQ4_LOSSLESS_UP.hold_ms=5000",
+                "HQ4_LOSSLESS_UP.instPer=60",
+                "HQ4_LOSSLESS_UP.avgPer=60",
+                "HQ4_LOSSLESS_UP.longPer=0",
+                "HQ4_LOSSLESS_UP.rssi=-78",
+                "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+                "HQ5_LOSSLESS_DOWN.instPer=120",
+                "HQ5_LOSSLESS_DOWN.avgPer=120",
+                "HQ5_LOSSLESS_DOWN.longPer=0",
+                "HQ5_LOSSLESS_DOWN.rssi=-92",
+                "HQ5_LOSSLESS_UP.hold_ms=5000",
+                "HQ5_LOSSLESS_UP.instPer=60",
+                "HQ5_LOSSLESS_UP.avgPer=60",
+                "HQ6_LOSSLESS_DOWN.hold_ms=3000",
+                "HQ6_LOSSLESS_DOWN.instPer=120",
+                "HQ6_LOSSLESS_DOWN.avgPer=120",
+                "HQ6_LOSSLESS_DOWN.longPer=0",
+                "HQ6_LOSSLESS_DOWN.rssi=-83",
+            ),
+            QleaSettings(quality = QleaQuality.AUTO6).renderConfig().lines().filter { it.isNotEmpty() },
+        )
+
+        for (locked in listOf(QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
+            val n = locked.maxQhs
+            assertEquals(
+                listOf(
+                    "# shizuka",
+                    "global_settings.dynamic_ft=0",
+                    "global_settings.min_qhs=$n",
+                    "global_settings.max_qhs=$n",
+                    "global_settings.force_qhs=$n",
+                ),
+                QleaSettings(quality = locked).renderConfig().lines().filter { it.isNotEmpty() },
+            )
         }
     }
 }

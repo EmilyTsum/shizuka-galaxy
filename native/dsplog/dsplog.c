@@ -123,8 +123,9 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
  * are cumulative, so nothing is lost by skipping.
  */
 #define QLEA_PERIOD 0.1
-#define QLEA_FIELDS 13
+#define QLEA_FIELDS 14
 static double qlea_last[QLEA_FIELDS];
+static char qlea_prev_val[6][64];
 static uint64_t qlea_tx_bytes;
 static unsigned int qlea_tx_frames;
 static double qlea_tx_last;
@@ -145,23 +146,28 @@ static void qlea_flush_tx(double time, int force) {
 
 /* 1 to pass, 0 to drop, -1 if `text` is not a QLEA encoder message. */
 static int qlea_relevant(const char *text, double time) {
-    /* Fast path: split by prefix instead of scanning all 13 fields on every one of ~18,000 msg/s. */
+    /* Fast path: split by prefix instead of scanning all 14 fields on every one of ~18,000 msg/s. */
     const char *p = strstr(text, "QLEA: ");
     if (p) {
         p += 6;
         /* Indices 0..8 match strings starting immediately after "QLEA: ", 11..12 after "New ". */
         int idx = -1;
+        const char *val = NULL;
         switch (p[0]) {
-        case 'E': if (PREFIX_EQ(p, "Encoding State- ")) idx = 0; break;
+        case 'E':
+            if (PREFIX_EQ(p, "Encoding State- ")) { idx = 0; val = p + sizeof("Encoding State- ") - 1; }
+            break;
         case 'P':
-            if (PREFIX_EQ(p, "Profile- ")) idx = 1;
-            else if (PREFIX_EQ(p, "Payload size- ")) idx = 3;
+            if (PREFIX_EQ(p, "Profile- ")) { idx = 1; val = p + sizeof("Profile- ") - 1; }
+            else if (PREFIX_EQ(p, "Payload size- ")) { idx = 3; val = p + sizeof("Payload size- ") - 1; }
             break;
         case 'B':
             if (PREFIX_EQ(p, "Bit rate- ")) idx = 2;
-            else if (PREFIX_EQ(p, "BN- ")) idx = 5;
+            else if (PREFIX_EQ(p, "BN- ")) { idx = 5; val = p + sizeof("BN- ") - 1; }
             break;
-        case 'Q': if (PREFIX_EQ(p, "QHS- ")) idx = 4; break;
+        case 'Q':
+            if (PREFIX_EQ(p, "QHS- ")) { idx = 4; val = p + sizeof("QHS- ") - 1; }
+            break;
         case 'N':
             if (PREFIX_EQ(p, "Negotiated sample rate- ")) idx = 6;
             else if (PREFIX_EQ(p, "New Packet Stats for Channel [")) {
@@ -174,8 +180,20 @@ static int qlea_relevant(const char *text, double time) {
         default: break;
         }
         if (idx < 0) return 0;
-        if (qlea_last[idx] != 0 && time - qlea_last[idx] < QLEA_PERIOD) return 0;
+        char cur[sizeof(qlea_prev_val[0])];
+        cur[0] = '\0';
+        size_t len = 0;
+        int track = (val != NULL && idx < (int)(sizeof(qlea_prev_val) / sizeof(qlea_prev_val[0])));
+        int changed = 0;
+        if (track) {
+            len = strcspn(val, " \t\r\n");
+            if (len >= sizeof(cur)) len = sizeof(cur) - 1;
+            snprintf(cur, sizeof(cur), "%.*s", (int)len, val);
+            changed = (qlea_prev_val[idx][0] != '\0' && strcmp(cur, qlea_prev_val[idx]) != 0);
+        }
+        if (!changed && qlea_last[idx] != 0 && time - qlea_last[idx] < QLEA_PERIOD) return 0;
         qlea_last[idx] = time;
+        if (track) snprintf(qlea_prev_val[idx], sizeof(qlea_prev_val[idx]), "%.*s", (int)len, cur);
         return 1;
     }
 
@@ -212,6 +230,11 @@ static int qlea_relevant(const char *text, double time) {
         if (strstr(p + 7, "WC LongPER is left ")) {
             if (qlea_last[9] != 0 && time - qlea_last[9] < QLEA_PERIOD) return 0;
             qlea_last[9] = time;
+            return 1;
+        }
+        if (strstr(p + 7, "InstPER")) {
+            if (qlea_last[13] != 0 && time - qlea_last[13] < QLEA_PERIOD) return 0;
+            qlea_last[13] = time;
             return 1;
         }
         return 0;

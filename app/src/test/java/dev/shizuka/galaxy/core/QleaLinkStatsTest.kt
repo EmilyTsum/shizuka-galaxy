@@ -157,4 +157,59 @@ class QleaLinkStatsTest {
         assertFalse(j.getBoolean("lossless"))
         assertEquals(96000, j.getJSONObject("qlea").getInt("sample_rate_hz"))
     }
+
+    @Test
+    fun unackedPacketStatsRateTotalRolloverAndBn() {
+        val s = LinkStats()
+        for (i in 0..20) {
+            val t = 600.0 + i * 0.1
+            s.feed(t, "${q}Encoding State- STATE_ENCLEVEL_HQ6_LOSSLESS (179 packets)")
+            s.feed(t, "${q}BN- 2")
+            s.feed(t, "${q}New Packet Stats for Channel [0] flushed_pkt_cnt=${10L + i}, unacked_pkt_cnt=${50L + 3L * i}")
+            s.feed(t, "${q}New Packet Stats for Channel [1] flushed_pkt_cnt=${20L + i / 2}, unacked_pkt_cnt=${40L + i}")
+        }
+        val ql = s.toJson(602.0).getJSONObject("qlea")
+        assertEquals(2, ql.getInt("bn"))
+        assertEquals(20L + 10L, ql.getLong("lost_total"))
+        assertEquals(60L + 20L, ql.getLong("unacked_total"))
+        val ears = ql.getJSONArray("ears")
+        assertEquals(60L, ears.getJSONObject(0).getLong("unacked_total"))
+        assertEquals(20L, ears.getJSONObject(1).getLong("unacked_total"))
+        assertEquals(30.0, ears.getJSONObject(0).getDouble("unacked_per_s"), 0.05)
+        assertEquals(10.0, ears.getJSONObject(1).getDouble("unacked_per_s"), 0.05)
+
+        // CIS rollover resets the controller counter to a smaller value without going negative.
+        s.feed(602.1, "${q}New Packet Stats for Channel [0] flushed_pkt_cnt=2, unacked_pkt_cnt=4")
+        assertEquals(64L, s.qlea.toJson(602.1).getJSONArray("ears").getJSONObject(0).getLong("unacked_total"))
+        assertEquals(84L, s.qlea.toJson(602.1).getLong("unacked_total"))
+
+        // New encoder context resets unacked totals and bn.
+        val otherQ = "7a1bc:02:  ADSP:[AS]: aptX Adaptive 3.0 QLEA: "
+        s.feed(603.0, "${otherQ}Encoding State- STATE_ENCLEVEL_HQ5_LOSSLESS (1 packets)")
+        val resetQl = s.qlea.toJson(603.0)
+        assertEquals(0L, resetQl.getLong("unacked_total"))
+        assertTrue(resetQl.isNull("bn"))
+    }
+
+    @Test
+    fun packetStatsWithoutUnackedRemainsBackwardsCompatible() {
+        val s = LinkStats()
+        for (i in 0..20) {
+            val t = 700.0 + i * 0.1
+            s.feed(t, "${q}Encoding State- STATE_ENCLEVEL_HQ5_LOSSLESS (179 packets)")
+            s.feed(t, "${q}New Packet Stats for Channel [0] flushed_pkt_cnt=${100L + 2L * i}")
+            s.feed(t, "${q}New Packet Stats for Channel [1] flushed_pkt_cnt=${50L + i}")
+        }
+        val ql = s.toJson(702.0).getJSONObject("qlea")
+        assertTrue(ql.isNull("bn"))
+        assertEquals(40L + 20L, ql.getLong("lost_total"))
+        assertEquals(0L, ql.getLong("unacked_total"))
+        val ears = ql.getJSONArray("ears")
+        assertEquals(20.0, ears.getJSONObject(0).getDouble("lost_per_s"), 0.1)
+        assertEquals(40L, ears.getJSONObject(0).getLong("lost_total"))
+        assertTrue(ears.getJSONObject(0).isNull("unacked_per_s"))
+        assertEquals(0L, ears.getJSONObject(0).getLong("unacked_total"))
+        assertTrue(ears.getJSONObject(1).isNull("unacked_per_s"))
+        assertEquals(0L, ears.getJSONObject(1).getLong("unacked_total"))
+    }
 }

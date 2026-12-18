@@ -56,6 +56,9 @@ class QleaLinkStats {
         var lastCount: Long? = null
         var total = 0L
         val counts = ArrayDeque<Pair<Double, Long>>() // (time, running total)
+        var lastUnacked: Long? = null
+        var unackedTotal = 0L
+        val unackedCounts = ArrayDeque<Pair<Double, Long>>() // (time, running total)
     }
 
     /** Feeds one message; returns false if it is not a QLEA encoder message. */
@@ -113,8 +116,21 @@ class QleaLinkStats {
                         } ?: PACKETS.find(text, qIdx)?.let { m ->
                             val ch = m.groupValues[1].toIntOrNull()
                             val flushed = m.groupValues[2].toLongOrNull()
-                            if (ch != null && ch in 0..1 && flushed != null && flushed >= 0L) {
-                                count(ears[ch], time, flushed)
+                            val unacked = m.groupValues[3].toLongOrNull()
+                            if (ch != null && ch in 0..1) {
+                                val ear = ears[ch]
+                                if (flushed != null && flushed >= 0L) {
+                                    count(ear.counts, ear.lastCount, ear.total, time, flushed) { last, total ->
+                                        ear.lastCount = last
+                                        ear.total = total
+                                    }
+                                }
+                                if (unacked != null && unacked >= 0L) {
+                                    count(ear.unackedCounts, ear.lastUnacked, ear.unackedTotal, time, unacked) { last, total ->
+                                        ear.lastUnacked = last
+                                        ear.unackedTotal = total
+                                    }
+                                }
                             }
                         }
                     }
@@ -144,26 +160,36 @@ class QleaLinkStats {
         return true
     }
 
-    private fun count(ear: Ear, time: Double, flushed: Long) {
-        if (ear.counts.isNotEmpty() && time < ear.counts.last().first) return
-        val prev = ear.lastCount
+    private fun count(
+        counts: ArrayDeque<Pair<Double, Long>>,
+        prev: Long?,
+        runningTotal: Long,
+        time: Double,
+        value: Long,
+        update: (Long, Long) -> Unit,
+    ) {
+        if (counts.isNotEmpty() && time < counts.last().first) return
         // The counter restarts with each CIS; a drop means a new one began at 0.
         val delta = when {
             prev == null -> 0L
-            flushed >= prev -> flushed - prev
-            else -> flushed
+            value >= prev -> value - prev
+            else -> value
         }
-        ear.lastCount = flushed
-        ear.total += delta
-        ear.counts.addLast(time to ear.total)
-        while (ear.counts.size > 1 && time - ear.counts.first().first > LOSS_WINDOW_S) ear.counts.removeFirst()
+        val nextTotal = runningTotal + delta
+        update(value, nextTotal)
+        counts.addLast(time to nextTotal)
+        while (counts.size > 1 && time - counts.first().first > LOSS_WINDOW_S) counts.removeFirst()
     }
 
     private fun reset() {
         lastS = Double.NaN
         state = null; profile = null; level = null; stateLossless = null; bitrateBps = null; payloadBytes = null
         qhsLevel = null; bn = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
-        for (e in ears) { e.rssiDbm = null; e.retransmitPct = null; e.lastCount = null; e.total = 0; e.counts.clear() }
+        for (e in ears) {
+            e.rssiDbm = null; e.retransmitPct = null
+            e.lastCount = null; e.total = 0; e.counts.clear()
+            e.lastUnacked = null; e.unackedTotal = 0; e.unackedCounts.clear()
+        }
         rssiS = Double.NaN; perS = Double.NaN
         txChunks.clear(); lastTxS = Double.NaN
     }
@@ -210,15 +236,20 @@ class QleaLinkStats {
         return ears.mapNotNull { it.rssiDbm }.minOrNull()
     }
 
-    /** Packets per second the controller flushed for earbud [ch] over the last [LOSS_WINDOW_S]. */
-    fun lostPerSecond(ch: Int, now: Double): Double? {
-        if (ch !in ears.indices) return null
-        val c = ears[ch].counts
+    private fun ratePerSecond(c: ArrayDeque<Pair<Double, Long>>, now: Double): Double? {
         if (c.size < 2 || !isFresh(now, c.last().first)) return null
         val span = c.last().first - c.first().first
         if (span < 0.5) return null
         return (c.last().second - c.first().second) / span
     }
+
+    /** Packets per second the controller flushed for earbud [ch] over the last [LOSS_WINDOW_S]. */
+    fun lostPerSecond(ch: Int, now: Double): Double? =
+        if (ch in ears.indices) ratePerSecond(ears[ch].counts, now) else null
+
+    /** Unacked packets per second reported for earbud [ch] over the last [LOSS_WINDOW_S]. */
+    fun unackedPerSecond(ch: Int, now: Double): Double? =
+        if (ch in ears.indices) ratePerSecond(ears[ch].unackedCounts, now) else null
 
     /** Absolute flush-rate difference between Channel 0 (left) and Channel 1 (right), in pkt/s. */
     fun lostImbalancePerSecond(now: Double = lastS): Double? {
@@ -242,6 +273,9 @@ class QleaLinkStats {
     /** Flushed packets of both earbuds since observation began (or the stream restarted). */
     fun lostTotal(): Long = ears.sumOf { it.total }
 
+    /** Unacked packets of both earbuds since observation began (or the stream restarted). */
+    fun unackedTotal(): Long = ears.sumOf { it.unackedTotal }
+
     fun toJson(now: Double): JSONObject {
         val rssiFresh = isFresh(now, rssiS)
         val perFresh = isFresh(now, perS)
@@ -249,10 +283,12 @@ class QleaLinkStats {
             .put("state", state ?: JSONObject.NULL)
             .put("profile", profile ?: JSONObject.NULL)
             .put("qhs_level", qhsLevel ?: JSONObject.NULL)
+            .put("bn", bn ?: JSONObject.NULL)
             .put("payload_bytes", payloadBytes ?: JSONObject.NULL)
             .put("sample_rate_hz", sampleRateHz ?: JSONObject.NULL)
             .put("rssi_avg_dbm", rssiAvgDbm?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
             .put("lost_total", lostTotal())
+            .put("unacked_total", unackedTotal())
             .put("lost_asymmetric", asymmetricFlush(now))
             .put("lost_imbalance_per_s", lostImbalancePerSecond(now)?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
             .put("ears", JSONArray(ears.indices.map { i ->
@@ -262,6 +298,8 @@ class QleaLinkStats {
                     .put("retransmit_pct", e.retransmitPct.takeIf { perFresh }?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
                     .put("lost_per_s", lostPerSecond(i, now)?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
                     .put("lost_total", e.total)
+                    .put("unacked_per_s", unackedPerSecond(i, now)?.let { Math.round(it * 100) / 100.0 } ?: JSONObject.NULL)
+                    .put("unacked_total", e.unackedTotal)
             }))
     }
 
@@ -284,6 +322,6 @@ class QleaLinkStats {
         private val WIFI = Regex("QLEA: Wifi 2\\.4 GHz active- (\\d)")
         private val EAR_RSSI = Regex("stream 0 rssi \\[ 0 \\] is (-?\\d+), stream 1 rssi \\[ 1 \\] is (-?\\d+)")
         private val PER = Regex("WC LongPER is left (-?[0-9.]+), LongPER is right (-?[0-9.]+)")
-        private val PACKETS = Regex("Packet Stats for Channel \\[(\\d)\\] flushed_pkt_cnt=(\\d+)")
+        private val PACKETS = Regex("Packet Stats for Channel \\[(\\d)\\] flushed_pkt_cnt=(\\d+)(?:,\\s*unacked_pkt_cnt=(\\d+))?")
     }
 }

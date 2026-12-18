@@ -30,10 +30,15 @@ enum class QleaPriority(val key: String) {
  * The encoder state follows the QHS level (HQ3 … HQ6_LOSSLESS; Lossless at 48 kHz
  * from QHS 4). [minQhs] = [maxQhs] locks it, the LE counterpart of the quality lock.
  *
- * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs = 5` with no
+ * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs=5` with no
  * `min_qhs` or `force_qhs`, so the encoder starts at QHS 3 and adapts cleanly up
  * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. QHS 6 (982 B PDUs)
  * loses packets with the Air6 Pro, so no lock at 6 is offered.
+ *
+ * `spf-aptx-adaptive3-ble-enc.so.1`'s `read_simple_config` uses `strtok` without
+ * stripping spaces, so every entry must use strict `Key=Value` with zero spaces
+ * around `=`. `global_settings.dynamic_ft=0` is emitted because `dynamic_ft=1`
+ * is a no-op for lossless states and leaves `ft_hold_ms=0`, blocking HQ4 -> HQ5.
  */
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
     /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */
@@ -46,16 +51,54 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
     val locked get() = minQhs != null
 
-    /** Content of aptxble-config.cfg. */
+    /** Content of aptxble-config.cfg (strict `Key=Value`, no spaces around `=`). */
     fun configText(): String = buildString {
         appendLine("# shizuka")
-        if (minQhs != null) appendLine("global_settings.min_qhs = $minQhs")
-        appendLine("global_settings.max_qhs = $maxQhs")
-        if (startQhs != null) appendLine("global_settings.force_qhs = $startQhs")
+        appendLine("global_settings.dynamic_ft=0")
+        if (minQhs != null) appendLine("global_settings.min_qhs=$minQhs")
+        appendLine("global_settings.max_qhs=$maxQhs")
+        if (startQhs != null) appendLine("global_settings.force_qhs=$startQhs")
+        when (this@QleaQuality) {
+            AUTO5 -> {
+                for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
+            }
+            AUTO6 -> {
+                appendLine("global_settings.rolling_instant_threshold=75")
+                for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
+                for (line in AUTO6_HQ6) appendLine(line)
+            }
+            LOCK5, LOCK4, LOCK3 -> Unit
+        }
     }
 
     companion object {
         val DEFAULT = AUTO5
+
+        private val AUTO_CLIMB_TO_HQ5 = listOf(
+            "HQ3_UP.hold_ms=3000",
+            "HQ3_UP.avgPer=60",
+            "HQ4_LOSSLESS_UP.hold_ms=5000",
+            "HQ4_LOSSLESS_UP.instPer=60",
+            "HQ4_LOSSLESS_UP.avgPer=60",
+            "HQ4_LOSSLESS_UP.longPer=0",
+            "HQ4_LOSSLESS_UP.rssi=-78",
+            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ5_LOSSLESS_DOWN.instPer=120",
+            "HQ5_LOSSLESS_DOWN.avgPer=120",
+            "HQ5_LOSSLESS_DOWN.longPer=0",
+            "HQ5_LOSSLESS_DOWN.rssi=-92",
+        )
+
+        private val AUTO6_HQ6 = listOf(
+            "HQ5_LOSSLESS_UP.hold_ms=5000",
+            "HQ5_LOSSLESS_UP.instPer=60",
+            "HQ5_LOSSLESS_UP.avgPer=60",
+            "HQ6_LOSSLESS_DOWN.hold_ms=3000",
+            "HQ6_LOSSLESS_DOWN.instPer=120",
+            "HQ6_LOSSLESS_DOWN.avgPer=120",
+            "HQ6_LOSSLESS_DOWN.longPer=0",
+            "HQ6_LOSSLESS_DOWN.rssi=-83",
+        )
 
         /** Also takes the keys of older versions ("qhs5", "qhs6_adaptive", …). */
         fun parse(s: String?): QleaQuality? =
@@ -67,6 +110,8 @@ data class QleaSettings(
     val priority: QleaPriority = QleaPriority.LOSSLESS_48,
     val quality: QleaQuality = QleaQuality.DEFAULT,
 ) {
+    fun renderConfig(): String = quality.configText()
+
     fun toJson(): JSONObject = JSONObject()
         .put("priority", priority.key)
         .put("quality", quality.key)

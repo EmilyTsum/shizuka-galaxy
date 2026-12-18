@@ -7,6 +7,7 @@ import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.ControllerFwProfile
+import dev.shizuka.galaxy.patch.QualcommNvm
 import java.io.File
 import java.io.IOException
 
@@ -29,6 +30,7 @@ class ControllerFwFeature(
     private val adapter: () -> BluetoothAdapter?,
 ) : FeatureSpec {
     override val id = FeatureId.CONTROLLER_FW
+    override val recipeVersion = 2
     override val watches = listOf<Watch>(BluetoothWatch)
 
     private val profileFile = profile.file(moduleDir, "controller-fw.json")
@@ -88,9 +90,10 @@ class ControllerFwFeature(
             val nvStockBytes = nvStock.readBytes()
             val merged = runCatching { p.mergeNvm(nvStockBytes, nvBytes, reference ?: nvStockBytes) }
                 .getOrElse { throw Unsupported("$t: ${it.message ?: "NVM mismatch"}") }
+            val tuned = QualcommNvm.tuneQhsIso(merged)
             val nvLabel = Sys.label(nvStock)
-            val nvOut = writePayload(outDir, t.substringAfterLast('/'), merged, nvLabel)
-            mounts += FeatureMount(t, Sys.sha256(nvStockBytes), nvOut.path, Sys.sha256(merged), nvLabel)
+            val nvOut = writePayload(outDir, t.substringAfterLast('/'), tuned, nvLabel)
+            mounts += FeatureMount(t, Sys.sha256(nvStockBytes), nvOut.path, Sys.sha256(tuned), nvLabel)
         }
         if (mounts.size < 2) throw Unsupported("no mergeable board NVM found for ${p.socValue}")
         return mounts

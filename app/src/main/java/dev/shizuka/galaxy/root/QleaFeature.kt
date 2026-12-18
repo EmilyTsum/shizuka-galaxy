@@ -40,6 +40,7 @@ class QleaFeature(
     private val log: (String) -> Unit = {},
 ) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.QLEA
+    override val recipeVersion = 2
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
@@ -255,6 +256,9 @@ class QleaFeature(
     }
 
     override val restartPlan = RestartPlan(services = setOf(halService), bluetooth = true)
+
+    override fun refreshRestartPlan(fromRecipeVersion: Int): RestartPlan =
+        if (fromRecipeVersion == 1) RestartPlan(bluetooth = true) else restartPlan
 
     override fun whileBluetoothOff(on: Boolean) {
         if (on) {

@@ -71,6 +71,8 @@ commands:
   feature    list features and their state
   feature <name> on|off [--trial-seconds <60-900>]
              apply (first time: as a trial) or remove a feature; restarts audio
+  feature refresh [name] [--force]
+             rebuild and swap mounts for features whose patch recipe changed
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
   qlea priority <48k|96k|lc3_ll|lc3>
              set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
@@ -272,6 +274,7 @@ developer:
             val state = when {
                 phase == "trial" -> "trial, ${x.optLong("trial_remaining_s")} s left (shizuka trial confirm)"
                 phase == "on" && x.optBoolean("pending_apply") -> "on, not applied since the phone started (shizuka apply)"
+                phase == "on" && x.optBoolean("stale") -> "on, update available (shizuka feature refresh)"
                 phase == "on" -> "on"
                 !x.optBoolean("available") -> "unavailable: ${x.optStringOrNull("unsupported_reason").orEmpty()}"
                 else -> "off"
@@ -306,6 +309,24 @@ developer:
             }
             if (json) println(f.toString()) else printFeatures(f)
             return 0
+        }
+        if (args[0] == "refresh") {
+            val rest = args.drop(1)
+            val force = "--force" in rest
+            val positional = rest.filter { it != "--force" }
+            if (positional.size > 1 || positional.any { it.startsWith("-") }) {
+                System.err.println("usage: shizuka feature refresh [name] [--force]")
+                return 64
+            }
+            val body = JSONObject().put("op", "refresh").put("force", force)
+            positional.singleOrNull()?.let { raw ->
+                val id = FeatureId.parse(raw) ?: run {
+                    System.err.println("shizuka: unknown feature '$raw' (${FeatureId.entries.joinToString { it.key }})")
+                    return 64
+                }
+                body.put("feature", id.key)
+            }
+            return request(body, json)
         }
         val id = FeatureId.parse(args[0]) ?: run {
             System.err.println("shizuka: unknown feature '${args[0]}' (${FeatureId.entries.joinToString { it.key }})")

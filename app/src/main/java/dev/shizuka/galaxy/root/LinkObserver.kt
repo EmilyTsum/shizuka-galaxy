@@ -260,7 +260,8 @@ class LinkObserver(
             val st = stats.qlea.state ?: return null
             val ll = stats.qlea.lossless ?: return null
             val prof = stats.qlea.profile?.let { " ($it)" } ?: ""
-            return "qlea $st$prof -> ${if (ll) "Lossless" else "Lossy"}"
+            val qhs = stats.qlea.qhsLevel?.let { " qhs=$it" } ?: ""
+            return "qlea $st$prof$qhs -> ${if (ll) "Lossless" else "Lossy"}"
         }
         val ll = stats.lossless ?: return null
         val lv = stats.level ?: return null

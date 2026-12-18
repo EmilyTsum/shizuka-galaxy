@@ -47,6 +47,9 @@ object BluetoothWatch : Watch {
 interface FeatureSpec {
     val id: FeatureId
 
+    /** Bump whenever this feature's on-device patch recipe changes so existing payloads are marked stale. */
+    val recipeVersion: Int get() = 1
+
     val watches: List<Watch>
 
     /** Null when this device's stock files can be patched, else why not. Cheap enough to call at start. */
@@ -66,6 +69,9 @@ interface FeatureSpec {
 
     /** What must restart to load the files after they were mounted or unmounted (see [Restarts]). */
     val restartPlan: RestartPlan
+
+    /** Restart plan needed when refreshing from [fromRecipeVersion]; defaults to [restartPlan]. */
+    fun refreshRestartPlan(fromRecipeVersion: Int): RestartPlan = restartPlan
 
     /** Runs with Bluetooth off during that restart, [on] when the files were mounted (e.g. setting properties). */
     fun whileBluetoothOff(on: Boolean) {}

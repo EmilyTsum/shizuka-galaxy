@@ -68,20 +68,23 @@ class CoreStabilityTest {
     @Test
     fun qleaSettingsAuto5OmitsForceQhsWhileLocksKeepIt() {
         val auto5Cfg = QleaQuality.AUTO5.configText()
-        assertTrue(auto5Cfg.contains("global_settings.max_qhs = 5"))
+        assertTrue(auto5Cfg.contains("global_settings.dynamic_ft=0"))
+        assertTrue(auto5Cfg.contains("global_settings.max_qhs=5"))
         assertFalse(auto5Cfg.contains("force_qhs"))
         assertFalse(auto5Cfg.contains("min_qhs"))
         assertNull(QleaQuality.AUTO5.startQhs)
 
         val auto6Cfg = QleaQuality.AUTO6.configText()
-        assertTrue(auto6Cfg.contains("global_settings.max_qhs = 6"))
+        assertTrue(auto6Cfg.contains("global_settings.dynamic_ft=0"))
+        assertTrue(auto6Cfg.contains("global_settings.max_qhs=6"))
         assertFalse(auto6Cfg.contains("force_qhs"))
 
         for (locked in listOf(QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             val cfg = locked.configText()
-            assertTrue(cfg.contains("global_settings.min_qhs = ${locked.minQhs}"))
-            assertTrue(cfg.contains("global_settings.max_qhs = ${locked.maxQhs}"))
-            assertTrue(cfg.contains("global_settings.force_qhs = ${locked.startQhs}"))
+            assertTrue(cfg.contains("global_settings.dynamic_ft=0"))
+            assertTrue(cfg.contains("global_settings.min_qhs=${locked.minQhs}"))
+            assertTrue(cfg.contains("global_settings.max_qhs=${locked.maxQhs}"))
+            assertTrue(cfg.contains("global_settings.force_qhs=${locked.startQhs}"))
         }
 
         val parsed = QleaSettings.parse(JSONObject().put("priority", JSONObject.NULL).put("quality", JSONObject.NULL))

@@ -82,6 +82,8 @@ data class FeatureRecord(
     val note: String? = null,
     /** When [note] was written (wall clock, ms). */
     val noteMs: Long = 0,
+    /** Matches FeatureSpec.recipeVersion when [mounts] were built; missing in older files defaults to 1. */
+    val recipeVersion: Int = 1,
 ) {
     /** Identifies exactly what is mounted: all payload hashes, in target order. */
     val digest: String get() = digestOf(mounts)
@@ -93,6 +95,7 @@ data class FeatureRecord(
         .put("trial_deadline_ms", trialDeadlineMs)
         .put("note", note ?: JSONObject.NULL)
         .put("note_ms", noteMs)
+        .put("recipe_version", recipeVersion)
 
     companion object {
         fun digestOf(mounts: List<FeatureMount>) =
@@ -107,6 +110,7 @@ data class FeatureRecord(
             trialDeadlineMs = j.optLong("trial_deadline_ms"),
             note = j.optStringOrNull("note"),
             noteMs = j.optLong("note_ms"),
+            recipeVersion = j.optInt("recipe_version", 1),
         )
     }
 }

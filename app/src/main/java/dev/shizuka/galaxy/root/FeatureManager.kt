@@ -54,6 +54,24 @@ class FeatureManager(
         /** Left by older versions' boot-time mounting. */
         private val OLD_BOOT_FILES = listOf("boot-guard", "boot-skipped").map { File(Paths.STATE_DIR, it) }
         private const val NOT_LOADED = "the restarted processes did not load the patched files"
+
+        /**
+         * Exclusive mounts (filtered to the namespaces [plan] will restart) that must be unmounted
+         * before [FeatureSpec.rebuild] so specs like [AptxFeature] see clean stock targets.
+         */
+        internal fun mountsToUnmountForReconfigure(
+            oldExclusive: List<FeatureMount>,
+            plan: RestartPlan,
+        ): List<FeatureMount> {
+            val unmountInit = plan.services.isNotEmpty() || plan.controller
+            val unmountZygote = plan.bluetooth
+            return oldExclusive.mapNotNull { m ->
+                val ns = m.namespaces.filter {
+                    (it == FeatureMount.INIT && unmountInit) || (it == FeatureMount.ZYGOTE && unmountZygote)
+                }
+                if (ns.isEmpty()) null else m.copy(namespaces = ns)
+            }
+        }
     }
 
     /** One shared target composed from its contributors' layers; [mountsByFeature] is each one's record entry. */
@@ -81,6 +99,13 @@ class FeatureManager(
     private val startedElapsed = monoClock()
 
     private fun record(id: FeatureId) = records[id] ?: FeatureRecord()
+
+    /** True when an ON feature's stored mounts were built with a different recipe version than its current spec. */
+    private fun isStale(id: FeatureId): Boolean {
+        val spec = specs[id] ?: return false
+        val r = record(id)
+        return r.phase == Phase.ON && r.recipeVersion != spec.recipeVersion
+    }
 
     /** Turns [id] off with [note] (why, or null when the user asked), retaining any [remainingMounts] that could not be unmounted. */
     private fun setOff(id: FeatureId, note: String?, remainingMounts: List<FeatureMount> = emptyList()) {
@@ -116,7 +141,8 @@ class FeatureManager(
             if (r.phase == Phase.OFF) continue
             if (r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }) {
                 specs[id]?.let { watchAll(it) }
-                log("${id.key}: ${r.phase.name.lowercase(Locale.ROOT)} and mounted")
+                val staleNote = specs[id]?.takeIf { isStale(id) }?.let { " (stale recipe v${r.recipeVersion} -> v${it.recipeVersion})" }.orEmpty()
+                log("${id.key}: ${r.phase.name.lowercase(Locale.ROOT)} and mounted$staleNote")
                 if (r.phase == Phase.TRIAL) {
                     val remaining = (r.trialDeadlineMs - clock()).coerceAtLeast(0L)
                     trialDeadlinesMono[id] = monoClock() + remaining
@@ -417,6 +443,11 @@ class FeatureManager(
             if (ids.isNotEmpty()) runCatching { AppBridge.applyResult(r.optBoolean("ok"), r.optString("message")) }
             return r
         }
+        if (op == "refresh") {
+            val raw = req.optString("feature").trim()
+            val target = if (raw.isEmpty()) null else FeatureId.parse(raw) ?: return fail("unknown feature '$raw'")
+            return refresh(target, req.optBoolean("force", false))
+        }
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
         val phase = record(id).phase
         return when (op) {
@@ -437,9 +468,9 @@ class FeatureManager(
         return apply(id, spec, trialSeconds)
     }
 
-    /** Payloads from an earlier apply that still fit the current stock files and mount namespaces. */
-    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>): Boolean =
-        mounts.isNotEmpty() && mounts.all { m ->
+    /** Payloads from an earlier apply that still fit the current stock files, mount namespaces, and recipe version. */
+    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>, recipeVersion: Int): Boolean =
+        recipeVersion == spec.recipeVersion && mounts.isNotEmpty() && mounts.all { m ->
             val f = File(m.payload)
             f.isFile && (spec.namespacesOf(m.target)?.let { it == m.namespaces } ?: true) && runCatching {
                 Sys.sha256(f) == m.payloadSha256 && (payloadIn(1, m) || Sys.sha256(Sys.initView(m.target)) == m.stockSha256)
@@ -447,12 +478,17 @@ class FeatureManager(
         }
 
     /** The feature's own (not shared) payloads: [previous] ones if still mounted or usable, else built anew. */
-    private fun exclusivePayloads(id: FeatureId, spec: FeatureSpec, previous: List<FeatureMount>): Pair<List<FeatureMount>, Boolean> {
+    private fun exclusivePayloads(
+        id: FeatureId,
+        spec: FeatureSpec,
+        previous: List<FeatureMount>,
+        recipeVersion: Int = spec.recipeVersion,
+    ): Pair<List<FeatureMount>, Boolean> {
         val reuse = exclusive(id, previous)
-        val mounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
+        val mounted = recipeVersion == spec.recipeVersion && reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
         return when {
             mounted -> reuse to true
-            reusable(spec, reuse) -> reuse to false
+            reusable(spec, reuse, recipeVersion) -> reuse to false
             else -> spec.build(File(PAYLOAD_DIR, id.key)) to false
         }
     }
@@ -506,7 +542,8 @@ class FeatureManager(
         val trial = digest !in record(id).confirmed
         val deadline = if (trial) clock() + trialSeconds * 1000L else 0L
         if (trial) trialDeadlinesMono[id] = monoClock() + trialSeconds * 1000L else trialDeadlinesMono.remove(id)
-        records[id] = record(id).copy(phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline, note = null, noteMs = 0)
+        records[id] = record(id).copy(phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline,
+            note = null, noteMs = 0, recipeVersion = spec.recipeVersion)
         trialCrashes.remove(id)
         if (id == FeatureId.CONTROLLER_FW) clearSupersededQhsNote()
         save()
@@ -532,8 +569,8 @@ class FeatureManager(
         val newExclusive: List<FeatureMount>
         val composed: Map<String, ComposedTarget?>
         try {
-            // Files read only at service start can be rebuilt in place only if the service restarts.
-            if (plan.services.isNotEmpty()) unmountAll(oldExclusive.filter { FeatureMount.INIT in it.namespaces })
+            // Unmount namespaces that [plan] will restart so specs (e.g. aptx Bluetooth.apk in zygote) see stock files.
+            unmountAll(mountsToUnmountForReconfigure(oldExclusive, plan))
             newExclusive = spec.rebuild(File(PAYLOAD_DIR, id.key), oldExclusive, plan)
             composed = compose(sharedTargets, active)
         } catch (e: Exception) {
@@ -563,10 +600,43 @@ class FeatureManager(
         val newMounts = newExclusive + shared(id, record(id).mounts)
         val digest = FeatureRecord.digestOf(newMounts)
         // A confirmed feature stays confirmed with its new settings.
-        records[id] = record(id).copy(mounts = newMounts, confirmed = if (r.phase == Phase.ON) r.confirmed + digest else r.confirmed)
+        records[id] = record(id).copy(mounts = newMounts, confirmed = if (r.phase == Phase.ON) r.confirmed + digest else r.confirmed,
+            recipeVersion = spec.recipeVersion)
         save()
         log("${id.key}: reconfigured, payload ${digest.take(16)}")
         return ok("${id.key} updated")
+    }
+
+    /**
+     * Rebuilds and swaps mounts for stale (or forced) ON features so APK recipe updates take effect
+     * without touching unchanged features.
+     */
+    fun refresh(id: FeatureId? = null, force: Boolean = false): JSONObject {
+        if (id != null) {
+            val r = record(id)
+            if (r.phase == Phase.OFF) return ok("${id.key} is off")
+            if (id in pendingApply) return applyPending(listOf(id))
+            if (r.phase != Phase.ON) return fail("${id.key} is in a trial; confirm or roll back first")
+            val spec = specs[id] ?: return fail("${id.key} is not available on this device")
+            if (!force && !isStale(id)) return ok("${id.key} is already up to date")
+            return reconfigure(id, spec.refreshRestartPlan(r.recipeVersion))
+        }
+        val targets = FeatureId.entries.filter { fid ->
+            val r = record(fid)
+            r.phase == Phase.ON && specs.containsKey(fid) && (force || isStale(fid))
+        }
+        if (targets.isEmpty()) return ok("all features are up to date")
+        val updated = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (fid in targets) {
+            val res = refresh(fid, force)
+            if (res.optBoolean("ok")) updated += fid.key else failed += "${fid.key} (${res.optString("message")})"
+        }
+        val message = listOfNotNull(
+            updated.takeIf { it.isNotEmpty() }?.let { "refreshed: ${it.joinToString()}" },
+            failed.takeIf { it.isNotEmpty() }?.let { "failed: ${it.joinToString()}" },
+        ).joinToString("; ")
+        return Requests.reply(failed.isEmpty(), message)
     }
 
     /**
@@ -591,7 +661,10 @@ class FeatureManager(
                 unsupportedReason != null -> drop(id, "not supported: $unsupportedReason")
                 // Not ready (e.g. Bluetooth off): stays waiting.
                 notReadyReason != null -> failed += "${id.key} ($notReadyReason)"
-                else -> runCatching { built[id] = exclusivePayloads(id, spec, record(id).mounts).first }.onFailure { drop(id, "${it.message}") }
+                else -> runCatching {
+                    val r = record(id)
+                    built[id] = exclusivePayloads(id, spec, r.mounts, r.recipeVersion).first
+                }.onFailure { drop(id, "${it.message}") }
             }
         }
         val activeBefore = activeMountedIds()
@@ -601,12 +674,15 @@ class FeatureManager(
             runCatching { buildSharedTarget(t, activeBefore + built.keys) }.onFailure { log("shared target $t build failed: ${it.message}") }.getOrNull()
         }
         val mounted = mutableListOf<FeatureId>()
+        val upgrading = mutableSetOf<FeatureId>()
         for ((id, ex) in built) {
             val full = ex + sharedTargetsOf(id).mapNotNull { preview[it]?.mountsByFeature?.get(id) }
             try {
-                if (FeatureRecord.digestOf(full) !in record(id).confirmed) {
+                val isUpgrade = isStale(id)
+                if (!isUpgrade && FeatureRecord.digestOf(full) !in record(id).confirmed) {
                     throw Unsupported("the patched files changed since they were confirmed; turn it off and on again")
                 }
+                if (isUpgrade) upgrading += id
                 mountAll(ex)
                 mounted += id
             } catch (e: Exception) {
@@ -634,7 +710,9 @@ class FeatureManager(
             val spec = specs.getValue(id)
             val mounts = built.getValue(id) + shared(id, record(id).mounts)
             if (restartError == null && runCatching { spec.isLive(mounts) }.getOrDefault(false)) {
-                records[id] = record(id).copy(mounts = mounts, note = null, noteMs = 0)
+                val r = record(id)
+                val confirmed = if (id in upgrading) r.confirmed + FeatureRecord.digestOf(mounts) else r.confirmed
+                records[id] = r.copy(mounts = mounts, confirmed = confirmed, note = null, noteMs = 0, recipeVersion = spec.recipeVersion)
                 applied += id.key
             } else {
                 unmountAll(built.getValue(id))
@@ -762,6 +840,8 @@ class FeatureManager(
                 .put("trial_remaining_s", remainingS ?: JSONObject.NULL)
                 .put("payload", if (r.phase == Phase.OFF) JSONObject.NULL else r.digest.take(16))
                 .put("pending_apply", id in pendingApply)
+                .put("stale", isStale(id))
+                .put("recipe_version", r.recipeVersion)
                 .put("confirmed_before", r.confirmed.isNotEmpty())
                 .put("note", r.note ?: JSONObject.NULL)
                 .put("note_ms", if (r.note != null) r.noteMs else JSONObject.NULL))

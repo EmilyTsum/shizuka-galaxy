@@ -97,9 +97,9 @@ class QleaProfile(
         )
         val qosEntries = listOf(
             JSONObject()
-                .put("name", QOS_R10_L74)
-                .put("retransmission_number", 10)
-                .put("max_transport_latency", 74),
+                .put("name", QOS_R15_L110)
+                .put("retransmission_number", 15)
+                .put("max_transport_latency", 110),
             JSONObject()
                 .put("name", QOS_R3_L8)
                 .put("target_latency", "LOW")
@@ -117,8 +117,8 @@ class QleaProfile(
                 .put("max_transport_latency", 6),
         )
         val configEntries = listOf(
-            qleaSetConfig(CFG_48, CODEC_48, QOS_R10_L74),
-            qleaSetConfig(CFG_96, CODEC_96, QOS_R10_L74),
+            qleaSetConfig(CFG_48, CODEC_48, QOS_R15_L110),
+            qleaSetConfig(CFG_96, CODEC_96, QOS_R15_L110),
             qleaSetConfig(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
             qleaSetConfig(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
         )
@@ -215,7 +215,7 @@ class QleaProfile(
         const val CODEC_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48"
         const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
         const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
-        const val QOS_R10_L74 = "VND_QoS_Config_R10_L74"
+        const val QOS_R15_L110 = "VND_QoS_Config_R15_L110"
         const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
         const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
         const val QOS_R2_L6 = "VND_QoS_Config_R2_L6"
