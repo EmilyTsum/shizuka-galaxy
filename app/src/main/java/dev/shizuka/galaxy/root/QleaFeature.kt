@@ -309,7 +309,13 @@ class QleaFeature(
         }
     }
 
+    enum class QhsHciResult { SENT, ALREADY_SENT, FAILED }
+
     @Volatile private var lastQhsSentBtPid: Int? = null
+
+    fun resetQhsHciCache() {
+        lastQhsSentBtPid = null
+    }
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val hal = Sys.servicePid(halService) ?: return false
@@ -359,6 +365,16 @@ class QleaFeature(
         if (!tmp.renameTo(dst)) throw IOException("rename failed: ${dst.path}")
     }
 
+    /** Rewrites /data/vendor/audio_dsp/aptxble-config.cfg only when missing or different from [quality]. */
+    fun syncDspConfigIfNeeded(quality: QleaQuality) {
+        val q = qlea ?: return
+        val dst = File(q.dspConfigPath)
+        val expected = quality.configText()
+        if (dst.isFile && runCatching { dst.readText() }.getOrNull() == expected) return
+        writeDspConfig(quality)
+        log("qlea: synced aptxble-config.cfg to ${quality.key}")
+    }
+
     /** Removes /data/vendor/audio_dsp/aptxble-config.cfg if Shizuka created it. */
     fun removeDspConfig() {
         val q = qlea ?: return
@@ -369,10 +385,10 @@ class QleaFeature(
     }
 
     /** Sends BTM_ConfigQHS (OCF 0x51: 01 00/01/02 03) before LE connection so QHS 5/6 is enabled. */
-    fun sendQhsEnableHci(btAdapter: BluetoothAdapter, btPid: Int? = Sys.bluetoothPid(), force: Boolean = false): Boolean {
-        val q = qlea ?: return false
-        if (!btAdapter.isEnabled) return false
-        if (!force && btPid != null && btPid == lastQhsSentBtPid) return false
+    fun sendQhsEnableHci(btAdapter: BluetoothAdapter, btPid: Int? = Sys.bluetoothPid(), force: Boolean = false): QhsHciResult {
+        val q = qlea ?: return QhsHciResult.FAILED
+        if (!btAdapter.isEnabled) return QhsHciResult.FAILED
+        if (!force && btPid != null && btPid == lastQhsSentBtPid) return QhsHciResult.ALREADY_SENT
         var allOk = true
         for (cmd in q.qhsHciCommands) {
             var lastErr: Throwable? = null
@@ -398,8 +414,9 @@ class QleaFeature(
         if (allOk) {
             if (btPid != null) lastQhsSentBtPid = btPid
             log("qlea: sent QHS enable HCI (fc51 01 00/01/02 03)")
+            return QhsHciResult.SENT
         }
-        return allOk
+        return QhsHciResult.FAILED
     }
 
     companion object {

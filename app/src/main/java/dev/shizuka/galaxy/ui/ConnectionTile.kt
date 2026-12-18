@@ -24,6 +24,7 @@ class ConnectionTile : TileService() {
         val codec: String,
         val pending: Boolean = false,
         val failed: Boolean = false,
+        val target: String? = null,
     )
 
     private val io = Executors.newSingleThreadExecutor()
@@ -44,12 +45,13 @@ class ConnectionTile : TileService() {
         val now = last ?: return
         if (switching || now.pending) return
         switching = true
-        show(now)
+        val target = if (now.le) "a2dp" else "le"
+        show(State(now.address, now.le, now.codec, pending = true, target = target))
         io.execute {
             var result: Result<JSONObject>? = null
             var s: State? = null
             try {
-                result = runCatching { RootShell.shizukaJson("qlea", "transport", if (now.le) "a2dp" else "le", now.address) }
+                result = runCatching { RootShell.shizukaJson("qlea", "transport", target, now.address) }
                 // The earbuds disconnect and come back on the other transport: wait for that (about 15 s at most).
                 s = read()
                 if (result.isSuccess) {
@@ -96,7 +98,11 @@ class ConnectionTile : TileService() {
             else -> Tile.STATE_INACTIVE
         }
         tile.subtitle = when {
-            switching || s?.pending == true -> getString(R.string.mode_switching)
+            switching || s?.pending == true -> when (s?.target) {
+                "le" -> getString(R.string.mode_switching_to, getString(R.string.connection_le))
+                "a2dp" -> getString(R.string.mode_switching_to, getString(R.string.connection_a2dp))
+                else -> getString(R.string.mode_switching)
+            }
             s == null -> getString(R.string.tile_no_device)
             else -> s.codec
         }
@@ -115,36 +121,40 @@ class ConnectionTile : TileService() {
         val tsState = ts?.stringOrNull("state")
         val tsPending = tsState == "pending"
         val tsFailed = tsState == "failed"
+        val tsTarget = ts?.stringOrNull("target")
 
         h.optJSONObject("device")?.let { d ->
             val addr = d.stringOrNull("address") ?: return@let
             val codec = CodecLabels.name(this, d.optInt("codec_type", -1), d.optLong("codec_specific1"))
             val rate = d.optInt("sample_rate_hz").takeIf { it > 0 }?.let { " · ${CodecLabels.khz(it)} kHz" }.orEmpty()
-            return State(addr, le = false, codec = codec + rate, pending = tsPending)
+            return State(addr, le = false, codec = codec + rate, pending = tsPending, target = tsTarget.takeIf { tsPending })
         }
         val qlea = h.optJSONObject("qlea")
         qlea?.optJSONObject("le_device")?.let { le ->
             val addr = le.stringOrNull("address") ?: return@let
-            val priority = qlea.stringOrNull("priority")
-            val linkRate = h.optJSONObject("link")?.takeIf { it.optBoolean("active") }
-                ?.optJSONObject("qlea")?.optInt("sample_rate_hz")?.takeIf { it > 0 }
-            val codec = when (priority) {
-                "lc3_ll" -> "LC3 Low Latency"
-                "lc3" -> "LC3"
-                else -> {
-                    val hz = linkRate ?: if (priority == "96k") 96000 else 48000
-                    "aptX Adaptive LE · ${CodecLabels.khz(hz)} kHz"
-                }
+            val priority = qlea.stringOrNull("priority") ?: "48k"
+            val activeLink = h.optJSONObject("link")?.takeIf { it.optBoolean("active") }
+            val linkRate = activeLink?.optJSONObject("qlea")?.optInt("sample_rate_hz")?.takeIf { it > 0 }
+            val codec = when {
+                activeLink != null && linkRate != null -> getString(
+                    if (activeLink.optBoolean("lossless")) R.string.now_qlea_lossless else R.string.now_qlea,
+                    CodecLabels.khz(linkRate),
+                )
+                priority == "lc3_ll" -> getString(R.string.now_le_lc3_ll)
+                priority == "lc3" -> getString(R.string.now_le_lc3)
+                activeLink != null -> getString(R.string.now_le_audio)
+                priority == "96k" -> getString(R.string.now_qlea, CodecLabels.khz(96000))
+                else -> getString(R.string.now_qlea_lossless, CodecLabels.khz(48000))
             }
-            return State(addr, le = true, codec = codec, pending = tsPending)
+            return State(addr, le = true, codec = codec, pending = tsPending, target = tsTarget.takeIf { tsPending })
         }
         if (tsPending || tsFailed) {
             val prev = last
             val addr = ts?.stringOrNull("address") ?: prev?.address ?: return null
-            val targetLe = ts?.stringOrNull("target") == "le"
+            val targetLe = tsTarget == "le"
             val leNow = prev?.le ?: !targetLe
             if (tsPending) {
-                return State(addr, le = leNow, codec = getString(R.string.mode_switching), pending = true)
+                return State(addr, le = leNow, codec = getString(R.string.mode_switching), pending = true, target = tsTarget)
             }
             val err = ts?.stringOrNull("error")?.let { FeatureLabels.humanize(this, it) }
             val subtitle = err ?: getString(R.string.transport_switch_failed_short)

@@ -119,6 +119,8 @@ object HelperMain {
     private var qhsHciNextRetryMs = 0L
     private const val QHS_HCI_MAX_ATTEMPTS = 5
     private const val QHS_HCI_RETRY_MS = 5_000L
+    private val lastStreamRestartMs = mutableMapOf<String, Long>()
+    private const val STREAM_RESTART_COOLDOWN_MS = 1_500L
     @Volatile private var lastCodec: ActiveCodec? = null
     @Volatile private var lastLeDevice: Pair<String, String?>? = null
     @Volatile private var statusSnapshot = StatusSnapshot()
@@ -194,6 +196,10 @@ object HelperMain {
         // Never call BluetoothBridge.connect() from link-rssi thread: read bridge?.adapter only.
         link = LinkObserver(moduleDir, ::log, ControllerRssi { bridge?.adapter })
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
+        if (features.isFeatureActive(FeatureId.QLEA)) {
+            runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality) }
+                .onFailure { log("qlea: startup aptxble-config.cfg sync failed: ${it.message}") }
+        }
         handler.post(::tick)
         Looper.loop()
     }
@@ -525,6 +531,7 @@ object HelperMain {
         val btPid = Sys.bluetoothPid()
         if (btPid == null || !b.adapter.isEnabled) {
             lastQhsHciBtPid = null
+            qleaFeature.resetQhsHciCache()
             qhsHciAttemptBtPid = null
             qhsHciAttempts = 0
             qhsHciNextRetryMs = 0L
@@ -540,27 +547,44 @@ object HelperMain {
         if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS || now < qhsHciNextRetryMs) return
         qhsHciAttempts++
         val preConnectedLe = runCatching { b.activeLeAudioDevice()?.first }.getOrNull()
-        val sent = runCatching { qleaFeature.sendQhsEnableHci(b.adapter, btPid = btPid) }
+        val result = runCatching { qleaFeature.sendQhsEnableHci(b.adapter, btPid = btPid) }
             .onFailure { log("qlea: QHS HCI enable failed: ${it.message}") }
-            .getOrDefault(false)
-        if (!sent) {
-            qhsHciNextRetryMs = now + QHS_HCI_RETRY_MS
-            if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS) {
-                log("qlea: QHS HCI enable gave up after $QHS_HCI_MAX_ATTEMPTS attempts for btPid=$btPid")
+            .getOrDefault(QleaFeature.QhsHciResult.FAILED)
+        when (result) {
+            QleaFeature.QhsHciResult.FAILED -> {
+                qhsHciNextRetryMs = now + QHS_HCI_RETRY_MS
+                if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS) {
+                    log("qlea: QHS HCI enable gave up after $QHS_HCI_MAX_ATTEMPTS attempts for btPid=$btPid")
+                }
+                return
             }
-            return
+            QleaFeature.QhsHciResult.ALREADY_SENT -> {
+                lastQhsHciBtPid = btPid
+                qhsHciAttempts = 0
+                qhsHciNextRetryMs = 0L
+                return
+            }
+            QleaFeature.QhsHciResult.SENT -> {
+                lastQhsHciBtPid = btPid
+                qhsHciAttempts = 0
+                qhsHciNextRetryMs = 0L
+            }
         }
-        lastQhsHciBtPid = btPid
-        qhsHciAttempts = 0
-        qhsHciNextRetryMs = 0L
         // If an LE Audio device auto-reconnected before QHS HCI was sent, its ACL handle
         // does not have QHS enabled; cycle the LE profile once so CIS establishment succeeds.
         if (preConnectedLe != null && StreamRestart.phoneState() == 0) {
             log("qlea: $preConnectedLe connected before QHS HCI; cycling LE Audio once")
+            val tsAtSchedule = transportSwitch?.startedAtMs
             if (b.disconnectLeAudio(preConnectedLe)) {
                 handler.postDelayed({
-                    runCatching { bridge?.connectLeAudio(preConnectedLe) }
-                        .onFailure { log("qlea: reconnect LE Audio failed: ${it.message}") }
+                    if (bridge?.adapter?.isEnabled == true && lastCodec == null &&
+                        transportSwitch?.target != "a2dp" && transportSwitch?.startedAtMs == tsAtSchedule
+                    ) {
+                        runCatching { bridge?.connectLeAudio(preConnectedLe) }
+                            .onFailure { log("qlea: reconnect LE Audio failed: ${it.message}") }
+                    } else {
+                        log("qlea: skipping delayed LE Audio reconnect for $preConnectedLe (state changed)")
+                    }
                 }, 2_500L)
             }
         }
@@ -608,24 +632,34 @@ object HelperMain {
         saveSettings(settings.withQlea(next))
         if (!features.isFeatureActive(FeatureId.QLEA)) {
             return ok("QLEA settings saved (priority ${next.priority.key}, quality ${next.quality.key}); they apply when QLEA is on")
+                .put("applied_now", false)
         }
-        if (next.priority != cur.priority) {
+        val priorityChanged = next.priority != cur.priority
+        if (priorityChanged) {
             val res = features.reconfigure(FeatureId.QLEA, RestartPlan(bluetooth = true))
             if (!res.optBoolean("ok")) {
                 saveSettings(settings.withQlea(cur))
+                runCatching { qleaFeature.writeDspConfig(cur.quality) }
                 return res
             }
         }
-        if (next.quality != cur.quality) {
+        if (next.quality != cur.quality && !priorityChanged) {
             runCatching { qleaFeature.writeDspConfig(next.quality) }
-                .onFailure { return fail("could not write aptxble-config.cfg: ${it.message}") }
+                .onFailure {
+                    saveSettings(settings.withQlea(cur))
+                    return fail("could not write aptxble-config.cfg: ${it.message}")
+                }
             log("qlea: aptxble-config.cfg set to ${next.quality.key}")
         }
         return when {
-            next.priority != cur.priority -> ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
+            priorityChanged -> ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
+                .put("applied_now", true)
             next.quality == cur.quality -> ok("QLEA settings unchanged")
+                .put("applied_now", false)
             restartLeStream("qlea: new quality during LE playback") -> ok("QLEA quality set to ${next.quality.key} (applied now)")
+                .put("applied_now", true)
             else -> ok("QLEA quality set to ${next.quality.key} (applies when playback starts)")
+                .put("applied_now", false)
         }
     }
 
@@ -641,6 +675,13 @@ object HelperMain {
             log("$why; in a call, not restarting")
             return false
         }
+        val now = Sys.elapsedMs()
+        val last = lastStreamRestartMs[key]
+        if (last != null && now - last < STREAM_RESTART_COOLDOWN_MS) {
+            log("$why; stream restart ($key) cooled down (${now - last} ms < $STREAM_RESTART_COOLDOWN_MS ms)")
+            return false
+        }
+        lastStreamRestartMs[key] = now
         val r = runCatching { StreamRestart.restart(key = key) }
         log("$why; stream restart " + r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
         return r.isSuccess

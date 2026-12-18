@@ -96,7 +96,8 @@ internal class StatusText(private val c: Context) {
         val rssi = if (q != null) ears(q, "rssi_dbm") { it.toInt().toString() }?.let { c.getString(R.string.link_rssi_ears, it) }
             else link.intOrNull("rssi_dbm")?.let { c.getString(R.string.link_rssi, it) }
         val kbps = link.longOrNull("bitrate_bps")?.let { c.getString(R.string.kbps, it / 1000) }
-        return listOfNotNull(rssi, kbps).joinToString(" · ").ifEmpty { c.getString(R.string.quality_reading) }
+        val asym = if (q?.optBoolean("lost_asymmetric") == true) c.getString(R.string.link_lost_asym_short) else null
+        return listOfNotNull(rssi, kbps, asym).joinToString(" · ").ifEmpty { c.getString(R.string.quality_reading) }
     }
 
     /** "L −44 / R −39" from the per-earbud IMCL reports, or null when neither reported [key]. */

@@ -67,7 +67,7 @@ internal object StatusHub {
         fun feature(key: String) = "feature-$key"
     }
 
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val io = Executors.newSingleThreadExecutor { Thread(it, "shizuka-requests").apply { isDaemon = true } }
     private val listeners = LinkedHashSet<Listener>()
     private lateinit var app: Context

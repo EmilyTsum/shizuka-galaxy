@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <linux/dma-buf.h>
 #include <poll.h>
 #include <signal.h>
@@ -185,8 +186,13 @@ static int qlea_relevant(const char *text, double time) {
         if (out) {
             out += 66;
             while (*out == ' ') ++out;
-            long bytes = strtol(out, NULL, 10);
-            if (bytes > 0 && bytes <= 8192) {
+            char *end = NULL;
+            errno = 0;
+            long bytes = strtol(out, &end, 10);
+            if (errno == 0 && end != out &&
+                (*end == '\0' || *end == ' ' || *end == '\t' || *end == '\n' ||
+                 *end == '\r' || *end == ',' || *end == '.') &&
+                bytes > 0 && bytes <= 8192) {
                 qlea_tx_bytes += (uint64_t)bytes * 2u;
                 qlea_tx_frames += 1U;
                 qlea_flush_tx(time, 0);
@@ -270,6 +276,8 @@ static unsigned long long process_start(int pid) {
     char *field = strrchr(text, ')');
     if (!field || field[1] != ' ') return 0;
     field += 2;
+    /* Treat zombie or dead processes as no longer running so recover() can reclaim their FARF file. */
+    if (*field == 'Z' || *field == 'X' || *field == 'x') return 0;
     for (int i = 0; i < 19; ++i) {
         field = strchr(field, ' ');
         if (!field) return 0;
@@ -330,7 +338,7 @@ static int recover(int dir, const char *boot) {
         int file = openat(dir, WATCHED, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (file >= 0) {
             struct stat identity;
-            int orphan = is_our_farf(file, &identity, 1);
+            int orphan = is_our_farf(file, &identity, 0);
             close(file);
             if (orphan && unlink_owned(dir, WATCHED, &identity)) result = -1;
         }
@@ -345,9 +353,10 @@ static int daemon_pid(void) {
     int found = -1;
     struct dirent *entry;
     while ((entry = readdir(proc))) {
-        char *end;
+        char *end = NULL;
+        errno = 0;
         long pid = strtol(entry->d_name, &end, 10);
-        if (*end || pid < 2) continue;
+        if (errno != 0 || end == entry->d_name || *end || pid < 2 || pid > INT_MAX) continue;
         char path[64], command[128];
         snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
         int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -374,9 +383,10 @@ static size_t rings(int pid, Ring *out, size_t capacity) {
     size_t count = 0;
     struct dirent *entry;
     while ((entry = readdir(fds))) {
-        char *end;
+        char *end = NULL;
+        errno = 0;
         long number = strtol(entry->d_name, &end, 10);
-        if (*end || number < 3) continue;
+        if (errno != 0 || end == entry->d_name || *end || number < 3 || number > INT_MAX) continue;
         struct stat info;
         snprintf(path, sizeof(path), "/proc/%d/fd/%ld", pid, number);
         if (stat(path, &info) || info.st_size != RING_SIZE) continue;
@@ -445,9 +455,10 @@ static int dma_sync(int fd, uint64_t flags) {
 }
 
 int main(int argc, char **argv) {
-    char *end;
+    char *end = NULL;
+    errno = 0;
     long seconds = argc == 2 ? strtol(argv[1], &end, 10) : 0;
-    if (argc != 2 || *end || seconds < 5 || seconds > 600 || getuid() != 0) {
+    if (argc != 2 || errno != 0 || end == argv[1] || *end || seconds < 5 || seconds > 600 || getuid() != 0) {
         fputs("usage: dsplog <seconds 5..600> (as root)\n", stderr);
         return 64;
     }
@@ -465,11 +476,35 @@ int main(int argc, char **argv) {
     int dir = open(DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     char boot[64];
     if (dir < 0 || boot_id(boot, sizeof(boot))) { perror("FARF directory"); return 66; }
-    recover(dir, boot);
-    struct stat existing;
-    if (!fstatat(dir, WATCHED, &existing, AT_SYMLINK_NOFOLLOW)) {
-        fputs("another FARF configuration is present\n", stderr);
-        return 65;
+    /*
+     * Reclaim any stale/orphaned Shizuka FARF file. If our own FARF file is
+     * briefly still present (e.g., a prior dsplog or its watchdog is finishing
+     * teardown), wait briefly before failing; never touch non-Shizuka FARF files.
+     */
+    for (int tries = 0; ; ++tries) {
+        recover(dir, boot);
+        struct stat existing;
+        if (fstatat(dir, WATCHED, &existing, AT_SYMLINK_NOFOLLOW)) {
+            if (errno == ENOENT) break;
+            perror("FARF check");
+            close(dir);
+            return 66;
+        }
+        int wf = openat(dir, WATCHED, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        int ours = 0;
+        if (wf >= 0) {
+            struct stat id;
+            ours = is_our_farf(wf, &id, 0);
+            close(wf);
+        } else if (errno == ENOENT) {
+            break;
+        }
+        if (!ours || tries >= 12 || stopped) {
+            fputs("another FARF configuration is present\n", stderr);
+            close(dir);
+            return 65;
+        }
+        pause_poll();
     }
     int pid = daemon_pid();
     int daemon = pid > 1 ? (int)syscall(SYS_pidfd_open, pid, 0) : -1;
@@ -594,6 +629,9 @@ int main(int argc, char **argv) {
             last = next;
             decoder.used = 0;
             decoder.skip = 1;
+            qlea_tx_bytes = 0;
+            qlea_tx_frames = 0;
+            qlea_tx_last = monotonic();
         }
         if (result) break;
         if (copied) {

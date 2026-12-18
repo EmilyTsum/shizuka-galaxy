@@ -7,6 +7,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.intOrNull
 import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.A2dpCodecs.ADAPTIVE
 import dev.shizuka.galaxy.ui.A2dpCodecs.HQ
@@ -231,7 +232,21 @@ internal class CodecFragment : ShizukaFragment() {
         leFormat.offer(listOf("48k" to getString(R.string.codec_le_48k), "96k" to getString(R.string.codec_le_96k)), priority)
         // What plays may be a fallback from what was picked.
         lePlaying.isVisible = n.streaming
-        lePlaying.summary = text.playing(n)
+        val link = n.link?.takeIf { it.optBoolean("active") }
+        val activeRate = link?.optJSONObject("qlea")?.intOrNull("sample_rate_hz")
+        val activeLossless = link?.optBoolean("lossless") == true
+        val fallbackNote = if (link == null) null else when {
+            n.leUsesAptx && activeRate == null -> getString(R.string.codec_le_fallback_lc3)
+            priority == "96k" && activeRate != null && activeRate != 96000 ->
+                getString(R.string.codec_le_fallback_rate, CodecLabels.khz(96000), CodecLabels.khz(activeRate))
+            priority == "48k" && activeRate != null && activeRate != 48000 ->
+                getString(R.string.codec_le_fallback_rate, CodecLabels.khz(48000), CodecLabels.khz(activeRate))
+            priority == "48k" && activeRate == 48000 && !activeLossless ->
+                getString(R.string.codec_le_fallback_lossy)
+            !n.leUsesAptx && activeRate != null -> getString(R.string.codec_le_fallback_aptx)
+            else -> null
+        }
+        lePlaying.summary = listOfNotNull(text.playing(n), fallbackNote).joinToString("\n")
     }
 
     private fun setLeGameMode(enabled: Boolean) {

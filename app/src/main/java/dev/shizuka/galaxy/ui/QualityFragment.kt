@@ -47,6 +47,8 @@ internal class QualityFragment : ShizukaFragment() {
     private val modeGen = mutableMapOf<String, Int>()
     /** The Classic lock mode of what plays now ("hq96", "hq48", "lossless"), marked on its slider. */
     private var lockModeNow: String? = null
+    private var lastAutoLeLevel = "5"
+    private var lastLockLeLevel = "5"
 
     override fun build() {
         text = StatusText(requireContext())
@@ -67,11 +69,13 @@ internal class QualityFragment : ShizukaFragment() {
 
         leCategory = category(R.string.section_levels_le)
         leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
-            // Switching between adapting and locked starts at QHS 5 either way.
-            setLeQuality(if (mode == "lock") "lock5" else "auto5")
+            if (Busy.LE_QUALITY in busy) return@choice
+            setLeQuality(if (mode == "lock") "lock$lastLockLeLevel" else "auto$lastAutoLeLevel")
         }
         leLevel = choice(leCategory, R.string.le_quality_ceiling) { level ->
+            if (Busy.LE_QUALITY in busy) return@choice
             val locked = now?.qlea?.stringOrNull("quality")?.startsWith("lock") == true
+            if (locked) lastLockLeLevel = level else lastAutoLeLevel = level
             setLeQuality((if (locked) "lock" else "auto") + level)
         }
         leFooter = footer(R.string.levels_footer_le)
@@ -206,7 +210,9 @@ internal class QualityFragment : ShizukaFragment() {
     private fun showLe(n: Now) {
         val key = n.qlea?.stringOrNull("quality") ?: "auto5"
         val locked = key.startsWith("lock")
-        val level = key.last().toString()
+        val level = key.removePrefix("lock").removePrefix("auto")
+        if (locked && level in setOf("3", "4", "5")) lastLockLeLevel = level
+        else if (!locked && level in setOf("5", "6")) lastAutoLeLevel = level
         val enabled = n.running && !StatusHub.leBusy
         val working = Busy.LE_QUALITY in busy
         leMode.isEnabled = enabled
@@ -227,6 +233,7 @@ internal class QualityFragment : ShizukaFragment() {
                 listOf("5" to R.string.le_qhs5_auto, "6" to R.string.le_qhs6_auto).map { it.first to getString(it.second) }
             },
             level,
+            summary = if (working) getString(R.string.mode_switching) else null,
         )
     }
 
@@ -234,7 +241,12 @@ internal class QualityFragment : ShizukaFragment() {
         if (key == now?.qlea?.stringOrNull("quality")) return
         val app = requireContext().applicationContext
         StatusHub.request(Busy.LE_QUALITY, "qlea", "quality", key) { answer ->
-            app.getString(if (answer.stringOrNull("message")?.contains("applied now") == true) R.string.le_quality_applied else R.string.le_quality_next)
+            val appliedNow = if (answer.has("applied_now")) {
+                answer.optBoolean("applied_now")
+            } else {
+                answer.stringOrNull("message")?.contains("applied now") == true
+            }
+            app.getString(if (appliedNow) R.string.le_quality_applied else R.string.le_quality_next)
         }
     }
 }

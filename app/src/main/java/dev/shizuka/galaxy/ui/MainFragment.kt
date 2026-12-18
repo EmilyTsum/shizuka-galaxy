@@ -90,27 +90,51 @@ internal class MainFragment : ShizukaFragment() {
         device.title = n.name ?: getString(R.string.now_device)
         device.summary = text.connection(n)
 
-        for (p in listOf(codecRow, qualityRow, signalRow)) p.isVisible = n.connected
+        val ts = n.transportSwitch
+        val tsState = ts?.stringOrNull("state")
+        val tsPending = tsState == "pending"
+        val tsFailed = tsState == "failed"
+
+        codecRow.isVisible = n.connected || tsPending || tsFailed
+        qualityRow.isVisible = n.connected
+        signalRow.isVisible = n.connected
         gameModeSwitch.isVisible = n.connected && n.leDev != null && n.qleaOn
         if (gameModeSwitch.isVisible) {
             StatusHub.rememberLeFormat(n.lePriority)
             val working = Busy.LE_PRIORITY in busy
-            gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy
+            gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy && !tsPending
             gameModeSwitch.isChecked = StatusHub.holdLeGameMode(n)
             gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         }
-        if (n.connected) {
+        val switchingLe = StatusHub.leBusy || tsPending
+        if (codecRow.isVisible) {
             val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
             codecRow.summary = when {
+                tsPending -> when (ts?.stringOrNull("target")) {
+                    "le" -> getString(R.string.mode_switching_to, getString(R.string.connection_le))
+                    "a2dp" -> getString(R.string.mode_switching_to, getString(R.string.connection_a2dp))
+                    else -> getString(R.string.mode_switching)
+                }
                 sw != null -> getString(R.string.mode_switching_to, A2dpCodecs.targetLabel(requireContext(), sw))
                 Busy.CODEC in busy || StatusHub.leBusy -> getString(R.string.mode_switching)
+                tsFailed -> {
+                    val err = ts?.stringOrNull("error")?.let { FeatureLabels.humanize(requireContext(), it) }
+                    if (err != null) getString(R.string.transport_switch_failed, err)
+                    else getString(R.string.transport_switch_failed_generic)
+                }
                 else -> text.playing(n)
             }
-            qualityRow.summary = listOfNotNull(
-                text.encoder(n),
-                if (n.dev != null) getString(R.string.quality_lock_line, text.classicLock(n)) else null,
-            ).joinToString("\n")
-            signalRow.summary = text.linkShort(n)
+        }
+        if (n.connected) {
+            qualityRow.summary = if (switchingLe) {
+                getString(R.string.mode_switching)
+            } else {
+                listOfNotNull(
+                    text.encoder(n),
+                    if (n.dev != null) getString(R.string.quality_lock_line, text.classicLock(n)) else null,
+                ).joinToString("\n")
+            }
+            signalRow.summary = if (switchingLe) getString(R.string.mode_switching) else text.linkShort(n)
         }
 
         featuresRow.isEnabled = true

@@ -69,11 +69,12 @@
     <string name="link_no_rssi">RSSI: イヤホンからの報告なし</string>
     <string name="link_graph_rssi">RSSI（dBm）</string>
     <string name="link_graph_bitrate">ビットレート（kbps）・破線は目標</string>
-    <string name="link_graph_bitrate_le">ビットレート（kbps）</string>
+    <string name="link_graph_bitrate_le">ビットレート（kbps）・破線は公称値</string>
     <string name="link_graph_lost">欠落パケット（毎秒・左右合計）</string>
     <string name="link_qhs">QHS %1$d</string>
     <string name="link_ears">左 %1$s / 右 %2$s</string>
     <string name="link_rssi_ears">RSSI %1$s dBm</string>
+    <string name="link_lost_asym_short">左右欠落偏り</string>
 
     <!-- 品質固定のレベル -->
     <string name="section_levels">品質固定</string>
@@ -88,7 +89,7 @@
     <string name="level_n">レベル %1$d</string>
     <string name="level_in_use">%1$s・使用中</string>
     <string name="levels_footer">このイヤホンのモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフは電波に合わせてエンコーダが自動で調整します。変更は再生中でもすぐに反映されます。</string>
-    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。再生中に変えると音が一瞬途切れます。固定すると電波が弱くなってもビットレートを下げないため、途切れることがあります。</string>
+    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。「電波に合わせて調整」は低めから始まり、電波状況に応じて自動で上下します。再生中に変えると音が一瞬途切れます。固定すると電波が弱くなってもビットレートを下げないため、途切れることがあります。</string>
     <string name="level_failed">レベルを保存できませんでした</string>
     <string name="le_quality_applied">反映しました</string>
     <string name="le_quality_next">次の再生から反映されます</string>
@@ -199,6 +200,10 @@
     <string name="codec_le_48k">48 kHz・Lossless（推奨）</string>
     <string name="codec_le_96k">96 kHz・HQ</string>
     <string name="codec_le_playing">再生中</string>
+    <string name="codec_le_fallback_lc3">フォールバック: aptX Adaptive LE でネゴシエーションされませんでした</string>
+    <string name="codec_le_fallback_rate">フォールバック: %1$s kHz を選択中ですが %2$s kHz で再生中</string>
+    <string name="codec_le_fallback_lossy">現在は非可逆（リンクのビットレートが Lossless 未満）</string>
+    <string name="codec_le_fallback_aptx">フォールバック: LC3 を選択中ですが aptX Adaptive LE で再生中</string>
     <string name="codec_le_footer">変更すると Bluetooth が再起動します。ゲームモードでは aptX の代わりに LC3 7.5 ms / 330 kbps の低遅延 QoS を使います。標準 LC3 は比較用です。</string>
     <string name="codec_none_title">イヤホンが接続されていません</string>
     <string name="codec_none_summary">タップして Bluetooth 設定を開く</string>
@@ -214,7 +219,7 @@
     <string name="le_quality_lock">固定</string>
     <string name="le_quality_ceiling">上限</string>
     <string name="le_quality_level">レベル</string>
-    <string name="le_qhs5_auto">QHS 5・1,740 kbps（推奨）</string>
+    <string name="le_qhs5_auto">QHS 5・最大 1,740 kbps（推奨）</string>
     <string name="le_qhs6_auto">QHS 6・最大 2.1 Mbps</string>
     <string name="le_qhs5_lock">QHS 5・Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4・Lossless 1,390 kbps</string>
@@ -230,15 +235,25 @@
     <string name="section_signal_graph">直近 20 秒</string>
     <string name="signal_rssi">電波の強さ（RSSI）</string>
     <string name="signal_bitrate">エンコーダ出力</string>
+    <string name="signal_bitrate_le">実効ビットレート</string>
     <string name="signal_target">エンコーダ目標</string>
+    <string name="signal_target_le">公称ビットレート</string>
+    <string name="signal_qhs">QHS</string>
+    <string name="signal_qhs_auto">QHS %1$d / 上限 %2$d</string>
+    <string name="signal_qhs_locked">QHS %1$d（固定）</string>
+    <string name="signal_qhs_cfg_auto">– / 上限 %1$d</string>
+    <string name="signal_qhs_cfg_locked">–（固定 %1$d）</string>
     <string name="signal_retransmit">再送率（長期）</string>
     <string name="signal_lost">欠落パケット</string>
+    <string name="signal_asym_lost_title">左右で欠落に偏りがあります</string>
+    <string name="signal_asym_lost_summary">片側のイヤホンで毎秒 %1$s 個多く欠落しています</string>
+    <string name="signal_asym_lost_summary_generic">片側のイヤホンで欠落が多くなっています</string>
     <string name="signal_wifi_title">2.4 GHz の Wi-Fi が動作中</string>
     <string name="signal_wifi_summary">Bluetooth と同じ帯域のため、途切れの原因になることがあります</string>
     <string name="signal_dbm">%1$s dBm</string>
     <string name="signal_kbps_payload">%1$d kbps・1 パケット %2$d バイト</string>
     <string name="signal_percent">%1$s%%</string>
-    <string name="signal_lost_value">毎秒 %1$s・累計 %2$d</string>
+    <string name="signal_lost_value">毎秒 %1$s・累計 %2$d（左右合計）</string>
     <string name="group_a2dp">A2DP（Classic）</string>
     <string name="group_controller">Bluetooth コントローラ</string>
     <string name="group_le">LE Audio</string>

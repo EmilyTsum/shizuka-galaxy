@@ -51,7 +51,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = text; alpha = 40; strokeWidth = dp(1f) }
     private val rssiLine = line(context.getColor(R.color.graph_rssi))
     private val bitrateLine = line(context.getColor(R.color.graph_bitrate))
-    private val lostLine = line(context.getColor(R.color.graph_rssi)).apply { alpha = 200 }
+    private val lostLine = line(context.getColor(R.color.notice_error)).apply { alpha = 215 }
     private val targetLine = line(text).apply { alpha = 140; strokeWidth = dp(1.5f); pathEffect = DashPathEffect(floatArrayOf(dp4, dp4), 0f) }
     private val drawPath = Path()
 

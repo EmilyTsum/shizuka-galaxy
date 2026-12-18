@@ -30,10 +30,10 @@ enum class QleaPriority(val key: String) {
  * The encoder state follows the QHS level (HQ3 … HQ6_LOSSLESS; Lossless at 48 kHz
  * from QHS 4). [minQhs] = [maxQhs] locks it, the LE counterpart of the quality lock.
  *
- * Checked on the SM-S931Z with the Air6 Pro: with no setting the encoder starts
- * at QHS 3 and climbs about one level per 10 s; `min_qhs = 5` starts it at
- * HQ5_LOSSLESS (1632 B) at once. QHS 6 (982 B PDUs) loses packets with the
- * Air6 Pro, so no lock at 6 is offered.
+ * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs = 5` with no
+ * `min_qhs` or `force_qhs`, so the encoder starts at QHS 3 and adapts cleanly up
+ * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. QHS 6 (982 B PDUs)
+ * loses packets with the Air6 Pro, so no lock at 6 is offered.
  */
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
     /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */

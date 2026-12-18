@@ -70,11 +70,12 @@
     <string name="link_no_rssi">RSSI: no report from the earbuds</string>
     <string name="link_graph_rssi">RSSI (dBm)</string>
     <string name="link_graph_bitrate">Bitrate (kbps) · dashed: target</string>
-    <string name="link_graph_bitrate_le">Bitrate (kbps)</string>
+    <string name="link_graph_bitrate_le">Bitrate (kbps) · dashed: nominal</string>
     <string name="link_graph_lost">Lost packets (per second, both earbuds)</string>
     <string name="link_qhs">QHS %1$d</string>
     <string name="link_ears">L %1$s / R %2$s</string>
     <string name="link_rssi_ears">RSSI %1$s dBm</string>
+    <string name="link_lost_asym_short">L/R loss uneven</string>
 
     <!-- Quality lock levels -->
     <string name="section_levels">Quality lock</string>
@@ -89,7 +90,7 @@
     <string name="level_n">Level %1$d</string>
     <string name="level_in_use">%1$s · in use</string>
     <string name="levels_footer">Per mode, for these earbuds. A higher level holds a higher bitrate (5 is the highest); Off lets the encoder adapt to the signal. Changes apply at once, also while playing.</string>
-    <string name="levels_footer_le">For all LE Audio earbuds. A change while playing restarts the stream for a moment. A lock keeps the bitrate even when the signal gets weak, which can cause dropouts.</string>
+    <string name="levels_footer_le">For all LE Audio earbuds. Adapt starts lower and ramps up or backs off automatically as the signal changes. A change while playing restarts the stream for a moment. A lock keeps the bitrate even when the signal gets weak, which can cause dropouts.</string>
     <string name="level_failed">Could not save the level</string>
     <string name="le_quality_applied">Applied</string>
     <string name="le_quality_next">Applies when playback starts</string>
@@ -200,6 +201,10 @@
     <string name="codec_le_48k">48 kHz · Lossless (recommended)</string>
     <string name="codec_le_96k">96 kHz · HQ</string>
     <string name="codec_le_playing">Playing now</string>
+    <string name="codec_le_fallback_lc3">Fallback: aptX Adaptive LE was not negotiated</string>
+    <string name="codec_le_fallback_rate">Fallback: %1$s kHz requested, playing %2$s kHz</string>
+    <string name="codec_le_fallback_lossy">Not lossless right now (link bitrate is below lossless)</string>
+    <string name="codec_le_fallback_aptx">Fallback: LC3 requested, playing aptX Adaptive LE</string>
     <string name="codec_le_footer">Each change restarts Bluetooth. Game mode uses LC3 7.5 ms / 330 kbps with low-latency QoS instead of aptX. Standard LC3 is for comparison.</string>
     <string name="codec_none_title">No earbuds connected</string>
     <string name="codec_none_summary">Tap to open Bluetooth settings</string>
@@ -215,7 +220,7 @@
     <string name="le_quality_lock">Lock</string>
     <string name="le_quality_ceiling">Up to</string>
     <string name="le_quality_level">Level</string>
-    <string name="le_qhs5_auto">QHS 5 · 1,740 kbps (recommended)</string>
+    <string name="le_qhs5_auto">QHS 5 · up to 1,740 kbps (recommended)</string>
     <string name="le_qhs6_auto">QHS 6 · up to 2.1 Mbps</string>
     <string name="le_qhs5_lock">QHS 5 · Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4 · Lossless 1,390 kbps</string>
@@ -231,15 +236,25 @@
     <string name="section_signal_graph">Last 20 seconds</string>
     <string name="signal_rssi">Signal strength (RSSI)</string>
     <string name="signal_bitrate">Encoder output</string>
+    <string name="signal_bitrate_le">Effective bitrate</string>
     <string name="signal_target">Encoder target</string>
+    <string name="signal_target_le">Nominal bitrate</string>
+    <string name="signal_qhs">QHS</string>
+    <string name="signal_qhs_auto">QHS %1$d / max %2$d</string>
+    <string name="signal_qhs_locked">QHS %1$d (locked)</string>
+    <string name="signal_qhs_cfg_auto">– / max %1$d</string>
+    <string name="signal_qhs_cfg_locked">– (locked %1$d)</string>
     <string name="signal_retransmit">Retransmits (long-term)</string>
     <string name="signal_lost">Lost packets</string>
+    <string name="signal_asym_lost_title">Uneven packet loss (L/R)</string>
+    <string name="signal_asym_lost_summary">One earbud is losing %1$s/s more packets than the other</string>
+    <string name="signal_asym_lost_summary_generic">One earbud is losing more packets than the other</string>
     <string name="signal_wifi_title">2.4 GHz Wi-Fi is active</string>
     <string name="signal_wifi_summary">It shares the band with Bluetooth and can cause dropouts</string>
     <string name="signal_dbm">%1$s dBm</string>
     <string name="signal_kbps_payload">%1$d kbps · %2$d bytes per packet</string>
     <string name="signal_percent">%1$s%%</string>
-    <string name="signal_lost_value">%1$s per second · %2$d in total</string>
+    <string name="signal_lost_value">%1$s per second · %2$d in total (L+R)</string>
     <string name="group_a2dp">A2DP (Classic)</string>
     <string name="group_controller">Bluetooth controller</string>
     <string name="group_le">LE Audio</string>
