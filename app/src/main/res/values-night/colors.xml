@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <color name="accent">#9AB9FF</color>
+    <color name="notice_error">#FF6B5E</color>
     <color name="graph_rssi">#4FD1C1</color>
     <color name="graph_bitrate">#86A2FF</color>
 </resources>

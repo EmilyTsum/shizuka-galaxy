@@ -3,6 +3,12 @@ package dev.shizuka.galaxy.core
 
 object Paths {
     const val MODULE_DIR = "/data/adb/modules/shizuka_galaxy"
+
+    /**
+     * A module ZIP flashed in the root manager waits here until the next boot,
+     * when it replaces [MODULE_DIR] whole, including files copied there since.
+     */
+    const val MODULE_UPDATE_DIR = "/data/adb/modules_update/shizuka_galaxy"
     const val OLD_MODULE_DIR = "/data/adb/modules/s25_aptx_adaptive"
 
     /** Root-only state: settings, trial records, helper log. */

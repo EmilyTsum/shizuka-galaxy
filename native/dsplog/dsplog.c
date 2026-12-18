@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // dsplog: reads the aptX Adaptive encoder's FARF logs from the stock DSP log
-// ring, for the app's link view (design #10, #20). Ported from the old
-// repository's dsp_capture.c.
+// ring for the app's link view.
 //
 //   dsplog <seconds>   (5..600)
 //
@@ -70,8 +69,109 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
     return unlinkat(dir, name, 0);
 }
 
+/*
+ * The LE Audio encoder (aptX Adaptive 3.0 QLEA, spf-aptx-adaptive3-ble-enc)
+ * logs everything while the FARF file exists, whatever its mask or file list:
+ * about 18,000 messages a second, with a state summary every packet (~22 ms).
+ * Each field below passes at most once per QLEA_PERIOD; the packet counters
+ * are cumulative, so nothing is lost by skipping.
+ */
+#define QLEA_PERIOD 0.1
+#define QLEA_FIELDS 13
+static double qlea_last[QLEA_FIELDS];
+static unsigned long qlea_tx_bytes;
+static unsigned int qlea_tx_frames;
+static double qlea_tx_last;
+
+/*
+ * Counts every non-empty QLEA encoded frame (actual_data_len per channel x 2)
+ * without dropping packets, and emits one summary line per QLEA_PERIOD so
+ * QleaLinkStats can compute measured/effective bitrate like Classic R2.
+ */
+static void qlea_flush_tx(double time) {
+    if (!qlea_tx_bytes) return;
+    if (qlea_tx_last != 0 && time - qlea_tx_last < QLEA_PERIOD) return;
+    printf("%.3f SHZ_QLEA_TX bytes=%lu frames=%u\n", time, qlea_tx_bytes, qlea_tx_frames);
+    qlea_tx_bytes = 0;
+    qlea_tx_frames = 0;
+    qlea_tx_last = time;
+}
+
+/* 1 to pass, 0 to drop, -1 if `text` is not a QLEA encoder message. */
+static int qlea_relevant(const char *text, double time) {
+    /* Fast path: split by prefix instead of scanning all 13 fields on every one of ~18,000 msg/s. */
+    const char *p = strstr(text, "QLEA: ");
+    if (p) {
+        p += 6;
+        /* Indices 0..8 match strings starting immediately after "QLEA: ", 11..12 after "New ". */
+        int idx = -1;
+        switch (p[0]) {
+        case 'E': if (!strncmp(p, "Encoding State- ", 16)) idx = 0; break;
+        case 'P':
+            if (!strncmp(p, "Profile- ", 9)) idx = 1;
+            else if (!strncmp(p, "Payload size- ", 14)) idx = 3;
+            break;
+        case 'B':
+            if (!strncmp(p, "Bit rate- ", 10)) idx = 2;
+            else if (!strncmp(p, "BN- ", 4)) idx = 5;
+            break;
+        case 'Q': if (!strncmp(p, "QHS- ", 5)) idx = 4; break;
+        case 'N':
+            if (!strncmp(p, "Negotiated sample rate- ", 24)) idx = 6;
+            else if (!strncmp(p, "New Packet Stats for Channel [", 30)) {
+                if (p[30] == '0' && p[31] == ']') idx = 11;
+                else if (p[30] == '1' && p[31] == ']') idx = 12;
+            }
+            break;
+        case 'R': if (!strncmp(p, "RSSI level- ", 12)) idx = 7; break;
+        case 'W': if (!strncmp(p, "Wifi 2.4 GHz active- ", 21)) idx = 8; break;
+        default: break;
+        }
+        if (idx < 0) return 0;
+        if (qlea_last[idx] != 0 && time - qlea_last[idx] < QLEA_PERIOD) return 0;
+        qlea_last[idx] = time;
+        return 1;
+    }
+
+    p = strstr(text, "SPF_AX3_BLE_ENC: ");
+    if (p) {
+        p += 17;
+        const char *out = strstr(p, "out_stream_ptr->buf_ptr [ 0 ].actual_data_len at process() exit is");
+        if (out) {
+            out += 66;
+            while (*out == ' ') ++out;
+            long bytes = strtol(out, NULL, 10);
+            if (bytes > 0 && bytes <= 8192) {
+                qlea_tx_bytes += (unsigned long)bytes * 2UL;
+                qlea_tx_frames += 1U;
+                qlea_flush_tx(time);
+            }
+            return 0;
+        }
+        if (!strncmp(p, "stream 0 rssi ", 14)) {
+            if (qlea_last[10] != 0 && time - qlea_last[10] < QLEA_PERIOD) return 0;
+            qlea_last[10] = time;
+            return 1;
+        }
+        return 0;
+    }
+
+    p = strstr(text, "ax3ble_");
+    if (p) {
+        if (strstr(p + 7, "WC LongPER is left ")) {
+            if (qlea_last[9] != 0 && time - qlea_last[9] < QLEA_PERIOD) return 0;
+            qlea_last[9] = time;
+            return 1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
 /* Messages the link view uses; everything else stays out of the pipe. */
-static int relevant(const char *text) {
+static int relevant(const char *text, double time) {
+    int qlea = qlea_relevant(text, time);
+    if (qlea >= 0) return qlea;
     static const char *const fields[] = {
         "Packet- #", "HQ State- ", "INIT DONE", "Final bitrate", "Actual Period selected",
         "set to desired value", "dispatching ", "br_level =", "quality level received is ",
@@ -103,7 +203,7 @@ static void consume(Decoder *d, unsigned char byte, double time) {
         if (d->skip) d->skip = 0;
         else if (d->used) {
             d->text[d->used] = 0;
-            if (relevant(d->text)) emit(d->text, time);
+            if (relevant(d->text, time)) emit(d->text, time);
         }
         d->used = 0;
     } else if (!d->skip) {
@@ -145,14 +245,17 @@ static int boot_id(char *out, size_t capacity) {
 
 /* Removes the FARF files of earlier runs whose process is gone. */
 static int recover(int dir, const char *boot) {
-    DIR *listing = fdopendir(dup(dir));
-    if (!listing) return -1;
+    int dir_dup = dup(dir);
+    if (dir_dup < 0) return -1;
+    DIR *listing = fdopendir(dir_dup);
+    if (!listing) { close(dir_dup); return -1; }
     int result = 0;
+    int live_stage = 0;
     struct dirent *entry;
     while ((entry = readdir(listing))) {
         int pid; unsigned long long ticks; char previous_boot[37]; char tail;
         if (sscanf(entry->d_name, ".shizuka-dsplog-%d-%llu-%36[0-9a-f-].tmp%c", &pid, &ticks, previous_boot, &tail) != 3) continue;
-        if (!strcmp(boot, previous_boot) && process_start(pid) == ticks) continue; /* still running */
+        if (!strcmp(boot, previous_boot) && process_start(pid) == ticks) { live_stage = 1; continue; } /* still running */
         int file = openat(dir, entry->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (file < 0) { result = -1; continue; }
         struct stat identity;
@@ -163,9 +266,27 @@ static int recover(int dir, const char *boot) {
                    !memcmp(content, farf_config, sizeof(farf_config) - 1);
         close(file);
         if (!ours) { result = -1; continue; }
-        if (unlink_owned(dir, WATCHED, &identity) || unlink_owned(dir, entry->d_name, &identity)) result = -1;
+        int u_watched = unlink_owned(dir, WATCHED, &identity);
+        int u_stage = unlink_owned(dir, entry->d_name, &identity);
+        if (u_watched || u_stage) result = -1;
     }
     closedir(listing);
+
+    /* Safely recover an orphaned WATCHED if no live stage exists and it is unmistakably ours. */
+    if (!live_stage) {
+        int file = openat(dir, WATCHED, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (file >= 0) {
+            struct stat identity;
+            char content[sizeof(farf_config)];
+            int orphan = !fstat(file, &identity) && S_ISREG(identity.st_mode) &&
+                         identity.st_nlink == 1 && identity.st_uid == AUDIO_UID &&
+                         identity.st_size == sizeof(farf_config) - 1 &&
+                         read(file, content, sizeof(content)) == sizeof(farf_config) - 1 &&
+                         !memcmp(content, farf_config, sizeof(farf_config) - 1);
+            close(file);
+            if (orphan && unlink_owned(dir, WATCHED, &identity)) result = -1;
+        }
+    }
     return result;
 }
 
@@ -225,6 +346,9 @@ static int watchdog(int dir, const char *stage, const struct stat *identity, int
     pid_t child = fork();
     if (child < 0) { close(self); close(ready[0]); close(ready[1]); return -1; }
     if (!child) {
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
         close(ready[0]);
         if (setsid() < 0) _exit(1);
         int null = open("/dev/null", O_RDWR);
@@ -249,9 +373,24 @@ static int watchdog(int dir, const char *stage, const struct stat *identity, int
     close(self); close(ready[1]);
     struct pollfd wait_ready = {.fd = ready[0], .events = POLLIN};
     char byte = 0;
-    int ok = poll(&wait_ready, 1, 1000) > 0 && read(ready[0], &byte, 1) == 1 && byte == 'R';
+    int prc;
+    do { prc = poll(&wait_ready, 1, 1000); } while (prc < 0 && errno == EINTR);
+    int ok = prc > 0 && read(ready[0], &byte, 1) == 1 && byte == 'R';
     close(ready[0]);
     return ok ? 0 : -1;
+}
+
+static int poll_alive(struct pollfd *alive) {
+    int rc;
+    do { rc = poll(alive, 1, 0); } while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
+static int dma_sync(int fd, uint64_t flags) {
+    struct dma_buf_sync sync = {.flags = flags};
+    int rc;
+    do { rc = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync); } while (rc < 0 && errno == EINTR);
+    return rc;
 }
 
 int main(int argc, char **argv) {
@@ -261,9 +400,14 @@ int main(int argc, char **argv) {
         fputs("usage: dsplog <seconds 5..600> (as root)\n", stderr);
         return 64;
     }
-    signal(SIGTERM, stop);
-    signal(SIGINT, stop);
-    signal(SIGPIPE, stop);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = stop;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -311,12 +455,12 @@ int main(int argc, char **argv) {
         Ring after[128];
         size_t size = rings(pid, after, 128);
         unsigned matches = 0;
-        if (size >= 128 || poll(&alive, 1, 0) != 0) goto cleanup;
+        if (size >= 128 || poll_alive(&alive) != 0) goto cleanup;
         for (size_t i = 0; i < size; ++i) {
             int old = 0;
             for (size_t j = 0; j < count; ++j)
                 if (after[i].identity.st_dev == before[j].identity.st_dev && after[i].identity.st_ino == before[j].identity.st_ino) old = 1;
-            if (!old && (!matches || chosen.identity.st_ino != after[i].identity.st_ino)) { chosen = after[i]; matches++; }
+            if (!old && (!matches || chosen.identity.st_dev != after[i].identity.st_dev || chosen.identity.st_ino != after[i].identity.st_ino)) { chosen = after[i]; matches++; }
         }
         if (matches > 1) { fputs("new log ring is ambiguous\n", stderr); goto cleanup; }
         if (matches == 1) break;
@@ -325,7 +469,8 @@ int main(int argc, char **argv) {
     if (!chosen.number) { fputs("no new DSP log ring (is the FARF directory watched?)\n", stderr); result = 70; goto cleanup; }
     fd = (int)syscall(SYS_pidfd_getfd, daemon, chosen.number, 0);
     struct stat actual;
-    if (fd < 0 || fstat(fd, &actual) || actual.st_size != RING_SIZE || actual.st_ino != chosen.identity.st_ino) {
+    if (fd < 0 || fstat(fd, &actual) || actual.st_size != RING_SIZE ||
+        actual.st_dev != chosen.identity.st_dev || actual.st_ino != chosen.identity.st_ino) {
         fputs("log ring changed before mapping\n", stderr); result = 71; goto cleanup;
     }
     mapping = mmap(NULL, RING_SIZE, PROT_READ, MAP_SHARED, fd, 0);
@@ -336,19 +481,47 @@ int main(int argc, char **argv) {
     int first = 1;
     result = 0;
     while (!stopped && monotonic() - start < seconds) {
-        if (poll(&alive, 1, 0) != 0) { result = 73; break; }
-        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-        if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) { perror("DMA sync"); result = 74; break; }
+        if (poll_alive(&alive) != 0) { result = 73; break; }
+        if (dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
         uint32_t pos = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
-        memcpy(copy, mapping, CAPACITY);
+        if (pos >= CAPACITY) {
+            dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+            fputs("bad ring position\n", stderr);
+            result = 74;
+            break;
+        }
+        if (!first && pos == last) {
+            if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
+            pause_poll();
+            continue;
+        }
+        size_t len = 0;
+        if (!first) {
+            /* Copy only the unread slice [last, pos) instead of the entire 256 KiB ring. */
+            if (pos > last) {
+                len = pos - last;
+                memcpy(copy, mapping + last, len);
+            } else {
+                size_t tail = CAPACITY - last;
+                memcpy(copy, mapping + last, tail);
+                if (pos) memcpy(copy + tail, mapping, pos);
+                len = tail + pos;
+            }
+        }
+        if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ) ||
+            dma_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
+            perror("DMA sync");
+            result = 74;
+            break;
+        }
         uint32_t next = __atomic_load_n((uint32_t *)(mapping + CAPACITY), __ATOMIC_ACQUIRE);
-        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-        if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) || pos >= CAPACITY) { fputs("bad ring position\n", stderr); result = 74; break; }
+        if (dma_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ)) { perror("DMA sync"); result = 74; break; }
         if (pos != next) { pause_poll(); continue; } /* written while copying: take it again */
         if (first) { first = 0; last = pos; }
         else {
             double now = monotonic();
-            while (last != pos) { consume(&decoder, copy[last], now); last = (last + 1) % CAPACITY; }
+            for (size_t i = 0; i < len; ++i) consume(&decoder, copy[i], now);
+            last = pos;
         }
         if (ferror(stdout)) break;
         pause_poll();
@@ -358,7 +531,9 @@ cleanup:
     if (mapping != MAP_FAILED) munmap(mapping, RING_SIZE);
     free(copy);
     if (fd >= 0) close(fd);
-    if (unlink_owned(dir, WATCHED, &identity) | unlink_owned(dir, stage, &identity)) {
+    int u_watched = unlink_owned(dir, WATCHED, &identity);
+    int u_stage = unlink_owned(dir, stage, &identity);
+    if (u_watched || u_stage) {
         fputs("FARF file was replaced; left untouched\n", stderr);
         if (!result) result = 75;
     }

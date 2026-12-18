@@ -13,28 +13,47 @@ import org.json.JSONObject
 object Requests {
     val DIR = File(Paths.STATE_DIR, "requests")
 
-    /** Sends [request] and waits for the helper's answer. Null on timeout. */
+    /** Sends [request] and waits for the helper's answer. Null on timeout, corrupt response, or helper restart/death. */
     fun call(request: JSONObject, timeoutMs: Long = 120_000): JSONObject? {
         RootFiles.ensureDir(DIR, 0b111_000_000)
+        val initialPid = ModuleStatus.readHelperPid()
         val id = UUID.randomUUID().toString()
+        val req = File(DIR, "$id.req")
         val res = File(DIR, "$id.res")
-        RootFiles.writeAtomic(File(DIR, "$id.req"), request.toString(), 0b110_000_000)
-        val end = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < end) {
+        RootFiles.writeAtomic(req, request.toString(), 0b110_000_000)
+        val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000L
+        var polls = 0
+        while (System.nanoTime() < deadlineNs) {
             if (res.isFile) {
-                val answer = JSONObject(res.readText())
+                val answer = runCatching { JSONObject(res.readText()) }.getOrNull()
                 res.delete()
                 return answer
             }
-            Thread.sleep(200)
+            if (++polls % 10 == 0 && initialPid != null) {
+                val curPid = ModuleStatus.readHelperPid()
+                if (curPid != initialPid || !ModuleStatus.isHelperRunning()) {
+                    if (res.isFile) {
+                        val answer = runCatching { JSONObject(res.readText()) }.getOrNull()
+                        res.delete()
+                        return answer
+                    }
+                    req.delete()
+                    res.delete()
+                    return null
+                }
+            }
+            Thread.sleep(50)
         }
-        File(DIR, "$id.req").delete()
+        req.delete()
+        res.delete()
         return null
     }
 
     /** Pending requests, oldest first. Each is removed once taken. */
     fun take(): List<Pair<String, JSONObject?>> {
-        val files = DIR.listFiles { f -> f.name.endsWith(".req") }?.sortedBy { it.lastModified() } ?: return emptyList()
+        val raw = DIR.listFiles { f -> f.name.endsWith(".req") }
+        if (raw.isNullOrEmpty()) return emptyList()
+        val files = if (raw.size > 1) raw.sortedBy { it.lastModified() } else raw.asList()
         return files.map { f ->
             val id = f.name.removeSuffix(".req")
             val body = runCatching { JSONObject(f.readText()) }.getOrNull()
@@ -46,4 +65,9 @@ object Requests {
     fun answer(id: String, result: JSONObject) {
         RootFiles.writeAtomic(File(DIR, "$id.res"), result.toString(), 0b110_000_000)
     }
+
+    /** An answer: [ok] and a message for the person who asked. */
+    fun reply(ok: Boolean, message: String): JSONObject = JSONObject().put("ok", ok).put("message", message)
+    fun ok(message: String) = reply(true, message)
+    fun fail(message: String) = reply(false, message)
 }

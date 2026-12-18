@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.patch
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Dynamically locates and patches the three QLEA V2 hook sites in any Qualcomm
+ * AArch64 `/vendor/lib64/btaudio_offload_if.so` without hardcoded file offsets:
+ *
+ * 1. Two `AUDIO_FORMAT_LC3` (`0x2b000000`) format stores (`mov wD, #0x2b000000; str wD, [xRn]`)
+ *    -> overridden to `CODEC_TYPE_APTX_AD_QLEA` (`0x30000000`) when `frame_duration == 15000 us`.
+ * 2. One `audio_le_audio_config` fill block (`stur q?, [xBase, #0x59] ... b <return>`)
+ *    -> populates `api_version=0x21`, `bit_depth=24`, `mode=1`, and 16-byte QLEA V2
+ *       vendor_specific caps (`0f ff 0a 00 0b 11 00 02 28 01 ...`), then logs via
+ *       `__android_log_print@plt`.
+ *
+ * The 248-byte AArch64 hook stub is placed in the zero-filled page slack at the end
+ * of the executable PT_LOAD segment (extending `p_filesz` and `p_memsz` within the
+ * existing 16 KB page, requiring no new program header).
+ */
+object BtaoQleaPatcher {
+    private const val MIN_PAGE = 0x1000L
+    private const val MAX_PAGE = 0x4000L
+    private const val STUB_BYTES = 248
+
+    data class Sites(
+        val fmtSites: List<Pair<Long, Int>>,   // (vaddr of `mov wD, #0x2b000000`, rd)
+        val cfgBranchSite: Long,               // vaddr of `b <returnTarget>`
+        val cfgReturnTarget: Long,             // original branch target
+        val cfgBaseReg: Int,                   // register holding audio_le_audio_config* (e.g. x20)
+        val frameDurSpOffset: Int,             // stack offset of frame_duration (e.g. 0x90)
+        val logPrintPlt: Long,                 // vaddr of __android_log_print@plt
+        val rxPhdrIndex: Int,                  // PT_LOAD index of RX segment
+        val caveVa: Long,                      // aligned VA inside RX page slack
+        val caveFileOff: Int,                  // file offset of caveVa
+    )
+
+    fun analyze(stock: ByteArray): Sites {
+        val elf = Elf64(stock)
+        require(elf.machine == Elf64.EM_AARCH64 && elf.type == Elf64.ET_DYN) { "not an AArch64 shared object" }
+        val logPlt = resolvePlt(elf, "__android_log_print")
+            ?: throw PatchException("btaudio_offload_if.so does not import __android_log_print")
+        val text = elf.section(".text") ?: throw PatchException("btaudio_offload_if.so has no .text")
+        val textStart = text.addr
+        val textEnd = text.addr + text.size
+
+        // 1. Find `mov wD, #0x2b000000` immediately followed by `str wD, [xRn]`.
+        val fmtSites = mutableListOf<Pair<Long, Int>>()
+        var pc = textStart
+        while (pc + 8 <= textEnd) {
+            val i0 = u32At(elf, pc)
+            if ((i0 and 0xffffffe0L) == 0x52a56000L) {
+                val rd = (i0 and 0x1fL).toInt()
+                val i1 = u32At(elf, pc + 4)
+                // str w<rd>, [x<rn>, #0] => 0xb9000000 | (rn << 5) | rd
+                if ((i1 and 0xfffffc1fL) == (0xb9000000L or rd.toLong())) {
+                    fmtSites += pc to rd
+                }
+            }
+            pc += 4
+        }
+        if (fmtSites.size != 2) {
+            throw PatchException("expected 2 LC3 format sites in btaudio_offload_if.so, found ${fmtSites.size}")
+        }
+
+        // 2. Find `stur q?, [xBase, #0x59]` (unique LC3 config block).
+        val sturSites = mutableListOf<Pair<Long, Int>>()
+        pc = textStart
+        while (pc + 4 <= textEnd) {
+            val insn = u32At(elf, pc)
+            if ((insn and 0xfffffc00L) == 0x3c859000L) {
+                val baseReg = ((insn shr 5) and 0x1fL).toInt()
+                sturSites += pc to baseReg
+            }
+            pc += 4
+        }
+        if (sturSites.size != 1) {
+            throw PatchException("expected 1 audio_le_audio_config block in btaudio_offload_if.so, found ${sturSites.size}")
+        }
+        val (sturPc, baseReg) = sturSites.single()
+
+        // Find the terminating unconditional branch `b <returnTarget>` within +16 instructions of sturPc.
+        var branchSite: Long? = null
+        var returnTarget: Long? = null
+        for (k in 1..16) {
+            val cur = sturPc + k * 4L
+            if (cur + 4 > textEnd) break
+            val target = bTarget(cur, u32At(elf, cur))
+            if (target != null) {
+                branchSite = cur
+                returnTarget = target
+                break
+            }
+        }
+        if (branchSite == null || returnTarget == null) {
+            throw PatchException("could not find terminating branch after audio_le_audio_config fill")
+        }
+
+        // 3. Extract `frame_duration` stack offset: find store to [xBase, #0xc] before sturPc,
+        //    then trace back to `ldr w<FdReg>, [sp, #off]`.
+        val frameDurOff = findFrameDurationSpOffset(elf, sturPc, baseReg, textStart)
+            ?: throw PatchException("could not determine frame_duration stack offset in btaudio_offload_if.so")
+
+        // 4. Find code cave in RX PT_LOAD page slack (64-byte aligned).
+        val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
+        if (rxIndex < 0) throw PatchException("btaudio_offload_if.so has no RX PT_LOAD segment")
+        val rx = elf.phdrs[rxIndex]
+        val page = rx.align.takeIf { it in MIN_PAGE..MAX_PAGE && (it and (it - 1L)) == 0L } ?: MIN_PAGE
+        val caveVa = (rx.vaddr + rx.filesz + 63L) and 63L.inv()
+        val caveFileOff = (rx.offset + (caveVa - rx.vaddr)).toInt()
+        val pageEnd = ((rx.vaddr + rx.memsz + page - 1) / page) * page
+        val nextOff = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.offset > rx.offset }.minOfOrNull { it.offset } ?: stock.size.toLong()
+        val nextVa = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.vaddr > rx.vaddr }.minOfOrNull { it.vaddr } ?: Long.MAX_VALUE
+        if (caveVa + STUB_BYTES > pageEnd || caveVa + STUB_BYTES > nextVa || caveFileOff + STUB_BYTES > nextOff || caveFileOff + STUB_BYTES > stock.size) {
+            throw PatchException("RX page slack too small for QLEA hook stub")
+        }
+        for (i in 0 until STUB_BYTES) {
+            if (stock[caveFileOff + i] != 0.toByte()) {
+                throw PatchException("RX code cave at 0x${caveVa.toString(16)} is not zero-filled")
+            }
+        }
+
+        return Sites(fmtSites, branchSite, returnTarget, baseReg, frameDurOff, logPlt, rxIndex, caveVa, caveFileOff)
+    }
+
+    fun patch(stock: ByteArray): ByteArray {
+        val s = analyze(stock)
+        val elf = Elf64(stock)
+        val out = stock.copyOf()
+        val w = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+
+        // Extend RX PT_LOAD filesz/memsz to cover the cave (rounded up to 0x800 boundary within page).
+        val rx = elf.phdrs[s.rxPhdrIndex]
+        val newSz = ((s.caveVa + STUB_BYTES - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
+        val phOff = (elf.phoff + s.rxPhdrIndex * Elf64.PH_SIZE).toInt()
+        w.putLong(phOff + 32, newSz)
+        w.putLong(phOff + 40, newSz)
+
+        // Emit hooks into the cave.
+        var cur = s.caveVa
+        fun emit(word: Long) {
+            val off = (rx.offset + (cur - rx.vaddr)).toInt()
+            w.putInt(off, word.toInt())
+            cur += 4
+        }
+
+        // Scratch regs for format hooks (avoiding target rd).
+        fun emitFmtHook(site: Long, rd: Int): Long {
+            val entry = cur
+            val tmp1 = if (rd != 9) 9 else 11
+            val tmp2 = if (rd != 10) 10 else 12
+            emit(ldrWSp(tmp1, s.frameDurSpOffset))     // ldr wT1, [sp, #frameDurSpOffset]
+            emit(movzW(tmp2, 15000))                    // mov wT2, #15000
+            emit(cmpW(tmp1, tmp2))                      // cmp wT1, wT2
+            emit(movzWShift16(rd, 0x2b00))              // mov wRd, #0x2b000000
+            emit(bCond(1, 8))                           // b.ne +8 (.Ldone)
+            emit(movzWShift16(rd, 0x3000))              // mov wRd, #0x30000000
+            emit(bInsn(cur, site + 4))                  // b site + 4
+            return entry
+        }
+
+        val fmt0Entry = emitFmtHook(s.fmtSites[0].first, s.fmtSites[0].second)
+        val fmt1Entry = emitFmtHook(s.fmtSites[1].first, s.fmtSites[1].second)
+
+        // Config hook: check frame_duration == 15000, populate QLEA V2 24-bit fields + log.
+        val cfgEntry = cur
+        val b = s.cfgBaseReg
+        val brDonePc = cur + 12
+        emit(ldrWImm(8, b, 0x0c))                      // ldr w8, [xB, #0x0c]
+        emit(movzW(9, 15000))                           // mov w9, #15000
+        emit(cmpW(8, 9))                                // cmp w8, w9
+        // Placeholder for b.ne .Ldone (patched once .Ldone VA is known)
+        val bneOff = (rx.offset + (cur - rx.vaddr)).toInt()
+        emit(0)
+        emit(movzW(8, 0x21))                            // api_version = 0x21
+        emit(strWImm(8, b, 0x00))
+        emit(movzW(8, 24))                              // bit_depth = 24
+        emit(strWImm(8, b, 0x10))
+        emit(movzW(8, 1))                               // mode = 1
+        emit(strWImm(8, b, 0x2c))
+        val adrVsPc = cur
+        val adrVsOff = (rx.offset + (cur - rx.vaddr)).toInt()
+        emit(0)                                         // adr x9, .Lvs_v2
+        emit(0x3dc00120L)                               // ldr q0, [x9]
+        emit(0x3c819000L or (b.toLong() shl 5))         // stur q0, [xB, #0x19]
+        emit(movzW(0, 4))                               // ANDROID_LOG_INFO
+        val adrTagPc = cur
+        val adrTagOff = (rx.offset + (cur - rx.vaddr)).toInt()
+        emit(0)                                         // adr x1, .Ltag
+        val adrFmtPc = cur
+        val adrFmtOff = (rx.offset + (cur - rx.vaddr)).toInt()
+        emit(0)                                         // adr x2, .Lfmt
+        emit(ldrWImm(3, b, 0x04))                       // sampling_freq
+        emit(ldrWImm(4, b, 0x08))                       // max_octets_per_frame
+        emit(ldrWImm(5, b, 0x0c))                       // frame_duration
+        emit(ldrWImm(6, b, 0x10))                       // bit_depth
+        emit(blInsn(cur, s.logPrintPlt))                // bl __android_log_print@plt
+        val donePc = cur
+        emit(bInsn(cur, s.cfgReturnTarget))             // b orig_return
+
+        // Patch b.ne .Ldone
+        w.putInt(bneOff, bCond(1, (donePc - brDonePc).toInt()).toInt())
+
+        // Align to 16 bytes for .Lvs_v2
+        while (cur % 16 != 0L) emit(0xd503201fL)        // nop
+        val vsVa = cur
+        val vsBytes = byteArrayOf(
+            0x0f, 0xff.toByte(), 0x0a, 0x00, 0x0b, 0x11, 0x00, 0x02,
+            0x28, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        System.arraycopy(vsBytes, 0, out, (rx.offset + (vsVa - rx.vaddr)).toInt(), vsBytes.size)
+        cur += vsBytes.size
+
+        val tagVa = cur
+        val tagBytes = "QLEA_PROTO\u0000".toByteArray(Charsets.US_ASCII)
+        System.arraycopy(tagBytes, 0, out, (rx.offset + (tagVa - rx.vaddr)).toInt(), tagBytes.size)
+        cur += tagBytes.size
+
+        val fmtVa = cur
+        val fmtBytes = "btaudio_offload_if: QLEA V2 active! fmt=0x30000000 sr=%u oct=%u fd=%u bits=%u\u0000".toByteArray(Charsets.US_ASCII)
+        require(cur + fmtBytes.size <= s.caveVa + STUB_BYTES + 16) { "QLEA btao stub overflow" }
+        System.arraycopy(fmtBytes, 0, out, (rx.offset + (fmtVa - rx.vaddr)).toInt(), fmtBytes.size)
+
+        w.putInt(adrVsOff, adrInsn(9, adrVsPc, vsVa).toInt())
+        w.putInt(adrTagOff, adrInsn(1, adrTagPc, tagVa).toInt())
+        w.putInt(adrFmtOff, adrInsn(2, adrFmtPc, fmtVa).toInt())
+
+        // Patch the 3 branch sites in .text.
+        w.putInt(elf.fileOffset(s.fmtSites[0].first, 4), bInsn(s.fmtSites[0].first, fmt0Entry).toInt())
+        w.putInt(elf.fileOffset(s.fmtSites[1].first, 4), bInsn(s.fmtSites[1].first, fmt1Entry).toInt())
+        w.putInt(elf.fileOffset(s.cfgBranchSite, 4), bInsn(s.cfgBranchSite, cfgEntry).toInt())
+
+        return out
+    }
+
+    private fun findFrameDurationSpOffset(elf: Elf64, sturPc: Long, baseReg: Int, textStart: Long): Int? {
+        val floor = maxOf(textStart, sturPc - 192)
+        var pc = sturPc - 4
+        while (pc >= floor) {
+            val insn = u32At(elf, pc)
+            var fdReg: Int? = null
+            // stp wRt, wRt2, [xBase, #8] => stores wRt2 to [xBase, #12]
+            if ((insn and 0xffff83e0L) == (0x29010000L or (baseReg.toLong() shl 5))) {
+                fdReg = ((insn shr 10) and 0x1fL).toInt()
+            }
+            // str wRt, [xBase, #12] => 0xb9000c00 | (baseReg << 5) | rt
+            if ((insn and 0xffffffe0L) == (0xb9000c00L or (baseReg.toLong() shl 5))) {
+                fdReg = (insn and 0x1fL).toInt()
+            }
+            if (fdReg != null) {
+                var back = pc - 4
+                val stop = maxOf(floor, pc - 48)
+                while (back >= stop) {
+                    val bi = u32At(elf, back)
+                    // ldr w<fdReg>, [sp, #imm] => 0xb94003e0 | fdReg (imm12 * 4)
+                    if ((bi and 0xffc003ffL) == (0xb94003e0L or fdReg.toLong())) {
+                        return (((bi shr 10) and 0xfffL) * 4L).toInt()
+                    }
+                    back -= 4
+                }
+            }
+            pc -= 4
+        }
+        return null
+    }
+
+    private fun resolvePlt(elf: Elf64, symbol: String): Long? {
+        val rela = elf.section(".rela.plt") ?: return null
+        val plt = elf.section(".plt") ?: return null
+        val relas = elf.relas(rela)
+        if (relas.isEmpty()) return null
+        val dynsym = elf.symbols(elf.sections[rela.link])
+        // Support both 16-byte standard AArch64 PLT and 24-byte BTI/PAC PLT entries.
+        val stride = ((plt.size - 32) / relas.size).takeIf { it == 16L || it == 24L } ?: 16L
+        relas.forEachIndexed { i, r ->
+            if (dynsym[r.sym].name == symbol) {
+                val entry = plt.addr + 32 + i * stride
+                if (pltGot(elf, entry) == r.offset) return entry
+            }
+        }
+        return null
+    }
+
+    /** GOT address loaded by `adrp x16, page; ldr x17, [x16, #imm]` (with optional leading `bti c`). */
+    private fun pltGot(elf: Elf64, entry: Long): Long? {
+        val w0 = u32At(elf, entry)
+        val base = if (w0 == 0xd503245fL) entry + 4 else entry // skip optional `bti c`
+        val adrp = u32At(elf, base)
+        val ldr = u32At(elf, base + 4)
+        if (adrp and 0x9f00001fL != 0x90000010L) return null
+        if (ldr and 0xffc003ffL != 0xf9400211L) return null
+        val imm = (((adrp shr 5) and 0x7ffffL) shl 2) or ((adrp shr 29) and 3L)
+        val page = (base and 0xfffL.inv()) + (signExtend(imm, 21) shl 12)
+        return page + ((ldr shr 10) and 0xfffL) * 8
+    }
+
+    private fun u32At(elf: Elf64, va: Long): Long = elf.u32(elf.fileOffset(va, 4))
+    private fun bTarget(pc: Long, insn: Long): Long? =
+        if ((insn and 0xfc000000L) == 0x14000000L) pc + signExtend(insn and 0x3ffffffL, 26) * 4 else null
+    private fun signExtend(v: Long, bits: Int): Long = (v shl (64 - bits)) shr (64 - bits)
+
+    private fun ldrWSp(rt: Int, off: Int): Long = 0xb94003e0L or (((off / 4).toLong() and 0xfffL) shl 10) or rt.toLong()
+    private fun ldrWImm(rt: Int, rn: Int, off: Int): Long =
+        0xb9400000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
+    private fun strWImm(rt: Int, rn: Int, off: Int): Long =
+        0xb9000000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
+    private fun movzW(rd: Int, imm16: Int): Long = 0x52800000L or ((imm16.toLong() and 0xffffL) shl 5) or rd.toLong()
+    private fun movzWShift16(rd: Int, imm16: Int): Long = 0x52a00000L or ((imm16.toLong() and 0xffffL) shl 5) or rd.toLong()
+    private fun cmpW(rn: Int, rm: Int): Long = 0x6b00001fL or (rm.toLong() shl 16) or (rn.toLong() shl 5)
+    private fun bCond(cond: Int, byteOff: Int): Long = 0x54000000L or (((byteOff / 4).toLong() and 0x7ffffL) shl 5) or cond.toLong()
+    private fun bInsn(from: Long, to: Long): Long {
+        val d = to - from
+        require(d % 4 == 0L && d >= -(1L shl 27) && d < (1L shl 27)) { "branch out of range" }
+        return 0x14000000L or ((d / 4) and 0x3ffffffL)
+    }
+    private fun blInsn(from: Long, to: Long): Long {
+        val d = to - from
+        require(d % 4 == 0L && d >= -(1L shl 27) && d < (1L shl 27)) { "bl out of range" }
+        return 0x94000000L or ((d / 4) and 0x3ffffffL)
+    }
+    private fun adrInsn(rd: Int, pc: Long, target: Long): Long {
+        val d = target - pc
+        require(d >= -(1L shl 20) && d < (1L shl 20)) { "adr out of range" }
+        val immlo = d and 3L
+        val immhi = (d shr 2) and 0x7ffffL
+        return 0x10000000L or (immlo shl 29) or (immhi shl 5) or rd.toLong()
+    }
+}

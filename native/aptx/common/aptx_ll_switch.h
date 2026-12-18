@@ -11,6 +11,7 @@ struct SwitchOps {
     void (*release)(void *);
 };
 class SwitchGate {
+    static constexpr unsigned kMaxRetries = 100;
     struct Node {
         SwitchGate *owner{};
         void *ccb{};
@@ -18,6 +19,7 @@ class SwitchGate {
         void *buffer{};
         void *command{};
         uint8_t address[6]{};
+        uint16_t retries{};
         bool last_ll{}, closed{};
     } nodes_[8]{};
     SwitchOps ops_{};
@@ -38,13 +40,25 @@ class SwitchGate {
         // The command copy belongs to AVDTP; only the held original belongs to us.
         if (p[0x15c0] && address_matches(n) && *(void **)(p + 0x15a8) == n.command) {
             if (*(void **)(p + 0x15b0)) {
-                self.ops_.schedule(n.alarm, 20, resume, &n);
+                if (n.retries < kMaxRetries) {
+                    ++n.retries;
+                    self.ops_.schedule(n.alarm, 20, resume, &n);
+                    return;
+                }
+                n.buffer = nullptr;
+                n.command = nullptr;
+                n.retries = 0;
+                self.ops_.release(buffer);
                 return;
             }
             n.buffer = nullptr;
+            n.command = nullptr;
+            n.retries = 0;
             self.ops_.send(n.ccb, buffer);
         } else {
             n.buffer = nullptr;
+            n.command = nullptr;
+            n.retries = 0;
             self.ops_.release(buffer);
         }
     }
@@ -112,10 +126,26 @@ class SwitchGate {
                     break;
                 }
         if (!n)
+            for (auto &item : nodes_)
+                if (!item.buffer && (!((uint8_t *)item.ccb)[0x15c0] || !address_matches(item))) {
+                    n = &item;
+                    n->ccb = ccb;
+                    n->owner = this;
+                    n->command = nullptr;
+                    n->retries = 0;
+                    n->last_ll = false;
+                    n->closed = false;
+                    for (unsigned i = 0; i < 6; i++)
+                        n->address[i] = 0;
+                    break;
+                }
+        if (!n)
             return ops_.send(ccb, buffer);
         if (n->buffer) {
             ops_.release(n->buffer);
             n->buffer = nullptr;
+            n->command = nullptr;
+            n->retries = 0;
         } // A newer command supersedes an unsent one.
         if (!address_matches(*n)) {
             for (unsigned i = 0; i < 6; i++)
@@ -143,6 +173,7 @@ class SwitchGate {
             if (n->alarm) {
                 n->buffer = buffer;
                 n->command = *(void **)(p + 0x15a8);
+                n->retries = 0;
                 ops_.schedule(n->alarm, 500, resume, n);
                 return false;
             }

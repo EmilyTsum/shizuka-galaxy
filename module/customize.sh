@@ -55,13 +55,19 @@ say "- 端末: $(getprop ro.product.model) / $PLATFORM" \
 
 # Feature selection, on-device patching and the first-time trial are done by
 # the helper after boot, not here: the installer only lays out files.
+# tools/deploy-dev.sh sets the same permissions; keep the two in step.
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/system/bin/shizuka" 0 2000 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
-set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/native/dsplog" 0 0 0700
 set_perm "$MODPATH/native/agmlock" 0 0 0700
 
-say "- インストール完了。再起動後に Shizuka アプリが入るので、そこで機能を有効にしてください" \
-    "- Done. The Shizuka app is installed after reboot; enable features there"
+say "- インストール完了。この時点では何も変更していません" \
+    "- Done. Nothing on the phone has been changed yet"
+say "- 再起動すると Shizuka アプリが自動で入ります" \
+    "- After a reboot the Shizuka app is installed automatically"
+say "- アプリを開き、root マネージャーで Shizuka に root 権限を許可してください" \
+    "- Open it and allow Shizuka root access in your root manager"
+say "- 機能はアプリでオンにします。再起動のたびに「適用」が必要です" \
+    "- Turn features on in the app; after each reboot, tap Apply"

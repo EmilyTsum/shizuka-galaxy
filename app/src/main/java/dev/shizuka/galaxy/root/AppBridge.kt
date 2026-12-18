@@ -15,6 +15,9 @@ object AppBridge {
     private const val STATUS_RECEIVER_CLASS = "$PACKAGE.ui.StatusNotificationReceiver"
     const val ACTION_STARTED = "$PACKAGE.action.TRIAL_STARTED"
     const val ACTION_ENDED = "$PACKAGE.action.TRIAL_ENDED"
+    const val ACTION_APPLY_AVAILABLE = "$PACKAGE.action.APPLY_AVAILABLE"
+    const val ACTION_APPLY_CLEARED = "$PACKAGE.action.APPLY_CLEARED"
+    const val ACTION_APPLY_RESULT = "$PACKAGE.action.APPLY_RESULT"
     const val ACTION_STATUS_UPDATE = "$PACKAGE.action.STATUS_UPDATE"
     const val ACTION_STATUS_CLEAR = "$PACKAGE.action.STATUS_CLEAR"
 
@@ -33,55 +36,54 @@ object AppBridge {
         broadcast(ACTION_ENDED, "--es", "feature", feature, "--es", "outcome", outcome, "--es", "note", note ?: "")
     }
 
-    fun updateStatusNotification(
-        deviceName: String?, codecType: Int, spec1: Long, rateHz: Int,
-        level: Int?, lossless: Boolean, locked: Boolean, lockLevel: Int,
-        bitrateKbps: Long?, rssiDbm: Int?,
-    ) {
+    /** Features that are on but not applied since the phone started ([features]: keys, comma-joined). */
+    fun applyAvailable(features: List<String>) {
         ensureNotificationPermission()
-        val intent = Intent(ACTION_STATUS_UPDATE)
-            .setComponent(ComponentName(PACKAGE, STATUS_RECEIVER_CLASS))
-            .addFlags(FLAGS_INT)
-            .putExtra("device_name", deviceName ?: "")
-            .putExtra("codec_type", codecType)
-            .putExtra("codec_specific1", spec1)
-            .putExtra("sample_rate_hz", rateHz)
-            .putExtra("level", level ?: -1)
-            .putExtra("lossless", lossless)
-            .putExtra("locked", locked)
-            .putExtra("lock_level", lockLevel)
-            .putExtra("bitrate_kbps", bitrateKbps ?: -1L)
-            .putExtra("rssi_dbm", rssiDbm ?: Int.MIN_VALUE)
-        if (!sendBinderBroadcast(intent)) {
-            Sys.run(
-                "am", "broadcast", "--user", "0", "-f", FLAGS, "-n", "$PACKAGE/.ui.StatusNotificationReceiver",
-                "-a", ACTION_STATUS_UPDATE,
-                "--es", "device_name", deviceName ?: "",
-                "--ei", "codec_type", codecType.toString(),
-                "--el", "codec_specific1", spec1.toString(),
-                "--ei", "sample_rate_hz", rateHz.toString(),
-                "--ei", "level", (level ?: -1).toString(),
-                "--ez", "lossless", lossless.toString(),
-                "--ez", "locked", locked.toString(),
-                "--ei", "lock_level", lockLevel.toString(),
-                "--el", "bitrate_kbps", (bitrateKbps ?: -1L).toString(),
-                "--ei", "rssi_dbm", (rssiDbm ?: Int.MIN_VALUE).toString(),
-            )
-        }
+        broadcast(ACTION_APPLY_AVAILABLE, "--es", "features", features.joinToString(","))
     }
 
-    fun clearStatusNotification() {
-        val intent = Intent(ACTION_STATUS_CLEAR)
-            .setComponent(ComponentName(PACKAGE, STATUS_RECEIVER_CLASS))
-            .addFlags(FLAGS_INT)
+    fun applyCleared() {
+        broadcast(ACTION_APPLY_CLEARED)
+    }
+
+    /** How an apply request ended, for the notification (the app does not wait for it). */
+    fun applyResult(ok: Boolean, message: String) {
+        broadcast(ACTION_APPLY_RESULT, "--ez", "ok", ok.toString(), "--es", "message", message)
+    }
+
+    /** Shows or updates the playback notification with [status]. */
+    fun updateStatusNotification(status: PlaybackStatus) {
+        ensureNotificationPermission()
+        sendToStatusReceiver(ACTION_STATUS_UPDATE, status.extras())
+    }
+
+    fun clearStatusNotification() = sendToStatusReceiver(ACTION_STATUS_CLEAR, emptyList())
+
+    /** A direct Binder broadcast to StatusNotificationReceiver, or `am broadcast` if that fails. */
+    private fun sendToStatusReceiver(action: String, extras: List<Pair<String, Any>>) {
+        val intent = Intent(action).setComponent(ComponentName(PACKAGE, STATUS_RECEIVER_CLASS)).addFlags(FLAGS_INT)
+        val amArgs = mutableListOf<String>()
+        for ((k, v) in extras) {
+            val flag = when (v) {
+                is String -> { intent.putExtra(k, v); "--es" }
+                is Int -> { intent.putExtra(k, v); "--ei" }
+                is Long -> { intent.putExtra(k, v); "--el" }
+                is Boolean -> { intent.putExtra(k, v); "--ez" }
+                is Float -> { intent.putExtra(k, v); "--ef" }
+                else -> throw IllegalArgumentException("extra $k: ${v::class.java}")
+            }
+            amArgs += listOf(flag, k, v.toString())
+        }
         if (!sendBinderBroadcast(intent)) {
-            Sys.run("am", "broadcast", "--user", "0", "-f", FLAGS, "-n", "$PACKAGE/.ui.StatusNotificationReceiver", "-a", ACTION_STATUS_CLEAR)
+            Sys.run("am", "broadcast", "--user", "0", "-f", FLAGS, "-n", "$PACKAGE/.ui.StatusNotificationReceiver", "-a", action, *amArgs.toTypedArray())
         }
     }
 
     private fun ensureNotificationPermission() {
         if (notifPermissionGranted) return
-        if (runCatching { Sys.run("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS") }.isSuccess) {
+        // Sys.run reports failure in its exit code (e.g. the app is not installed
+        // yet), so check it: otherwise a failed grant is never tried again.
+        if (runCatching { Sys.run("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS").code == 0 }.getOrDefault(false)) {
             notifPermissionGranted = true
         }
     }
@@ -116,4 +118,37 @@ object AppBridge {
     private fun broadcast(action: String, vararg extras: String) {
         Sys.run("am", "broadcast", "--user", "0", "-f", FLAGS, "-n", TRIAL_RECEIVER, "-a", action, *extras)
     }
+}
+
+/**
+ * What the playback notification shows (see StatusNotificationReceiver). A
+ * value equal to the last one sent needs no update.
+ */
+data class PlaybackStatus(
+    val deviceName: String?,
+    val codecType: Int,
+    val spec1: Long,
+    val rateHz: Int,
+    val level: Int?,
+    val lossless: Boolean,
+    val locked: Boolean,
+    val lockLevel: Int,
+    val bitrateKbps: Long?,
+    val rssiDbm: Int?,
+    val lostPerS: Double? = null,
+) {
+    /** The receiver's extras; a missing value is its sentinel (-1, Int.MIN_VALUE). */
+    fun extras(): List<Pair<String, Any>> = listOf(
+        "device_name" to (deviceName ?: ""),
+        "codec_type" to codecType,
+        "codec_specific1" to spec1,
+        "sample_rate_hz" to rateHz,
+        "level" to (level ?: -1),
+        "lossless" to lossless,
+        "locked" to locked,
+        "lock_level" to lockLevel,
+        "bitrate_kbps" to (bitrateKbps ?: -1L),
+        "rssi_dbm" to (rssiDbm ?: Int.MIN_VALUE),
+        "lost_per_s" to (lostPerS?.toFloat() ?: -1f),
+    )
 }

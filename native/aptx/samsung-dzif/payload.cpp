@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "aptx_lib.h"
 #include "protocol.h"
 #include "layout.h"
 #include "settings.h"
@@ -47,6 +48,14 @@ extern "C" __attribute__((visibility("default"))) const s25::State *s25_debug_st
     return &state;
 }
 #ifndef S25_HAL_ONLY
+static uint8_t qti_lock;
+struct QtiLock {
+    QtiLock() {
+        while (__atomic_test_and_set(&qti_lock, __ATOMIC_ACQUIRE)) {
+        }
+    }
+    ~QtiLock() { __atomic_clear(&qti_lock, __ATOMIC_RELEASE); }
+};
 static VscCallback start_callback, stop_callback;
 // Ownership begins when START is submitted, not when its completion arrives.
 // The stack may cancel a pending start; keep that STOP in the same QTI protocol.
@@ -64,12 +73,17 @@ static bool qti_success(VscComplete *p) {
     return p && p->length && p->bytes && p->bytes[0] == 0;
 }
 static void qti_stop_response(VscComplete *p) {
-    // A failed stop does not establish that the controller released its stream.
-    if (qti_success(p))
-        qti_owned = false;
-    qti_stop_pending = false;
-    auto cb = stop_callback;
-    stop_callback = nullptr;
+    uint8_t status = p && p->length && p->bytes ? p->bytes[0] : 0x1f;
+    VscCallback cb;
+    {
+        QtiLock guard;
+        // Clear ownership on success, Command Disallowed (0x0c), or Unknown Connection (0x02).
+        if (status == 0 || status == 0x0c || status == 0x02)
+            qti_owned = false;
+        qti_stop_pending = false;
+        cb = stop_callback;
+        stop_callback = nullptr;
+    }
     qti_response(p, cb, 2);
 }
 static void qti_send_stop() {
@@ -77,19 +91,27 @@ static void qti_send_stop() {
     tramp_vendor(0xfc0a, 2, command, qti_stop_response);
 }
 static void qti_start_response(VscComplete *p) {
-    bool stopping = qti_stop_queued;
-    qti_start_pending = false;
-    qti_stop_queued = false;
-    // A failed fresh START cannot create ownership, even when cancellation was queued.
-    // A failed replacement START must not forget an already running QTI stream.
-    qti_owned = qti_success(p) || qti_prior_owned;
-    if (qti_success(p) && !stopping) {
+    bool ok = qti_success(p);
+    bool stopping;
+    uint16_t mode_val;
+    VscCallback cb;
+    {
+        QtiLock guard;
+        stopping = qti_stop_queued;
+        qti_start_pending = false;
+        qti_stop_queued = false;
+        // A failed fresh START cannot create ownership, even when cancellation was queued.
+        // A failed replacement START must not forget an already running QTI stream.
+        qti_owned = ok || qti_prior_owned;
+        mode_val = start_mode;
+        cb = start_callback;
+        start_callback = nullptr;
+    }
+    if (ok && !stopping) {
         // VS_QHCI_ENCODER_MODE_CHANGE, one TLV, encoder-mode id5, uint16 HQ/LL.
-        uint8_t mode[6] = {0x13, 1, 5, 2, uint8_t(start_mode), uint8_t(start_mode >> 8)};
+        uint8_t mode[6] = {0x13, 1, 5, 2, uint8_t(mode_val), uint8_t(mode_val >> 8)};
         tramp_vendor(0xfc0a, 6, mode, nullptr);
     }
-    auto cb = start_callback;
-    start_callback = nullptr;
     qti_response(p, cb, 1);
     // Deliver START before STOP, and do not issue a late mode update after cancellation.
     if (stopping)
@@ -98,17 +120,25 @@ static void qti_start_response(VscComplete *p) {
 // A native codec can replace a QTI stream after a failed STOP or link recovery.
 // Transfer protocol ownership only when that native START actually succeeds.
 static void native_start_response(VscComplete *p) {
-    bool stopping = qti_stop_queued;
-    native_start_pending = false;
-    qti_stop_queued = false;
-    if (qti_success(p))
-        qti_owned = false;
-    auto cb = start_callback;
-    start_callback = nullptr;
+    bool ok = qti_success(p);
+    bool stopping;
+    bool owned;
+    VscCallback cb;
+    {
+        QtiLock guard;
+        stopping = qti_stop_queued;
+        native_start_pending = false;
+        qti_stop_queued = false;
+        if (ok)
+            qti_owned = false;
+        owned = qti_owned;
+        cb = start_callback;
+        start_callback = nullptr;
+    }
     if (cb)
         cb(p);
     if (stopping) {
-        if (qti_owned)
+        if (owned)
             qti_send_stop();
         else {
             uint8_t command = 2;
@@ -117,12 +147,19 @@ static void native_start_response(VscComplete *p) {
     }
 }
 static void native_start(uint8_t n, uint8_t *p, VscCallback cb) {
-    if (!qti_owned) {
+    bool tracked = false;
+    {
+        QtiLock guard;
+        if (qti_owned) {
+            start_callback = cb;
+            native_start_pending = true;
+            tracked = true;
+        }
+    }
+    if (!tracked) {
         tramp_vendor(0xfd5d, n, p, cb);
         return;
     }
-    start_callback = cb;
-    native_start_pending = true;
     tramp_vendor(0xfd5d, n, p, native_start_response);
 }
 static void qti_busy(VscCallback cb, uint8_t sub) {
@@ -132,7 +169,12 @@ static void qti_busy(VscCallback cb, uint8_t sub) {
 }
 extern "C" void s25_vendor(uint16_t opcode, uint8_t n, uint8_t *p, VscCallback cb) {
     if (opcode == 0xfd5d && p && n == 57 && p[0] == 1) {
-        if (qti_start_pending || native_start_pending || qti_stop_pending) {
+        bool busy;
+        {
+            QtiLock guard;
+            busy = qti_start_pending || native_start_pending || qti_stop_pending;
+        }
+        if (busy) {
             qti_busy(cb, 1);
             return;
         }
@@ -143,34 +185,63 @@ extern "C" void s25_vendor(uint16_t opcode, uint8_t n, uint8_t *p, VscCallback c
         }
         uint8_t command[66];
         size_t count;
+        uint16_t mode_val;
         {
             Lock guard;
             count = s25::qti_start(p, n, &state, command, sizeof command);
-            start_mode = state.encoder_mode == 8192 ? 8192 : 4096;
+            mode_val = state.encoder_mode == 8192 ? 8192 : 4096;
         }
         if (count) {
-            start_callback = cb;
-            qti_prior_owned = qti_owned;
-            qti_owned = qti_start_pending = true;
+            {
+                QtiLock guard;
+                if (qti_start_pending || native_start_pending || qti_stop_pending) {
+                    busy = true;
+                } else {
+                    start_mode = mode_val;
+                    start_callback = cb;
+                    qti_prior_owned = qti_owned;
+                    qti_owned = qti_start_pending = true;
+                }
+            }
+            if (busy) {
+                qti_busy(cb, 1);
+                return;
+            }
             tramp_vendor(0xfc0a, (uint8_t)count, command, qti_start_response);
             return;
         }
         native_start(n, p, cb);
         return;
     }
-    if (opcode == 0xfd5d && p && n && p[0] == 2 &&
-        (qti_owned || qti_start_pending || native_start_pending || qti_stop_pending)) {
-        if (qti_stop_pending) {
+    if (opcode == 0xfd5d && p && n && p[0] == 2) {
+        enum { Pass, Busy, Queued, SendStop } action = Pass;
+        {
+            QtiLock guard;
+            if (qti_owned || qti_start_pending || native_start_pending || qti_stop_pending) {
+                if (qti_stop_pending) {
+                    action = Busy;
+                } else {
+                    stop_callback = cb;
+                    qti_stop_pending = true;
+                    if (qti_start_pending || native_start_pending) {
+                        qti_stop_queued = true;
+                        action = Queued;
+                    } else {
+                        action = SendStop;
+                    }
+                }
+            }
+        }
+        if (action == Busy) {
             qti_busy(cb, 2);
             return;
         }
-        stop_callback = cb;
-        qti_stop_pending = true;
-        if (qti_start_pending || native_start_pending)
-            qti_stop_queued = true;
-        else
+        if (action == Queued)
+            return;
+        if (action == SendStop) {
             qti_send_stop();
-        return;
+            return;
+        }
     }
     tramp_vendor(opcode, n, p, cb);
 }
@@ -178,7 +249,10 @@ extern "C" uint8_t s25_prs_cfg(void *cfg, uint8_t *p, uint16_t n, uint8_t *elem,
     if (n > 512) {
         if (elem)
             *elem = 7;
-        state.selected_seen = 0;
+        {
+            Lock guard;
+            state.selected_seen = 0;
+        }
         return 0x29;
     }
     uint8_t translated[512], local[512];
@@ -192,11 +266,12 @@ extern "C" uint8_t s25_prs_cfg(void *cfg, uint8_t *p, uint16_t n, uint8_t *elem,
     {
         Lock guard;
         r = s25::incoming(translated, translated_size, local, sizeof local, sig, &state);
+        if (r.error != s25::Error::Ok)
+            state.selected_seen = 0;
     }
     if (r.error != s25::Error::Ok) {
         if (elem)
             *elem = 7;
-        state.selected_seen = 0;
         return 0x29;
     }
     return tramp_prs_cfg(cfg, local, (uint16_t)r.size, elem, sig);
@@ -215,11 +290,11 @@ extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
     {
         Lock guard;
         r = s25::outgoing(internal, n, output, sizeof output, sig, &state);
+        if (r.error != s25::Error::Ok)
+            state.selected_seen = 0;
     }
-    if (r.error != s25::Error::Ok) {
-        state.selected_seen = 0;
+    if (r.error != s25::Error::Ok)
         return;
-    }
     uint8_t ll_output[256];
     size_t ll_size;
     if (!s25::ll::translate(output, r.size, ll_output, sizeof ll_output, &ll_size, true, sig))
@@ -235,7 +310,7 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
         return tramp_to_hal(out, codec);
     // Reconstruct a real HD ABI view solely for the stock converter; never mutate the live object.
     alignas(16) uint8_t view[0x1e0]{};
-    auto ctor = (void (*)(void *, int))(base() + 0x9771c0);
+    auto ctor = (void (*)(void *, int))(base() + s25_lib[s25::lib::aptx_hd_ctor]);
     ctor(view, *(int *)((uint8_t *)codec + 0x58));
     for (unsigned off = 0x60; off <= 0x160; off += 0x40) {
         memcpy(view + off, (uint8_t *)codec + off, 64);
@@ -268,7 +343,7 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     if (*(uint32_t *)(out + 0x58) != 3)
         return false;
     auto new_bytes = reinterpret_cast<void *(*)(size_t)>(
-        *reinterpret_cast<uintptr_t *>(base() + S25_MALLOC_GOT));
+        *reinterpret_cast<uintptr_t *>(base() + s25_lib[s25::lib::malloc_got]));
     auto *stream = (uint8_t *)new_bytes(S25_LATENCY_TAGGED_BYTES);
     if (!stream)
         return false;
@@ -340,8 +415,14 @@ extern "C" bool s25_specific(void *codec, uint8_t *config) {
 extern "C" bool s25_enabled(const uint8_t *cfg) {
     // Caller owns a mutable local configuration; apply LL's budget before it is sent to HAL.
     s25::ll::limit_hal(const_cast<uint8_t *>(cfg));
-    if (*(const uint32_t *)cfg == 9)
-        return state.selected_seen && s25::adaptive_valid(cfg);
+    if (*(const uint32_t *)cfg == 9) {
+        bool seen;
+        {
+            Lock guard;
+            seen = state.selected_seen != 0;
+        }
+        return seen && s25::adaptive_valid(cfg);
+    }
     return tramp_enabled(cfg);
 }
 #else

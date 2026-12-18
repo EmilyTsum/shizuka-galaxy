@@ -44,7 +44,7 @@ uint32_t publish(bool valid, uint32_t rate, uint32_t mode, uint32_t flags, uint3
     uint32_t next = (load(&c.sequence) + 2) & ~UINT32_C(1);
     if (!next) next = 2;
     __atomic_store_n(&c.sequence, next - 1, __ATOMIC_RELEASE);
-    __atomic_thread_fence(__ATOMIC_RELEASE); // publish odd before any payload stores
+    __atomic_thread_fence(__ATOMIC_ACQ_REL); // publish odd before any payload stores
     store(&c.magic, S25_LATENCY_CONTEXT_MAGIC);
     store(&c.abi, S25_LATENCY_CONTEXT_ABI);
     store(&c.size, sizeof c);
@@ -137,6 +137,7 @@ bool latency_validate_and_capture(uint8_t session, uint8_t *cfg) {
                                  uint32_t(flags_mode(uint8_t(flags))), flags, fp);
     } else if (accepted && n == S25_LATENCY_STREAM_BYTES && prior.cfg == cfg &&
                prior.begin == a->stream.begin && prior.capacity == a->stream.capacity &&
+               static_cast<size_t>(a->stream.capacity - a->stream.begin) >= S25_LATENCY_TAGGED_BYTES &&
                prior.sequence == load(&s25_latency_context.sequence) &&
                load(&s25_latency_context.valid) == 1 &&
                prior.fingerprint == latency_config_fingerprint(cfg)) {

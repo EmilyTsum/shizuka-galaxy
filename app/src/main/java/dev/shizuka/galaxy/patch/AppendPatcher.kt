@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Locale
 
 /** One byte replacement inside a stock library, checked against the stock bytes first. */
 class ByteEdit(val what: String, val vaddr: Long, val before: ByteArray, val after: ByteArray) {
@@ -25,13 +26,13 @@ data class AppendTarget(
     val payload: String,
     val payloadSha256: String,
     val edits: List<ByteEdit>,
+    /** How to move this target to another build of the library ([AptxPort]), or null. */
+    val port: AptxPort.Spec? = null,
 )
 
 /**
  * Patches a stock library with byte edits and appends a payload linked at a
- * fixed address inside the library's address space (native/aptx). Same
- * layout as the old repo's samsung_dzif.py, so the output is byte-identical
- * to the tested build:
+ * fixed address inside the library's address space (native/aptx):
  *
  *   [stock with edits][pad][16 KB page: new program header table][payload LOADs, each 16 KB aligned]
  *
@@ -45,11 +46,19 @@ object AppendPatcher {
     class Result(val bytes: ByteArray, val sha256: String, val tested: Boolean)
 
     fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
-    fun patch(stock: ByteArray, payload: ByteArray, target: AppendTarget, metadataVa: Long): Result {
-        val stockSha = sha256(stock)
-        require(stockSha == target.stockSha256) { "${target.path}: ${stockSha.take(16)}… is not the profiled build" }
+    fun patch(
+        stock: ByteArray,
+        payload: ByteArray,
+        target: AppendTarget,
+        metadataVa: Long,
+        checkStockSha: Boolean = true,
+    ): Result {
+        if (checkStockSha) {
+            val stockSha = sha256(stock)
+            require(stockSha == target.stockSha256) { "${target.path}: ${stockSha.take(16)}… is not the profiled build" }
+        }
         val payloadSha = sha256(payload)
         require(payloadSha == target.payloadSha256) { "${target.payload}: payload ${payloadSha.take(16)}… does not match aptx.json" }
         val old = Elf64(stock)
@@ -60,9 +69,14 @@ object AppendPatcher {
         require(pl.sections.none { (it.type == Elf64.SHT_RELA || it.type == Elf64.SHT_REL) && it.size > 0 }) {
             "payload has relocations"
         }
+        require(metadataVa % PAGE == 0L) { "metadata page address 0x${metadataVa.toString(16)} is not 16 KB aligned" }
+        require(old.phdrs.count { it.type == Elf64.PT_PHDR } == 1) { "stock needs one PT_PHDR" }
         val segs = pl.phdrs.filter { it.type == Elf64.PT_LOAD && it.memsz > 0 }
         require(segs.isNotEmpty() && segs.all { it.flags and 3 != 3 && it.vaddr > metadataVa + PAGE }) {
             "payload segments must be above the metadata page and not W+X"
+        }
+        require(segs.all { it.vaddr % PAGE == 0L }) {
+            "payload segments must be 16 KB aligned"
         }
         val stockEnd = old.phdrs.filter { it.type == Elf64.PT_LOAD }.maxOf { it.vaddr + it.memsz }
         require(metadataVa >= stockEnd) { "metadata page overlaps the stock image" }

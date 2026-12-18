@@ -9,6 +9,7 @@ sesl-preference = "1.1.0"
 junit = "4.13.2"
 orgjson = "20240303"
 smali = "3.0.9"
+xz = "1.10"
 
 [libraries]
 oneui-design = { module = "io.github.oneuiproject:design", version.ref = "oneui-design" }
@@ -19,6 +20,7 @@ sesl-preference = { module = "io.github.oneuiproject.sesl:preference", version.r
 junit = { module = "junit:junit", version.ref = "junit" }
 orgjson = { module = "org.json:json", version.ref = "orgjson" }
 smali = { module = "com.android.tools.smali:smali", version.ref = "smali" }
+xz = { module = "org.tukaani:xz", version.ref = "xz" }
 smali-baksmali = { module = "com.android.tools.smali:smali-baksmali", version.ref = "smali" }
 
 [plugins]

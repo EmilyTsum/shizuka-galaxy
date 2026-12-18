@@ -5,6 +5,7 @@ import android.system.Os
 import dev.shizuka.galaxy.core.LinkStats
 import dev.shizuka.galaxy.core.Paths
 import java.io.File
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
@@ -26,31 +27,55 @@ class LinkObserver(
     private val reader = File(moduleDir, "native/dsplog")
     private val stats = LinkStats()
     private val lock = Any()
+    private val procLock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var rssiThread: Thread? = null
     @Volatile private var deviceAddress: String? = null
     @Volatile private var backgroundWanted = false
+    @Volatile private var streaming = false
+    @Volatile private var appObservingCached = false
+    @Volatile var lastError: String? = null
+        private set
     private var retryAt = 0L
+    private var lastLoggedMode: String? = null
 
-    /** Whether the app recently requested live 10 Hz link observation. */
-    fun isAppObserving(now: Long = System.currentTimeMillis()): Boolean =
+    /** Whether the app recently requested live 10 Hz link observation (refreshed on [tick]). */
+    fun isAppObserving(): Boolean = appObservingCached
+
+    /** Whether Bluetooth audio is currently streaming. */
+    fun isStreaming(): Boolean = streaming
+
+    private fun checkAppObserving(now: Long): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
 
     /** Whether either the app or the playback status notification wants link observation. */
     fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
-        isAppObserving(now) || backgroundWanted
+        appObservingCached || backgroundWanted
 
     /** Keeps dsplog and controller RSSI running (at 1 Hz RSSI) while status notification is active. */
     fun setBackgroundWanted(wanted: Boolean) { backgroundWanted = wanted }
 
+    /**
+     * Whether Bluetooth audio is playing. audioadsprpcd only allocates the log ring
+     * dsplog reads while audio runs on the DSP, so idle starts would fail every time
+     * (exit 70). A new stream retries at once, whatever failed before it.
+     */
+    fun setStreaming(now: Boolean) {
+        if (now && !streaming) retryAt = 0L
+        streaming = now
+    }
+
     /** Call from the helper's tick (main looper) to start/stop background readers. */
     fun tick() {
         val now = System.currentTimeMillis()
-        val wanted = isObserving(now)
+        appObservingCached = checkAppObserving(now)
+        val wanted = appObservingCached || backgroundWanted
         val running = thread?.isAlive == true
-        if (wanted && !running && now >= retryAt) start()
-        if (wanted && controllerRssi != null && rssiThread?.isAlive != true) startRssi()
+        val wantRssi = wanted && controllerRssi != null && deviceAddress != null
+        if (wanted && streaming && !running && now >= retryAt) start()
+        if (wantRssi && rssiThread?.isAlive != true) startRssi()
+        if (!wantRssi && rssiThread != null) stopRssi()
         if (!wanted && (running || rssiThread != null)) stop()
     }
 
@@ -76,7 +101,12 @@ class LinkObserver(
     fun controllerRssiDbm(): Int? = synchronized(lock) { stats.latestControllerRssi(monotonicS()) }
 
     private fun start() {
-        if (!reader.isFile) { retryAt = Long.MAX_VALUE; log("link: ${reader.path} is missing"); return }
+        if (!reader.isFile) {
+            retryAt = Long.MAX_VALUE
+            lastError = "${reader.path} is missing"
+            log("link: ${reader.path} is missing")
+            return
+        }
         thread = Thread({ run() }, "link-observer").apply { isDaemon = true; start() }
     }
 
@@ -85,12 +115,26 @@ class LinkObserver(
         rssiThread = Thread({ runRssi(reader) }, "link-rssi").apply { isDaemon = true; start() }
     }
 
-    private fun stop() {
-        process?.destroy()
-        thread = null
+    private fun stopRssi() {
         val rt = rssiThread
         rssiThread = null
         rt?.interrupt()
+    }
+
+    private fun stop() {
+        thread = null
+        val p = synchronized(procLock) { process }
+        if (p != null) {
+            p.destroy()
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                p.destroyForcibly()
+                runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+            }
+            synchronized(procLock) {
+                if (process === p) process = null
+            }
+        }
+        stopRssi()
         synchronized(lock) { stats.clearHistory() }
     }
 
@@ -116,28 +160,61 @@ class LinkObserver(
 
     private fun run() {
         val started = System.currentTimeMillis()
+        var proc: Process? = null
         try {
             ensureWatched()
             if (thread !== Thread.currentThread()) return // stopped meanwhile
             val p = ProcessBuilder(reader.path, RUN_SECONDS.toString()).redirectErrorStream(false).start()
-            process = p
+            val keep = synchronized(procLock) {
+                if (thread !== Thread.currentThread()) {
+                    false
+                } else {
+                    process = p
+                    true
+                }
+            }
+            if (!keep) {
+                p.destroy()
+                return
+            }
+            proc = p
             p.outputStream.close()
             p.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     if (thread !== Thread.currentThread()) { p.destroy(); break }
-                    synchronized(lock) { stats.feed(line) }
+                    if (lastError != null) lastError = null
+                    val transition = synchronized(lock) {
+                        stats.feed(line)
+                        modeTag()
+                    }
+                    if (transition != null && transition != lastLoggedMode) {
+                        lastLoggedMode = transition
+                        log("link: $transition")
+                    }
                 }
             }
             val code = p.waitFor()
             val err = p.errorStream.bufferedReader().readText().trim()
-            if (code != 0 && code != 143) log("link: dsplog exited with $code${if (err.isEmpty()) "" else ": $err"}")
+            if (code == 0) {
+                lastError = null
+            } else if (code != 143) {
+                val detail = "dsplog exited with $code${if (err.isEmpty()) "" else ": $err"}"
+                if (thread === Thread.currentThread()) lastError = detail
+                log("link: $detail")
+            }
             // A quick failure is retried later, a finished run right away.
             if (code != 0 && System.currentTimeMillis() - started < 10_000) retryAt = System.currentTimeMillis() + RETRY_MS
         } catch (t: Throwable) {
-            log("link: observer failed: ${t.message}")
-            retryAt = System.currentTimeMillis() + RETRY_MS
+            if (thread === Thread.currentThread()) {
+                val detail = "observer failed: ${t.message}"
+                lastError = detail
+                log("link: $detail")
+                retryAt = System.currentTimeMillis() + RETRY_MS
+            }
         } finally {
-            process = null
+            synchronized(procLock) {
+                if (proc != null && process === proc) process = null
+            }
         }
     }
 
@@ -159,6 +236,20 @@ class LinkObserver(
     }
 
     private fun monotonicS() = System.nanoTime() / 1e9
+
+    /** Concise mode label for transition logging ("Lossless" vs "Lossy"). Caller holds [lock]. */
+    private fun modeTag(): String? {
+        val now = monotonicS()
+        if (stats.qlea.active(now)) {
+            val st = stats.qlea.state ?: return null
+            val ll = stats.qlea.lossless ?: return null
+            val prof = stats.qlea.profile?.let { " ($it)" } ?: ""
+            return "qlea $st$prof -> ${if (ll) "Lossless" else "Lossy"}"
+        }
+        val ll = stats.lossless ?: return null
+        val lv = stats.level ?: return null
+        return "a2dp level $lv -> ${if (ll) "Lossless" else "Lossy"}"
+    }
 
     companion object {
         val REQUEST = File(Paths.STATE_DIR, "observe")

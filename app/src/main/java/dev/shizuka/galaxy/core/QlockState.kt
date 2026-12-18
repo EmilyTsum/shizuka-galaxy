@@ -43,7 +43,7 @@ data class QlockState(
         .put("init_rate", initRate).put("init_mode", "0x" + initMode.toString(16)).put("init_r3", initR3)
         .put("alloc_rc", "0x" + allocRc.toString(16)).put("send_rc", sendRc).put("ack", ack)
         .put("ack_status", "0x" + ackStatus.toString(16)).put("applied", applied).put("failed", failed)
-        .put("rate_mismatch", rateMismatch).put("last_result", RESULTS.getOrElse(lastResult.toInt()) { "$lastResult" })
+        .put("rate_mismatch", rateMismatch).put("last_result", RESULTS.getOrElse(if (lastResult in 0L..Int.MAX_VALUE) lastResult.toInt() else -1) { "$lastResult" })
         .put("last_change_ns", lastChangeNs)
         .put("fill_port", "0x" + fillPort.toString(16)).put("inits", inits)
         .put("init_port", "0x" + initPort.toString(16)).put("init_ok", initOk).put("init_armed", initArmed)
@@ -59,16 +59,31 @@ data class QlockState(
         /** Finds the record at the start of one of the library's writable mappings. */
         fun read(pid: Int): QlockState? = locate(pid)?.let { readAt(pid, it) }
 
+        internal fun parseMapStarts(lines: Sequence<String>): List<Long> {
+            val suffix = "/$LIB"
+            val starts = ArrayList<Long>(4)
+            for (line in lines) {
+                val trimmed = line.removeSuffix(" (deleted)")
+                if (!trimmed.endsWith(suffix)) continue
+                val sp1 = trimmed.indexOf(' ')
+                if (sp1 <= 0 || sp1 + 2 >= trimmed.length) continue
+                if (trimmed[sp1 + 1] != 'r' || trimmed[sp1 + 2] != 'w') continue
+                val dash = trimmed.indexOf('-')
+                if (dash in 1 until sp1) {
+                    runCatching { java.lang.Long.parseUnsignedLong(trimmed.substring(0, dash), 16) }
+                        .getOrNull()?.let { starts.add(it) }
+                }
+            }
+            return starts
+        }
+
         /** Address of the record in [pid], or null if the hook is not loaded there. */
         fun locate(pid: Int): Long? {
-            val starts = File("/proc/$pid/maps").readLines().mapNotNull { line ->
-                val f = line.split(Regex("\\s+"), limit = 6)
-                if (f.size == 6 && f[1].startsWith("rw") && f[5].endsWith("/$LIB"))
-                    java.lang.Long.parseUnsignedLong(f[0].substringBefore('-'), 16) else null
-            }
+            val starts = File("/proc/$pid/maps").useLines { parseMapStarts(it) }
+            if (starts.isEmpty()) return null
             RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
+                val b = ByteArray(8)
                 for (start in starts) {
-                    val b = ByteArray(8)
                     mem.seek(start)
                     if (mem.read(b) == 8 && b.contentEquals(MAGIC)) return start
                 }
@@ -76,17 +91,27 @@ data class QlockState(
             return null
         }
 
-        /** Reads a consistent (even sequence) snapshot at [address]. */
+        internal fun hasValidHeader(b: ByteArray): Boolean {
+            if (b.size < BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return false
+            val head = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            return head.getInt(8) == ABI && head.getInt(12) == BYTES
+        }
+
+        /** Reads a consistent (double-read seqlock, even sequence) snapshot at [address]. */
         fun readAt(pid: Int, address: Long): QlockState? {
             RandomAccessFile("/proc/$pid/mem", "r").use { mem ->
+                val b1 = ByteArray(BYTES)
+                val b2 = ByteArray(BYTES)
                 repeat(10) {
-                    val b = ByteArray(BYTES)
                     mem.seek(address)
-                    if (mem.read(b) != BYTES || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return null
-                    val head = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                    if (head.getInt(8) != ABI || head.getInt(12) != BYTES) return null
-                    val s = parse(b)
-                    if (s.sequence and 1L == 0L) return s
+                    if (mem.read(b1) != BYTES || !hasValidHeader(b1)) return null
+                    val s1 = parse(b1)
+                    if ((s1.sequence and 1L) == 0L) {
+                        mem.seek(address)
+                        if (mem.read(b2) != BYTES || !hasValidHeader(b2)) return null
+                        val s2 = parse(b2)
+                        if (s1 == s2 && (s1.sequence and 1L) == 0L) return s1
+                    }
                     Thread.sleep(5)
                 }
             }
@@ -94,6 +119,7 @@ data class QlockState(
         }
 
         fun parse(b: ByteArray): QlockState {
+            require(b.size >= BYTES) { "QlockState buffer too small: ${b.size} < $BYTES" }
             val w = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
             fun u(o: Int) = w.getInt(o).toLong() and 0xffffffffL
             return QlockState(

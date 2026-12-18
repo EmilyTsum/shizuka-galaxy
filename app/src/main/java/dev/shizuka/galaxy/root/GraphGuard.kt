@@ -10,7 +10,7 @@ import dev.shizuka.galaxy.core.QlockState
  * current setting asks for, and either updates `br_level` live in place
  * ([Action.LIVE_UPDATE] via AGM when changing between locked levels 1..5 on an
  * already-armed graph) or asks for a stream restart ([Action.RESTART] via
- * [A2dpRestart]) when the IMCL link state itself must change (OFF <-> ON or
+ * [StreamRestart]) when the IMCL link state itself must change (OFF <-> ON or
  * rate mismatch).
  *
  * Only judged once the codec has been stable for [stableMs], so an INIT that
@@ -40,19 +40,41 @@ class GraphGuard(
     var liveUpdates = 0
         private set
 
+    fun reset() {
+        codecKey = null
+        codecSince = 0L
+        judged = null
+        target = null
+        attempts = 0
+        liveGraph = null
+        liveLevel = 0
+        lastCheck = Check.NONE
+    }
+
     fun step(
         now: Long,
         codec: ActiveCodec?,
         decision: QualityLockController.Decision,
         halPid: Int?,
         hook: QlockState?,
+        inCall: Boolean = false,
     ): Action {
-        val key = codec?.let { "${it.address}/${it.type}/${it.sampleRateHz}/${it.bitsPerSample}/${it.specific1}" }
+        if (codec == null) {
+            reset()
+            return Action.NONE
+        }
+        val key = "${codec.address}/${codec.type}/${codec.sampleRateHz}/${codec.bitsPerSample}/${codec.specific1}"
         if (key != codecKey) {
             codecKey = key
             codecSince = now
         }
-        if (codec == null || hook == null || halPid == null || !profile.hookSees(codec)) return Action.NONE
+        if (!profile.hookSees(codec)) {
+            lastCheck = Check.NONE
+            judged = null
+            return Action.NONE
+        }
+        if (hook == null || halPid == null) return Action.NONE
+        if (inCall) return Action.NONE
         if (now - codecSince < stableMs) return Action.NONE
         val t = "$key ${decision.line}"
         if (t != target) {
@@ -74,6 +96,8 @@ class GraphGuard(
         if (decision.level in 1..5 && hook.initArmed && hook.initOk && currentLevel in 1..5) {
             return if (codec.playing) Action.LIVE_UPDATE else Action.NONE
         }
+        // Never suspend A2DP while idle; wait until playback resumes (which changes [j]).
+        if (!codec.playing) return Action.NONE
         if (attempts >= maxAttempts) return Action.GIVE_UP
         attempts++
         restarts++

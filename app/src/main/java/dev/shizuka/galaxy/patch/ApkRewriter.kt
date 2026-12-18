@@ -31,9 +31,16 @@ object ApkRewriter {
 
     fun entries(zip: ByteArray): List<Entry> {
         val b = buf(zip)
+        val minEnd = maxOf(0, zip.size - 65557)
         var end = zip.size - 22
-        while (end >= 0 && b.getInt(end) != END) end--
-        require(end >= 0) { "not a zip file" }
+        while (end >= minEnd) {
+            if (b.getInt(end) == END) {
+                val commentLen = b.getShort(end + 20).toInt() and 0xffff
+                if (end + 22 + commentLen == zip.size) break
+            }
+            end--
+        }
+        require(end >= minEnd) { "not a zip file" }
         val count = b.getShort(end + 10).toInt() and 0xffff
         var p = b.getInt(end + 16).toLong() and 0xffffffffL
         require(count != 0xffff && p != 0xffffffffL) { "zip64 is not supported" }
@@ -79,13 +86,20 @@ object ApkRewriter {
             0 -> data
             8 -> {
                 val inf = Inflater(true)
-                inf.setInput(data)
-                val out = ByteArray(e.size.toInt())
-                var n = 0
-                while (n < out.size && !inf.finished()) n += inf.inflate(out, n, out.size - n)
-                inf.end()
-                require(n == out.size) { "$name: short inflate" }
-                out
+                try {
+                    inf.setInput(data)
+                    val out = ByteArray(e.size.toInt())
+                    var n = 0
+                    while (n < out.size && !inf.finished()) {
+                        val r = inf.inflate(out, n, out.size - n)
+                        if (r == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                        n += r
+                    }
+                    require(n == out.size) { "$name: short inflate" }
+                    out
+                } finally {
+                    inf.end()
+                }
             }
             else -> throw PatchException("$name: compression method ${e.method}")
         }

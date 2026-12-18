@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.shizuka.galaxy.patch
+
+import dev.shizuka.galaxy.core.QleaPriority
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Profile and on-device patchers for aptX Adaptive LE (QLEA) from
+ * profiles/<id>/qlea.json. Patches:
+ * - libbluetooth_jni.so (shared with AptxFeature via SharedTargetSpec)
+ * - btaudio_offload_if.so (audio HAL)
+ * - audio_set_configurations.json & audio_set_scenarios.json (LE Audio Media configs)
+ * - usecaseKvManager.xml (1-line fix removing BtFormat=APTX_AD_QLEA GKV on BLE TX
+ *   so ACDB opens COPv2 Depacketizer 0x40a4 wired to QLEA encoder 0x44bf via IMCL)
+ */
+class QleaProfile(
+    val jni: ElfTarget,
+    val btao: ElfTarget,
+    val configurations: JsonTarget,
+    val scenarios: JsonTarget,
+    val usecaseKv: XmlTarget,
+    val dspConfigPath: String,
+    val qhsHciOcf: Int,
+    val qhsHciCommands: List<ByteArray>,
+) {
+    class FileEdit(val offset: Int, val before: ByteArray, val after: ByteArray) {
+        init {
+            require(before.size == after.size && before.isNotEmpty()) { "edit at 0x${offset.toString(16)}: size mismatch" }
+        }
+    }
+
+    data class ElfTarget(
+        val path: String,
+        val namespaces: List<String>,
+        val stockSha256: String,
+        val testedPatchedSha256: String?,
+        val edits: List<FileEdit>,
+    )
+
+    data class JsonTarget(
+        val path: String,
+        val namespaces: List<String>,
+        val stockSha256: String,
+    )
+
+    data class XmlTarget(
+        val path: String,
+        val namespaces: List<String>,
+        val deviceId: String,
+        val codecFormat: String,
+        val removeKey: String,
+        val removeValue: String,
+    )
+
+    /** Applies in-place byte edits for [target] onto [bytes], verifying stock bytes first. */
+    fun patchElf(target: ElfTarget, bytes: ByteArray, checkStockSha: Boolean = true): ByteArray {
+        if (checkStockSha) {
+            val sha = AppendPatcher.sha256(bytes)
+            require(sha == target.stockSha256) { "${target.path}: ${sha.take(16)}… is not the profiled build" }
+        }
+        val out = bytes.copyOf()
+        val touched = HashSet<Int>()
+        for (e in target.edits) {
+            require(e.offset >= 0 && e.offset + e.before.size <= bytes.size) {
+                "${target.path}: edit 0x${e.offset.toString(16)} out of bounds"
+            }
+            require(bytes.copyOfRange(e.offset, e.offset + e.before.size).contentEquals(e.before)) {
+                "${target.path}: stock bytes at 0x${e.offset.toString(16)} differ from profile"
+            }
+            for (i in e.after.indices) {
+                require(touched.add(e.offset + i)) { "${target.path}: overlapping edit at 0x${(e.offset + i).toString(16)}" }
+                out[e.offset + i] = e.after[i]
+            }
+        }
+        if (checkStockSha && target.testedPatchedSha256 != null) {
+            val sha = AppendPatcher.sha256(out)
+            require(sha == target.testedPatchedSha256) {
+                "${target.path}: patched hash ${sha.take(16)}… != tested ${target.testedPatchedSha256.take(16)}…"
+            }
+        }
+        return out
+    }
+
+    /** Inserts QLEA V2 48/96 kHz and LC3 7.5 ms low-latency codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
+    fun patchAudioSetConfigurations(stockJson: String): String {
+        val root = JSONObject(stockJson)
+        val codecs = root.getJSONArray("codec_configurations")
+        val qos = root.getJSONArray("qos_configurations")
+        val configs = root.getJSONArray("configurations")
+
+        val codecEntries = listOf(
+            qleaCodecConfig(CODEC_48, 8),
+            qleaCodecConfig(CODEC_96, 10),
+            lc3LowLatencyCodecConfig(CODEC_LC3_48_3_155, 155),
+        )
+        val qosEntries = listOf(
+            JSONObject()
+                .put("name", QOS_R10_L74)
+                .put("retransmission_number", 10)
+                .put("max_transport_latency", 74),
+            JSONObject()
+                .put("name", QOS_R3_L8)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 3)
+                .put("max_transport_latency", 8),
+            JSONObject()
+                .put("name", QOS_R3_L15)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 3)
+                .put("max_transport_latency", 15),
+            JSONObject()
+                .put("name", QOS_R2_L6)
+                .put("target_latency", "LOW")
+                .put("retransmission_number", 2)
+                .put("max_transport_latency", 6),
+        )
+        val configEntries = listOf(
+            qleaSetConfig(CFG_48, CODEC_48, QOS_R10_L74),
+            qleaSetConfig(CFG_96, CODEC_96, QOS_R10_L74),
+            qleaSetConfig(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
+            qleaSetConfig(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
+        )
+
+        root.put("codec_configurations", prependUniqueByName(codecs, codecEntries))
+        root.put("qos_configurations", prependUniqueByName(qos, qosEntries))
+        root.put("configurations", prependUniqueByName(configs, configEntries))
+        return root.toString(4) + "\n"
+    }
+
+    /** Updates the "Media" and "Game" scenarios in stock audio_set_scenarios.json according to [priority]. */
+    fun patchAudioSetScenarios(stockJson: String, priority: QleaPriority): String {
+        val root = JSONObject(stockJson)
+        val scns = root.getJSONArray("scenarios")
+        val managedMedia = setOf(CFG_48, CFG_96, CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155)
+        val gameTop = listOf(CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155, STOCK_LC3_48_3_LL, STOCK_LC3_48_1_LL)
+        var foundMedia = false
+        for (i in 0 until scns.length()) {
+            val s = scns.getJSONObject(i)
+            when (s.optString("name")) {
+                "Media" -> {
+                    foundMedia = true
+                    val existing = s.getJSONArray("configurations")
+                    val kept = mutableListOf<String>()
+                    for (j in 0 until existing.length()) {
+                        val c = existing.getString(j)
+                        if (c !in managedMedia) kept += c
+                    }
+                    val ordered = when (priority) {
+                        QleaPriority.LOSSLESS_48 -> listOf(CFG_48, CFG_96) + kept
+                        QleaPriority.HQ_96 -> listOf(CFG_96, CFG_48) + kept
+                        QleaPriority.LC3_LL -> gameTop + kept.filterNot { it in gameTop }
+                        QleaPriority.LC3 -> kept
+                    }
+                    s.put("configurations", JSONArray(ordered))
+                }
+                "Game" -> {
+                    val existing = s.getJSONArray("configurations")
+                    val kept = mutableListOf<String>()
+                    for (j in 0 until existing.length()) {
+                        val c = existing.getString(j)
+                        if (c !in gameTop) kept += c
+                    }
+                    s.put("configurations", JSONArray(gameTop + kept))
+                }
+            }
+        }
+        require(foundMedia) { "audio_set_scenarios.json has no Media scenario" }
+        return root.toString(4) + "\n"
+    }
+
+    /**
+     * Removes the single `<graph_kv key="0xB5000000" value="0xB5000007"/>` line inside
+     * `<device id="PAL_DEVICE_IN_BLUETOOTH_BLE">` / `<keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE">`
+     * so ACDB selects subgraph 0xb000010c (COPv2 Depacketizer 0x40a4 wired to QLEA 0x44bf).
+     */
+    fun patchUsecaseKvManager(stockXml: String): String {
+        val deviceHeader = Regex("""<device\s+id="${Regex.escape(usecaseKv.deviceId)}"\s*>""")
+        val deviceStart = deviceHeader.find(stockXml)?.range?.first
+            ?: throw IllegalArgumentException("usecaseKvManager.xml missing device ${usecaseKv.deviceId}")
+        val deviceEnd = stockXml.indexOf("</device>", deviceStart)
+            .takeIf { it > deviceStart }
+            ?: throw IllegalArgumentException("usecaseKvManager.xml unclosed device ${usecaseKv.deviceId}")
+
+        val deviceSlice = stockXml.substring(deviceStart, deviceEnd)
+        val kvHeader = Regex("""<keys_and_values\b[^>]*CodecFormat="${Regex.escape(usecaseKv.codecFormat)}"[^>]*Hostless="TRUE"[^>]*>""")
+        val kvMatch = kvHeader.find(deviceSlice)
+            ?: throw IllegalArgumentException("usecaseKvManager.xml missing ${usecaseKv.codecFormat} Hostless block")
+        val kvStart = deviceStart + kvMatch.range.first
+        val kvEnd = stockXml.indexOf("</keys_and_values>", kvStart)
+            .takeIf { it in (kvStart + 1)..deviceEnd }
+            ?: throw IllegalArgumentException("usecaseKvManager.xml unclosed keys_and_values for ${usecaseKv.codecFormat}")
+
+        val kvSlice = stockXml.substring(kvStart, kvEnd)
+        val lineRegex = Regex(
+            """^[ \t]*<graph_kv\s+key="${Regex.escape(usecaseKv.removeKey)}"\s+value="${Regex.escape(usecaseKv.removeValue)}"\s*/>\r?\n""",
+            RegexOption.MULTILINE,
+        )
+        val matches = lineRegex.findAll(kvSlice).toList()
+        require(matches.size == 1) {
+            "usecaseKvManager.xml expected 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}"
+        }
+        val m = matches.single()
+        val absStart = kvStart + m.range.first
+        val absEnd = kvStart + m.range.last + 1
+        return stockXml.substring(0, absStart) + stockXml.substring(absEnd)
+    }
+
+    companion object {
+        const val CODEC_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48"
+        const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
+        const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
+        const val QOS_R10_L74 = "VND_QoS_Config_R10_L74"
+        const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
+        const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
+        const val QOS_R2_L6 = "VND_QoS_Config_R2_L6"
+        const val QOS_LOW_LATENCY = "QoS_Config_Low_Latency"
+        const val CFG_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_High_Reliability"
+        const val CFG_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96_High_Reliability"
+        const val CFG_LC3_LL_155_R3_L8 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L8"
+        const val CFG_LC3_LL_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_Low_Latency"
+        const val STOCK_LC3_48_3_LL = "Two-OneChan-SnkAse-Lc3_48_3_Low_Latency"
+        const val STOCK_LC3_48_1_LL = "Two-OneChan-SnkAse-Lc3_48_1_Low_Latency"
+
+        fun parse(text: String): QleaProfile {
+            val j = JSONObject(text)
+            require(j.getInt("schema") == 1) { "unsupported qlea.json schema" }
+            val cmds = j.getJSONArray("qhs_hci_commands")
+            return QleaProfile(
+                jni = parseElfTarget(j.getJSONObject("jni")),
+                btao = parseElfTarget(j.getJSONObject("btao")),
+                configurations = parseJsonTarget(j.getJSONObject("audio_set_configurations")),
+                scenarios = parseJsonTarget(j.getJSONObject("audio_set_scenarios")),
+                usecaseKv = parseXmlTarget(j.getJSONObject("usecase_kv_manager")),
+                dspConfigPath = j.getString("dsp_config_path"),
+                qhsHciOcf = parseHexInt(j.getString("qhs_hci_ocf")),
+                qhsHciCommands = List(cmds.length()) { decodeHex(cmds.getString(it)) },
+            )
+        }
+
+        private fun parseElfTarget(j: JSONObject): ElfTarget {
+            val ns = j.getJSONArray("namespaces")
+            val edits = j.getJSONArray("edits")
+            return ElfTarget(
+                path = j.getString("path"),
+                namespaces = List(ns.length()) { ns.getString(it) },
+                stockSha256 = j.getString("stock_sha256"),
+                testedPatchedSha256 = j.optString("tested_patched_sha256").takeIf { it.isNotEmpty() && !j.isNull("tested_patched_sha256") },
+                edits = List(edits.length()) { i ->
+                    val e = edits.getJSONObject(i)
+                    val off = parseHexInt(e.getString("offset"))
+                    val after = decodeHex(e.getString("after"))
+                    val before = if (e.has("before_zero_len")) ByteArray(e.getInt("before_zero_len"))
+                        else decodeHex(e.getString("before"))
+                    FileEdit(off, before, after)
+                },
+            )
+        }
+
+        private fun parseJsonTarget(j: JSONObject): JsonTarget {
+            val ns = j.getJSONArray("namespaces")
+            return JsonTarget(j.getString("path"), List(ns.length()) { ns.getString(it) }, j.getString("stock_sha256"))
+        }
+
+        private fun parseXmlTarget(j: JSONObject): XmlTarget {
+            val ns = j.getJSONArray("namespaces")
+            return XmlTarget(
+                path = j.getString("path"),
+                namespaces = List(ns.length()) { ns.getString(it) },
+                deviceId = j.getString("device_id"),
+                codecFormat = j.getString("codec_format"),
+                removeKey = j.getString("remove_key"),
+                removeValue = j.getString("remove_value"),
+            )
+        }
+
+        private fun qleaCodecConfig(name: String, samplingFreqEnum: Int): JSONObject = JSONObject()
+            .put("name", name)
+            .put("subconfigurations", JSONArray().put(
+                JSONObject()
+                    .put("ase_cnt", 2)
+                    .put("direction", "SINK")
+                    .put("codec_id", JSONObject()
+                        .put("coding_format", 255)
+                        .put("vendor_company_id", 10)
+                        .put("vendor_codec_id", 1))
+                    .put("codec_configuration", JSONArray().put(
+                        JSONObject()
+                            .put("name", "sampling_frequency")
+                            .put("type", 129)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(samplingFreqEnum))),
+                    ))
+                    .put("ase_channel_cnt", 1),
+            ))
+
+        private fun lc3LowLatencyCodecConfig(name: String, octetsPerFrame: Int): JSONObject = JSONObject()
+            .put("name", name)
+            .put("subconfigurations", JSONArray().put(
+                JSONObject()
+                    .put("ase_cnt", 2)
+                    .put("direction", "SINK")
+                    .put("codec_id", JSONObject()
+                        .put("coding_format", 6)
+                        .put("vendor_company_id", 0)
+                        .put("vendor_codec_id", 0))
+                    .put("codec_configuration", JSONArray()
+                        .put(JSONObject()
+                            .put("name", "sampling_frequency")
+                            .put("type", 1)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(8))))
+                        .put(JSONObject()
+                            .put("name", "frame_duration")
+                            .put("type", 2)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(0))))
+                        .put(JSONObject()
+                            .put("name", "octets_per_codec_frame")
+                            .put("type", 4)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(octetsPerFrame and 0xff).put((octetsPerFrame shr 8) and 0xff))))
+                        .put(JSONObject()
+                            .put("name", "codec_frame_blocks_per_sdu")
+                            .put("type", 5)
+                            .put("compound_value", JSONObject().put("value", JSONArray().put(1)))))
+                    .put("ase_channel_cnt", 1),
+            ))
+
+        private fun qleaSetConfig(name: String, codecName: String, qosName: String): JSONObject = JSONObject()
+            .put("name", name)
+            .put("codec_config_name", codecName)
+            .put("qos_config_name", JSONArray().put(qosName))
+
+        private fun prependUniqueByName(existing: JSONArray, entries: List<JSONObject>): JSONArray {
+            val names = entries.map { it.getString("name") }.toSet()
+            val out = JSONArray()
+            entries.forEach { out.put(it) }
+            for (i in 0 until existing.length()) {
+                val item = existing.getJSONObject(i)
+                if (item.optString("name") !in names) out.put(item)
+            }
+            return out
+        }
+
+        private fun parseHexInt(s: String): Int =
+            if (s.startsWith("0x", ignoreCase = true)) s.substring(2).toInt(16) else s.toInt()
+
+        internal fun decodeHex(hex: String): ByteArray {
+            require(hex.length % 2 == 0) { "odd hex length" }
+            return ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        }
+    }
+}

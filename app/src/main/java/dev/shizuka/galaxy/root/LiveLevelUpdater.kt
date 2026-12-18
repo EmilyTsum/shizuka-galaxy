@@ -2,7 +2,6 @@
 package dev.shizuka.galaxy.root
 
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * Applies a new quality-lock level (1..5) directly to the running A2DP aptX
@@ -18,16 +17,11 @@ class LiveLevelUpdater(moduleDir: File) {
         if (level !in 1..5) return Result(false, "level $level out of range")
         if (!tool.isFile) return Result(false, "${tool.path} missing")
         return runCatching {
-            val pb = ProcessBuilder(tool.path, level.toString()).redirectErrorStream(true)
+            val pb = ProcessBuilder(tool.path, level.toString())
             pb.environment()["LD_LIBRARY_PATH"] = "/system/lib64:/vendor/lib64"
-            val p = pb.start()
-            p.outputStream.close()
-            val out = p.inputStream.bufferedReader().readText().trim()
-            if (!p.waitFor(3, TimeUnit.SECONDS)) {
-                p.destroyForcibly()
-                return Result(false, "timeout")
-            }
-            Result(p.exitValue() == 0, out.ifEmpty { "exit ${p.exitValue()}" })
+            val out = Sys.runProcess(pb, 3_000L, "timeout")
+            if (out.code == -1 && out.text == "timeout") return Result(false, "timeout")
+            Result(out.code == 0, out.text.ifEmpty { "exit ${out.code}" })
         }.getOrElse { Result(false, it.message ?: it.toString()) }
     }
 }

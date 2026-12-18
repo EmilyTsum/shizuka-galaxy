@@ -129,6 +129,18 @@
           "insert": "    iget-object v3, p0, Lcom/android/bluetooth/hfp/HeadsetStateMachine;->mHeadsetService:Lcom/android/bluetooth/hfp/HeadsetService;\n\n    invoke-virtual {v3}, Lcom/android/bluetooth/hfp/HeadsetService;->isAptXSwbEnabled()Z\n\n    move-result v3\n\n    if-eqz v3, :s25_aptx_swb_done\n\n    iget-boolean v3, p0, Lcom/android/bluetooth/hfp/HeadsetStateMachine;->mHasSwbAptXEnabled:Z\n\n    if-eqz v3, :s25_aptx_swb_off\n\n    const-string v3, \";bt_swb=0\"\n\n    goto :s25_aptx_swb_append\n\n    :s25_aptx_swb_off\n    const-string v3, \";bt_swb=65535\"\n\n    :s25_aptx_swb_append\n    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n    :s25_aptx_swb_done\n"
         }
       ]
+    },
+    {
+      "path": "smali/com/android/bluetooth/btservice/AdapterServiceBinder.smali",
+      "before_sha256": "ea5671be4121795528108e5a619bf776149412c77b9155a7c1aa20f097fcd068",
+      "after_sha256": "e1855ca3bd80a3bdb990dad8b2c5f6bd4997c6a742c8654df84751006d3ba8d6",
+      "edits": [
+        {
+          "line": 9167,
+          "delete": 0,
+          "insert": "\n    if-eqz p3, :s25_alias_allow\n\n    const-string v0, \"com.google.android.gms\"\n\n    invoke-virtual {p3}, Landroid/content/AttributionSource;->getPackageName()Ljava/lang/String;\n\n    move-result-object v1\n\n    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n    move-result v0\n\n    if-eqz v0, :s25_alias_allow\n\n    const/4 v0, 0x0\n\n    return v0\n\n    :s25_alias_allow\n"
+        }
+      ]
     }
   ]
 }

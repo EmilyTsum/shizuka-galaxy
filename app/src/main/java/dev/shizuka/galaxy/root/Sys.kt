@@ -12,14 +12,38 @@ import java.util.concurrent.TimeUnit
 object Sys {
     data class Out(val code: Int, val text: String)
 
-    fun run(vararg cmd: String, timeoutS: Long = 30): Out {
-        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
-        val text = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) {
+    fun run(vararg cmd: String, timeoutS: Long = 30): Out =
+        runProcess(ProcessBuilder(*cmd), timeoutS * 1000L, "timeout: ${cmd.joinToString(" ")}")
+
+    /**
+     * Runs [pb] with stdout+stderr drained on a background thread so [Process.waitFor]
+     * always enforces [timeoutMs] even if the child stalls or fills the pipe buffer.
+     */
+    fun runProcess(pb: ProcessBuilder, timeoutMs: Long, timeoutText: String = "timeout"): Out {
+        pb.redirectErrorStream(true)
+        val p = pb.start()
+        runCatching { p.outputStream.close() }
+        val buf = StringBuilder()
+        val drainer = Thread({
+            runCatching {
+                p.inputStream.bufferedReader().use { r ->
+                    val chunk = CharArray(4096)
+                    while (true) {
+                        val n = r.read(chunk)
+                        if (n < 0) break
+                        buf.append(chunk, 0, n)
+                    }
+                }
+            }
+        }, "proc-drain").apply { isDaemon = true; start() }
+        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
             p.destroyForcibly()
-            return Out(-1, "timeout: ${cmd.joinToString(" ")}")
+            runCatching { p.inputStream.close() }
+            runCatching { drainer.join(500) }
+            return Out(-1, timeoutText)
         }
-        return Out(p.exitValue(), text.trim())
+        runCatching { drainer.join(1000) }
+        return Out(p.exitValue(), buf.toString().trim())
     }
 
     fun check(vararg cmd: String): String {
@@ -45,9 +69,12 @@ object Sys {
         val major = ((dev ushr 8) and 0xfff) or ((dev ushr 32) and 0xfffff000L)
         val minor = (dev and 0xff) or ((dev ushr 12) and 0xffffff00L)
         val majMin = "$major:$minor"
-        return File("/proc/$pid/mountinfo").readLines().any {
-            val f = it.split(' ')
-            f.getOrNull(4) == target && f.getOrNull(2) == majMin
+        return File("/proc/$pid/mountinfo").useLines { lines ->
+            lines.any { line ->
+                if (!line.contains(target)) return@any false
+                val f = line.split(' ')
+                f.getOrNull(4) == target && f.getOrNull(2) == majMin
+            }
         }
     }
 
@@ -71,21 +98,85 @@ object Sys {
         else -> throw IOException("unknown mount namespace '$ns'")
     }
 
-    fun pidsOf(name: String): List<Int> =
-        run("pidof", name).text.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
+    private val pidCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun processName(pid: Int): String? {
+        val cmd = runCatching { File("/proc/$pid/cmdline").readBytes() }.getOrNull()
+        if (cmd != null && cmd.isNotEmpty()) {
+            val end = cmd.indexOf(0.toByte()).let { if (it < 0) cmd.size else it }
+            if (end > 0) {
+                val arg0 = String(cmd, 0, end, Charsets.UTF_8)
+                val slash = arg0.lastIndexOf('/')
+                return if (slash >= 0) arg0.substring(slash + 1) else arg0
+            }
+        }
+        return runCatching { File("/proc/$pid/comm").readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Finds all PIDs whose argv[0] basename or comm matches [name], without forking pidof. */
+    fun pidsOf(name: String): List<Int> {
+        val out = ArrayList<Int>(4)
+        val entries = File("/proc").list() ?: return out
+        for (entry in entries) {
+            val pid = entry.toIntOrNull() ?: continue
+            if (processName(pid) == name) out.add(pid)
+        }
+        return out
+    }
+
+    /**
+     * Fast cached lookup for a single long-lived process (e.g. system_server,
+     * zygote64, com.android.bluetooth). Verifies the cached PID with 1-2 /proc
+     * reads and only scans /proc when the process has restarted.
+     */
+    fun cachedPidOf(name: String, requiredParent: Int? = null): Int? {
+        val key = if (requiredParent != null) "$name@$requiredParent" else name
+        pidCache[key]?.let { pid ->
+            if (processName(pid) == name && (requiredParent == null || parentPid(pid) == requiredParent)) {
+                return pid
+            }
+            pidCache.remove(key, pid)
+        }
+        val found = pidsOf(name).firstOrNull { requiredParent == null || parentPid(it) == requiredParent }
+        if (found != null) pidCache[key] = found
+        return found
+    }
 
     fun parentPid(pid: Int): Int? = runCatching {
         File("/proc/$pid/stat").readText().substringAfterLast(") ").split(' ')[1].toInt()
     }.getOrNull()
 
     /** The primary zygote64 (started by init; Zygisk helpers and app zygotes have other parents). */
-    fun zygotePid(): Int? = pidsOf("zygote64").firstOrNull { parentPid(it) == 1 }
+    fun zygotePid(): Int? = cachedPidOf("zygote64", requiredParent = 1)
 
     /** The Bluetooth app process forked from zygote64. */
     fun bluetoothPid(): Int? {
         val z = zygotePid() ?: return null
-        return pidsOf("com.android.bluetooth").firstOrNull { parentPid(it) == z }
+        return cachedPidOf("com.android.bluetooth", requiredParent = z)
     }
+
+    /**
+     * Whether process [pid] maps [file] itself at [path]: the mapping's
+     * device and inode are [file]'s, so a bind mount over [path] made after
+     * the process loaded the original does not count.
+     */
+    private val SPACES_RE = Regex(" +")
+    private val BT_STATE_RE = Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE)
+    private val BT_CRASHES_RE = Regex("Bluetooth crashed (\\d+) time")
+
+    fun mapsFile(pid: Int, path: String, file: File): Boolean = runCatching {
+        val st = Os.stat(file.path)
+        val major = ((st.st_dev ushr 8) and 0xfff) or ((st.st_dev ushr 32) and 0xfffff000L)
+        val minor = (st.st_dev and 0xff) or ((st.st_dev ushr 12) and 0xffffff00L)
+        File("/proc/$pid/maps").useLines { lines ->
+            lines.any { l ->
+                if (!l.endsWith(path)) return@any false
+                val f = l.split(SPACES_RE)
+                val dev = f.getOrNull(3)?.split(':') ?: return@any false
+                dev.size == 2 && dev[0].toLong(16) == major && dev[1].toLong(16) == minor && f.getOrNull(4)?.toLongOrNull() == st.st_ino
+            }
+        }
+    }.getOrDefault(false)
 
     fun maps(pid: Int, path: String): Boolean = runCatching {
         File("/proc/$pid/maps").useLines { lines -> lines.any { it.endsWith(path) } }
@@ -126,13 +217,20 @@ object Sys {
         throw IOException("$service did not restart within ${timeoutMs / 1000} s")
     }
 
+    /** Why Bluetooth features cannot be brought live yet (boot not done, Bluetooth off), or null. */
+    fun bluetoothNotReady(): String? = when {
+        RootFiles.systemProperty("sys.boot_completed") != "1" -> "waiting for boot to complete"
+        bluetoothState() != "ON" -> "turn Bluetooth on first"
+        else -> null
+    }
+
     /** "ON", "OFF", "BLE_ON", ... from bluetooth_manager. */
     fun bluetoothState(): String? =
-        Regex("^ {2}State: +(\\S+)", RegexOption.MULTILINE).find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
+        BT_STATE_RE.find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)
 
     /** bluetooth_manager's "Bluetooth crashed N times" (killing the process counts too). */
     fun bluetoothCrashes(): Int? =
-        Regex("Bluetooth crashed (\\d+) time").find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)?.toIntOrNull()
+        BT_CRASHES_RE.find(run("dumpsys", "bluetooth_manager").text)?.groupValues?.get(1)?.toIntOrNull()
 
     /** Turns Bluetooth on or off and waits for the state; false on timeout. */
     fun setBluetooth(on: Boolean, timeoutMs: Long = 25_000): Boolean {

@@ -41,6 +41,23 @@ data class AptxProfile(
             return ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         }
         private fun strings(o: JSONObject, key: String) = o.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
+        private fun optNullableString(o: JSONObject, key: String): String? =
+            if (o.isNull(key)) null else o.optString(key).ifEmpty { null }
+
+        private fun port(p: JSONObject): AptxPort.Spec {
+            fun range(x: JSONObject) = AptxPort.Range(optNullableString(x, "what") ?: "lib table", hex(x.getString("vaddr")), x.optInt("words", x.optInt("count")))
+            val windows = p.getJSONArray("windows").let { a ->
+                List(a.length()) { i ->
+                    val w = a.getJSONObject(i)
+                    SignatureMap.Window(w.getString("name"), w.getString("function"), hex(w.getString("va")), w.getString("hex"))
+                }
+            }
+            val got = p.getJSONArray("got").let { a ->
+                List(a.length()) { i -> a.getJSONObject(i).let { AptxPort.GotSlot(it.getString("name"), it.getString("symbol"), hex(it.getString("va"))) } }
+            }
+            val relocate = p.getJSONArray("relocate").let { a -> List(a.length()) { range(a.getJSONObject(it)) } }
+            return AptxPort.Spec(windows, got, relocate, p.optJSONObject("lib_table")?.let(::range))
+        }
 
         fun parse(text: String): AptxProfile {
             val j = JSONObject(text)
@@ -59,10 +76,11 @@ data class AptxProfile(
                         path = t.getString("path"),
                         namespaces = strings(t, "namespaces"),
                         stockSha256 = t.getString("stock_sha256"),
-                        testedPatchedSha256 = t.optString("tested_patched_sha256").ifEmpty { null },
+                        testedPatchedSha256 = optNullableString(t, "tested_patched_sha256"),
                         payload = t.getString("payload"),
                         payloadSha256 = t.getString("payload_sha256"),
                         edits = edits,
+                        port = t.optJSONObject("port")?.let(::port),
                     )
                 }
             }

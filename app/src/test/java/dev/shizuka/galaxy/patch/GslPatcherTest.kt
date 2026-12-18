@@ -74,6 +74,18 @@ class GslPatcherTest {
     }
 
     @Test
+    fun analyzesStockGslDynamically() {
+        val analyzed = GslAnalyzer.analyze(stock)
+        assertEquals(profile.stockSha256, analyzed.stockSha256)
+        assertEquals(profile.spfFillReturnRva, analyzed.spfFillReturnRva)
+        assertEquals(profile.encoderSg, analyzed.encoderSg)
+        assertEquals(profile.graphPortOffset, analyzed.graphPortOffset)
+        assertEquals(28, analyzed.graphRegister)
+        // Patching with the dynamically analyzed profile is byte-identical to the verified build.
+        assertArrayEquals(GslPatcher.patch(stock, payload, profile).bytes, GslPatcher.patch(stock, payload, analyzed).bytes)
+    }
+
+    @Test
     fun rejectsOtherBuilds() {
         val other = stock.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
         assertNotNull(runCatching { GslPatcher.patch(other, payload, profile) }.exceptionOrNull() as? PatchException)

@@ -107,4 +107,52 @@ class GraphGuardTest {
         // Once playback resumes on the same graph, LIVE_UPDATE fires immediately.
         assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(3000, hq96, d3, 100, h))
     }
+
+    @Test
+    fun idleRestartWaitsUntilPlaybackStarts() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val unarmed = hook(inits = 1, armed = false, level = 0)
+
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96Idle, d5, 100, unarmed))
+        // Still idle after stableMs: must NOT suspend A2DP while idle.
+        assertEquals(GraphGuard.Action.NONE, g.step(2000, hq96Idle, d5, 100, unarmed))
+        assertEquals(GraphGuard.Check.WRONG, g.lastCheck)
+        assertEquals(0, g.restarts)
+
+        // Once playback starts, RESTART fires without having burned an attempt while idle.
+        assertEquals(GraphGuard.Action.RESTART, g.step(3000, hq96, d5, 100, unarmed))
+        assertEquals(1, g.restarts)
+    }
+
+    @Test
+    fun inCallDoesNotLatchOrIncrementAttempts() {
+        val g = GraphGuard(profile, stableMs = 1000, maxAttempts = 1)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val unarmed = hook(inits = 1, armed = false, level = 0)
+
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96, d5, 100, unarmed, inCall = true))
+        assertEquals(GraphGuard.Action.NONE, g.step(2000, hq96, d5, 100, unarmed, inCall = true))
+        assertEquals(GraphGuard.Check.NONE, g.lastCheck)
+        assertEquals(0, g.restarts)
+
+        // After the call ends, the same graph is judged and triggers RESTART cleanly.
+        assertEquals(GraphGuard.Action.RESTART, g.step(3000, hq96, d5, 100, unarmed, inCall = false))
+        assertEquals(1, g.restarts)
+    }
+
+    @Test
+    fun codecNullResetsGraphCheckToNone() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val h = hook(inits = 1, level = 5)
+
+        g.step(0, hq96, d5, 100, h)
+        g.step(2000, hq96, d5, 100, h)
+        assertEquals(GraphGuard.Check.OK, g.lastCheck)
+
+        // Switching to LE Audio / disconnecting sets codec == null -> graph resets to NONE.
+        assertEquals(GraphGuard.Action.NONE, g.step(3000, null, QualityLockController.Decision(null, 0, 0), 100, null))
+        assertEquals(GraphGuard.Check.NONE, g.lastCheck)
+    }
 }

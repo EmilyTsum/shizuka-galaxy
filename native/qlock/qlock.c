@@ -14,7 +14,6 @@
  *                                      match the ACK to our own wait
  *
  * No thread, no callback registration, no new GPR port. Freestanding: no libc.
- * Ported from the relay-free spike (old repo, spike/quality-lock-no-relay).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -137,6 +136,7 @@ static uint64_t now_ns(void)
 static void lock(void)
 {
     while (__atomic_exchange_n(&lock_word, 1u, __ATOMIC_ACQUIRE)) {
+        __asm__ __volatile__("yield" ::: "memory");
     }
 }
 
@@ -165,9 +165,11 @@ static uint32_t state_lock_word;
 static uint32_t state_begin(void)
 {
     while (__atomic_exchange_n(&state_lock_word, 1u, __ATOMIC_ACQUIRE)) {
+        __asm__ __volatile__("yield" ::: "memory");
     }
     uint32_t seq = (__atomic_load_n(&shz_state.sequence, __ATOMIC_RELAXED) + 1u) | 1u;
     __atomic_store_n(&shz_state.sequence, seq, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_ACQ_REL);
     return seq;
 }
 
@@ -217,8 +219,8 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
     while (pos + 16u <= size) {
         uint32_t miid = get32(spf + pos), pid = get32(spf + pos + 4);
         uint32_t psize = get32(spf + pos + 8), zero = get32(spf + pos + 12);
-        uint32_t padded = (psize + 7u) & ~7u;
-        if (zero || padded > size - pos - 16u)
+        uint64_t padded = ((uint64_t)psize + 7u) & ~UINT64_C(7);
+        if (zero || padded > (uint64_t)(size - pos - 16u))
             return stripped;
         if (miid == APM_MODULE_INSTANCE && pid == APM_PARAM_SUBGRAPH_CONFIG && psize >= 8u &&
             get32(spf + pos + 16) == 1u)
@@ -270,7 +272,7 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
                 stripped += removed;
             }
         }
-        pos += 16u + padded;
+        pos += 16u + (uint32_t)padded;
     }
     return stripped;
 }
@@ -421,9 +423,18 @@ static uint8_t *put_sideband(uint8_t *p, uint8_t id, uint8_t len, uint8_t b0, ui
     return p + 296;
 }
 
+struct cfg_result {
+    uint32_t alloc_rc;
+    int32_t send_rc;
+    uint32_t ack;
+    uint32_t ack_status;
+    int clean;
+};
+
 /* Sends the fixed link-quality sidebands and br_level to the encoder through
  * the same owner wait GSL uses, on the INIT's own source port. */
-static int send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level)
+static int send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level,
+                            struct cfg_result *res)
 {
     alloc_fn alloc = (alloc_fn)got_entry(shz_profile.got_alloc_rva);
     free_fn release = (free_fn)got_entry(shz_profile.got_free_rva);
@@ -472,17 +483,11 @@ static int send_quality_cfg(uint32_t source, void *signal, basic_fn original, ui
         }
     }
     int clean = !alloc_rc && !rc && w.expect.ack == 1u && !w.expect.ack_status;
-    uint32_t seq = state_begin();
-    shz_state.alloc_rc = alloc_rc;
-    shz_state.send_rc = rc;
-    shz_state.ack = w.expect.ack;
-    shz_state.ack_status = w.expect.ack_status;
-    if (clean)
-        ++shz_state.applied;
-    else
-        ++shz_state.failed;
-    shz_state.last_result = clean ? SHZ_RESULT_APPLIED : SHZ_RESULT_CFG_FAILED;
-    state_end(seq);
+    res->alloc_rc = alloc_rc;
+    res->send_rc = rc;
+    res->ack = w.expect.ack;
+    res->ack_status = w.expect.ack_status;
+    res->clean = clean;
     return clean;
 }
 
@@ -550,6 +555,10 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     unlock();
     int send = matched && init_ok && info.rate == a.rate && a.level >= 1u && a.level <= 5u;
 
+    struct cfg_result cfg = {0, 0, 0, 0, 0};
+    if (send)
+        send_quality_cfg(source, signal, original, a.level, &cfg);
+
     uint32_t seq = state_begin();
     ++shz_state.inits;
     shz_state.init_port = source;
@@ -558,10 +567,20 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     shz_state.init_r3 = info.r3;
     shz_state.init_ok = (uint32_t)init_ok;
     shz_state.init_armed = (uint32_t)matched;
-    shz_state.init_level = 0;
+    shz_state.init_level = (send && cfg.clean) ? a.level : 0u;
     if (!matched && others)
         ++shz_state.unarmed_inits;
-    if (matched) {
+    if (send) {
+        shz_state.alloc_rc = cfg.alloc_rc;
+        shz_state.send_rc = cfg.send_rc;
+        shz_state.ack = cfg.ack;
+        shz_state.ack_status = cfg.ack_status;
+        if (cfg.clean)
+            ++shz_state.applied;
+        else
+            ++shz_state.failed;
+        shz_state.last_result = cfg.clean ? SHZ_RESULT_APPLIED : SHZ_RESULT_CFG_FAILED;
+    } else if (matched) {
         if (!init_ok)
             shz_state.last_result = SHZ_RESULT_INIT_FAILED;
         else if (info.rate != a.rate) {
@@ -570,12 +589,6 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
         }
     }
     state_end(seq);
-
-    if (send && send_quality_cfg(source, signal, original, a.level)) {
-        seq = state_begin();
-        shz_state.init_level = a.level;
-        state_end(seq);
-    }
     return rc;
 }
 
@@ -586,8 +599,9 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original)
         lock();
         for (unsigned i = 0; i < MAX_WAITS; ++i) {
             struct wait *w = &waits[i];
-            if (w->tid == tid && packet->opcode == w->expect.opcode && packet->src_port == w->expect.source &&
-                packet->dst_port == w->expect.destination && packet->src_domain == w->expect.source_domain &&
+            if (w->tid == tid && !w->expect.sent && packet->opcode == w->expect.opcode &&
+                packet->src_port == w->expect.source && packet->dst_port == w->expect.destination &&
+                packet->src_domain == w->expect.source_domain &&
                 packet->dst_domain == w->expect.destination_domain) {
                 w->expect.token = packet->token;
                 w->expect.sent = 1;

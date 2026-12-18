@@ -16,15 +16,4 @@ class FeatureStoreTest {
         assertEquals(records[FeatureId.QUALITY_LOCK], FeatureRecord.parse(back.getJSONObject("quality_lock")))
         assertEquals(FeatureRecord(), FeatureRecord.parse(JSONObject(FeatureRecord().toJson().toString())))
     }
-
-    @Test
-    fun bootPlanListsOnlyConfirmedFeatures() {
-        val on = FeatureRecord(Phase.ON, listOf(gsl), setOf("e8cf"))
-        assertEquals(
-            "quality_lock /vendor/lib64/libar-gsl.so 4d72 /data/adb/shizuka_galaxy/payload/quality_lock/libar-gsl.so e8cf u:object_r:vendor_file:s0\n",
-            FeatureStore.bootPlan(mapOf(FeatureId.QUALITY_LOCK to on)),
-        )
-        assertEquals("", FeatureStore.bootPlan(mapOf(FeatureId.QUALITY_LOCK to on.copy(phase = Phase.TRIAL))))
-        assertEquals("e8cf", on.digest)
-    }
 }

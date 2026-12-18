@@ -6,15 +6,12 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NDK_VERSION=26.1.10909125
 PROFILE=${SHIZUKA_PROFILE:-samsung-sm-s931z-dzif}
 IMAGE=shizuka-galaxy-aptx:clang18
 
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  SDK=${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' "$ROOT/local.properties" 2>/dev/null || true)}
-  ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION
-fi
-SYSROOT=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot)
+. "$ROOT/tools/lib.sh"
+ndk_setup
+SYSROOT=${NDK_BIN%/bin}/sysroot
 [ -d "$SYSROOT" ] || { echo "NDK sysroot not found: $SYSROOT" >&2; exit 1; }
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -q -t "$IMAGE" "$ROOT/tools/aptx" >/dev/null

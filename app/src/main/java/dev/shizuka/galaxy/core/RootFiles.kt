@@ -12,12 +12,18 @@ object RootFiles {
     /** Writes [text] to a temp file, applies owner/mode/label, then renames over [file]. */
     fun writeAtomic(file: File, text: String, mode: Int, gid: Int = 0, label: String? = null) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.writeText(text)
-        Os.chown(tmp.path, 0, gid)
-        Os.chmod(tmp.path, mode)
-        if (label != null) setLabel(tmp, label)
-        if (!tmp.renameTo(file)) throw java.io.IOException("rename failed: $file")
+        val pid = runCatching { Os.getpid() }.getOrDefault(0)
+        val tmp = File(file.parentFile, ".${file.name}.$pid.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(text)
+            Os.chown(tmp.path, 0, gid)
+            Os.chmod(tmp.path, mode)
+            if (label != null) setLabel(tmp, label)
+            if (!tmp.renameTo(file)) throw java.io.IOException("rename failed: $file")
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
     }
 
     fun ensureDir(dir: File, mode: Int, gid: Int = 0, label: String? = null) {
@@ -27,13 +33,24 @@ object RootFiles {
         if (label != null) setLabel(dir, label)
     }
 
+    private val setFileContextMethod by lazy {
+        runCatching {
+            Class.forName("android.os.SELinux")
+                .getMethod("setFileContext", String::class.java, String::class.java)
+        }.getOrNull()
+    }
+
+    private val sysPropGetMethod by lazy {
+        runCatching {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+        }.getOrNull()
+    }
+
     /** android.os.SELinux is hidden; fall back to chcon. */
     fun setLabel(file: File, label: String) {
         val ok = runCatching {
-            Class.forName("android.os.SELinux")
-                .getMethod("setFileContext", String::class.java, String::class.java)
-                .invoke(null, file.path, label) as Boolean
-        }.getOrDefault(false)
+            setFileContextMethod?.invoke(null, file.path, label) as? Boolean
+        }.getOrNull() == true
         if (!ok) {
             val p = ProcessBuilder("chcon", label, file.path).redirectErrorStream(true).start()
             if (p.waitFor() != 0) throw java.io.IOException("chcon $label ${file.path} failed")
@@ -41,7 +58,6 @@ object RootFiles {
     }
 
     fun systemProperty(name: String): String = runCatching {
-        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
-            .invoke(null, name) as String
-    }.getOrDefault("")
+        sysPropGetMethod?.invoke(null, name) as? String
+    }.getOrNull().orEmpty()
 }

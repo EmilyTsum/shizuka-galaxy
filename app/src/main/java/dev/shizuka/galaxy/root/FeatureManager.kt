@@ -8,7 +8,10 @@ import dev.shizuka.galaxy.core.FeatureStore
 import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.Phase
 import dev.shizuka.galaxy.core.Requests
+import dev.shizuka.galaxy.core.Requests.fail
+import dev.shizuka.galaxy.core.Requests.ok
 import java.io.File
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -20,11 +23,17 @@ import org.json.JSONObject
  * The first time a given payload is enabled on this device it runs as a
  * trial: unless confirmed (notification or `shizuka trial confirm`) it is
  * rolled back after the trial time, at once if a watched process crashes
- * twice, and by a reboot (trials are not re-applied). Confirmed features are
- * re-applied on every boot: init-only ones by post-fs-data.sh before the
- * audio HAL starts when the root manager runs it in time, everything else by
- * the helper once Bluetooth is up. Three crashes within two minutes turn
+ * twice, and by a reboot (trials are not re-applied). Confirmed features stay
+ * on across reboots but are not mounted again by themselves: after a boot
+ * they wait for the user's "apply" (app, notification, `shizuka apply`),
+ * which mounts all of them and restarts each process once. Nothing is ever
+ * mounted while the phone boots. Three crashes within two minutes turn
  * them off.
+ *
+ * Shared targets ([SharedTargetSpec], e.g. libbluetooth_jni.so patched by
+ * both aptx and qlea) are composed from the layers of every active
+ * contributor ([compose]) and mounted as one file ([install]); each
+ * contributor's record holds that file under its own layer's digest.
  */
 class FeatureManager(
     specs: List<FeatureSpec>,
@@ -32,6 +41,7 @@ class FeatureManager(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Requests that are not about features (e.g. "codec"), answered by the helper. */
     private val otherRequest: (JSONObject) -> JSONObject? = { null },
+    private val monoClock: () -> Long = Sys::elapsedMs,
 ) {
     companion object {
         const val DEFAULT_TRIAL_S = 180
@@ -39,11 +49,20 @@ class FeatureManager(
         private const val ON_CRASHES = 3
         private const val ON_CRASH_WINDOW_MS = 120_000L
         private const val BOOT_STABLE_MS = 60_000L
-        private const val LATE_STABLE_MS = 20_000L
         private val PAYLOAD_DIR = File(Paths.STATE_DIR, "payload")
-        private val BOOT_GUARD = File(Paths.STATE_DIR, "boot-guard")
-        private val BOOT_SKIPPED = File(Paths.STATE_DIR, "boot-skipped")
+        private val SHARED_DIR = File(PAYLOAD_DIR, "shared")
+        /** Left by older versions' boot-time mounting. */
+        private val OLD_BOOT_FILES = listOf("boot-guard", "boot-skipped").map { File(Paths.STATE_DIR, it) }
+        private const val NOT_LOADED = "the restarted processes did not load the patched files"
     }
+
+    /** One shared target composed from its contributors' layers; [mountsByFeature] is each one's record entry. */
+    private class ComposedTarget(
+        val namespaces: List<String>,
+        val payload: String,
+        val payloadSha256: String,
+        val mountsByFeature: Map<FeatureId, FeatureMount>,
+    )
 
     private class Watched(val watch: Watch, var pid: Int, var crashes: Int?)
 
@@ -53,46 +72,79 @@ class FeatureManager(
     private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()
     private val trialCrashes = mutableMapOf<FeatureId, Int>()
-    /** ON features not mounted at boot, waiting to be re-applied once Bluetooth is up. */
-    private val pendingLate = mutableSetOf<FeatureId>()
-    private var lateReadySince = 0L
-    private val startedElapsed = Sys.elapsedMs()
-    private var bootGuardCleared = false
+    private val trialDeadlinesMono = mutableMapOf<FeatureId, Long>()
+    /** ON features not mounted (after a boot): applied together when the user asks. */
+    private val pendingApply = mutableSetOf<FeatureId>()
+    /** ON features already mounted when the helper started, to check they are loaded. */
+    private val toVerify = mutableSetOf<FeatureId>()
+    private var applyNotified = false
+    private val startedElapsed = monoClock()
 
     private fun record(id: FeatureId) = records[id] ?: FeatureRecord()
 
+    /** Turns [id] off with [note] (why, or null when the user asked), retaining any [remainingMounts] that could not be unmounted. */
+    private fun setOff(id: FeatureId, note: String?, remainingMounts: List<FeatureMount> = emptyList()) {
+        trialDeadlinesMono.remove(id)
+        records[id] = record(id).copy(phase = Phase.OFF, mounts = remainingMounts, trialDeadlineMs = 0, note = note,
+            noteMs = if (note != null) clock() else 0)
+    }
+
+    /** Clears stale QHS crash notes once controller_fw supersedes QHS. */
+    private fun clearSupersededQhsNote() {
+        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF) return
+        val qhs = record(FeatureId.QHS)
+        if (qhs.phase == Phase.OFF && qhs.note != null) {
+            records[FeatureId.QHS] = qhs.copy(note = null, noteMs = 0)
+        }
+    }
+
+    private fun restart(list: List<FeatureSpec>, on: Boolean) {
+        if (list.isEmpty()) return
+        Restarts.run(list.map { it.restartPlan }.reduce { a, b -> a + b }) { list.forEach { it.whileBluetoothOff(on) } }
+    }
+
+    private fun save() {
+        FeatureStore.save(records)
+        gcSharedPayloads()
+    }
+
     /** Brings the records in line with what is actually mounted (helper start, possibly after a reboot). */
     fun reconcile() {
-        val skipped = BOOT_SKIPPED.takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+        Restarts.recover()
+        OLD_BOOT_FILES.forEach { runCatching { it.delete() } }
         for ((id, r) in records.toMap()) {
             if (r.phase == Phase.OFF) continue
-            val live = r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }
-            if (live) {
+            if (r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }) {
                 specs[id]?.let { watchAll(it) }
-                log("${id.key}: ${r.phase.name.lowercase()} and mounted")
+                log("${id.key}: ${r.phase.name.lowercase(Locale.ROOT)} and mounted")
+                if (r.phase == Phase.TRIAL) {
+                    val remaining = (r.trialDeadlineMs - clock()).coerceAtLeast(0L)
+                    trialDeadlinesMono[id] = monoClock() + remaining
+                }
+                // Mounted before this helper started (it was restarted, e.g. by an app
+                // update): check what reads the files loaded them.
+                if (r.phase == Phase.ON && specs[id] != null) toVerify += id
                 continue
             }
-            val partial = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
-            unmountAll(r.mounts)
-            if (partial) specs[id]?.let { s -> runCatching { s.restart(false) } }
-            // post-fs-data may not have run before the processes started (or at
-            // all: some root managers run it after boot), so ON features that are
-            // not mounted are re-applied once Bluetooth is up, unless the boot
-            // guard held everything back.
-            val guardTripped = skipped?.contains("did not become stable") == true
-            if (r.phase == Phase.ON && !guardTripped && specs[id] != null) {
-                pendingLate += id
-                records[id] = r.copy(note = "waiting to be re-applied after boot")
-                log("${id.key}: will be re-applied once Bluetooth is up")
+            val sharedByOther = records.entries.filter { (oid, or) -> oid != id && or.phase != Phase.OFF && or.mounts.all { isMountedPayload(it) } }
+                .flatMap { it.value.mounts }.map { it.target }.toSet()
+            val ownMounts = r.mounts.filter { it.target !in sharedByOther }
+            val partial = ownMounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
+            unmountAll(ownMounts)
+            if (partial) specs[id]?.let { s -> runCatching { restart(listOf(s), false) } }
+            // After a reboot (or a soft reboot that dropped the zygote mounts): wait for "apply".
+            if (r.phase == Phase.ON && specs[id] != null) {
+                pendingApply += id
+                // The mounts stay in the record: their payloads are reused when applying.
+                records[id] = r.copy(note = null, noteMs = 0)
+                log("${id.key}: on, waiting to be applied")
                 continue
             }
-            val note = when (r.phase) {
-                Phase.TRIAL -> "rolled back: rebooted during the trial"
-                else -> "not applied at boot" + (skipped?.let { ": $it" } ?: "")
-            }
-            records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = note)
+            val note = if (r.phase == Phase.TRIAL) "rolled back: rebooted during the trial" else "not applied at boot"
+            setOff(id, note)
             log("${id.key}: $note")
         }
+        clearSupersededQhsNote()
         FeatureStore.save(records)
         refreshSupport()
     }
@@ -101,16 +153,24 @@ class FeatureManager(
         for ((id, spec) in specs) unsupported[id] = runCatching { spec.unsupportedReason() }.getOrElse { "check failed: ${it.message}" }
     }
 
+    // --- Mounts ---
+
     private fun nsPid(ns: String): Int? = runCatching { Sys.namespacePid(ns) }.getOrNull()
+
+    private fun payloadIn(pid: Int, m: FeatureMount) =
+        Sys.mountedIn(pid, m.target) && runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull() == m.payloadSha256
 
     private fun isMountedPayload(m: FeatureMount) = m.namespaces.all { ns ->
         val pid = nsPid(ns) ?: return@all false
-        Sys.mountedIn(pid, m.target) && runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull() == m.payloadSha256
+        payloadIn(pid, m)
     }
 
     private fun mountAll(mounts: List<FeatureMount>) {
         for (m in mounts) {
-            for (ns in m.namespaces) Sys.bindIn(Sys.namespacePid(ns), m.payload, m.target)
+            for (ns in m.namespaces) {
+                val pid = Sys.namespacePid(ns)
+                if (!payloadIn(pid, m)) Sys.bindIn(pid, m.payload, m.target)
+            }
             if (!isMountedPayload(m)) throw IllegalStateException("${m.target} does not show the patched file after mounting")
         }
     }
@@ -122,6 +182,116 @@ class FeatureManager(
         }
     }
 
+    /** Puts [payload] over [target] in [namespaces] (replacing another mount), or unmounts when null. */
+    private fun swapMount(target: String, namespaces: List<String>, payload: String?, payloadSha: String?) {
+        for (ns in namespaces) {
+            val pid = Sys.namespacePid(ns)
+            if (payload == null || payloadSha == null) {
+                Sys.unmountIn(pid, target)
+                continue
+            }
+            if (Sys.mountedIn(pid, target) && runCatching { Sys.sha256(Sys.view(pid, target)) }.getOrNull() == payloadSha) continue
+            Sys.unmountIn(pid, target)
+            Sys.bindIn(pid, payload, target)
+        }
+    }
+
+    private fun gcSharedPayloads() {
+        if (!SHARED_DIR.isDirectory) return
+        val referenced = records.values.flatMap { it.mounts }.map { it.payload }.toSet()
+        SHARED_DIR.listFiles()?.forEach { f ->
+            if (f.isFile && f.path !in referenced) runCatching { f.delete() }
+        }
+    }
+
+    // --- Shared targets ---
+
+    private fun sharedTargetsOf(id: FeatureId): Set<String> = (specs[id] as? SharedTargetSpec)?.sharedTargets ?: emptySet()
+
+    private fun exclusive(id: FeatureId, mounts: List<FeatureMount>) = sharedTargetsOf(id).let { s -> mounts.filter { it.target !in s } }
+    private fun shared(id: FeatureId, mounts: List<FeatureMount>) = sharedTargetsOf(id).let { s -> mounts.filter { it.target in s } }
+
+    /** Every namespace any contributor mounts [target] in (to unmount it when nobody patches it). */
+    private fun sharedNamespaces(target: String): List<String> =
+        specs.values.filterIsInstance<SharedTargetSpec>().filter { target in it.sharedTargets }.flatMap { it.sharedNamespaces(target) }.distinct()
+
+    /** Features that are on and mounted (not waiting to be applied). */
+    private fun activeMountedIds(excluding: Set<FeatureId> = emptySet()): Set<FeatureId> =
+        records.entries.filter { (id, r) -> id !in excluding && r.phase != Phase.OFF && id !in pendingApply }.map { it.key }.toSet()
+
+    /**
+     * Composes [target] from the layers of the features in [active] that want to
+     * patch it, in ascending [SharedTargetSpec.layerOrder], and writes the result
+     * under payload/shared. Null when none does.
+     */
+    private fun buildSharedTarget(target: String, active: Set<FeatureId>): ComposedTarget? {
+        val contributors = active.mapNotNull { id ->
+            val s = specs[id] as? SharedTargetSpec ?: return@mapNotNull null
+            if (target !in s.sharedTargets || !s.wantsSharedPatch(target)) null else id to s
+        }.sortedBy { (_, s) -> s.layerOrder(target) }
+        if (contributors.isEmpty()) return null
+        val stockSha = contributors.first().second.sharedStockSha256(target)
+        require(contributors.all { it.second.sharedStockSha256(target) == stockSha }) { "$target: contributors disagree on stock SHA-256" }
+        val namespaces = contributors.flatMap { it.second.sharedNamespaces(target) }.distinct()
+        val stockFile = Sys.initView(target)
+        if (!stockFile.isFile) throw Unsupported("$target not found")
+        if (FeatureMount.INIT in namespaces && Sys.mountedInInit(target)) throw Unsupported("$target cannot be shared while mounted in init")
+        val stockBytes = stockFile.readBytes()
+        val actualSha = Sys.sha256(stockBytes)
+        if (actualSha != stockSha) throw Unsupported("$target ${actualSha.take(16)}… is not the profiled build")
+        val bytes = contributors.fold(stockBytes) { cur, (_, s) -> s.applySharedLayer(target, cur) }
+        val label = Sys.label(stockFile)
+        val sha = Sys.sha256(bytes)
+        val base = target.substringAfterLast('/')
+        val dot = base.lastIndexOf('.')
+        val name = if (dot > 0) "${base.substring(0, dot)}.${sha.take(16)}${base.substring(dot)}" else "$base.${sha.take(16)}"
+        val out = File(SHARED_DIR, name)
+        if (!out.isFile || runCatching { Sys.sha256(out) }.getOrNull() != sha) writePayload(SHARED_DIR, name, bytes, label)
+        val mountsByFeature = contributors.associate { (id, s) ->
+            id to FeatureMount(target, stockSha, out.path, sha, label, namespaces, ownSha256 = s.ownContributionSha256(target))
+        }
+        return ComposedTarget(namespaces, out.path, sha, mountsByFeature)
+    }
+
+    /** [buildSharedTarget] for each of [targets]; throws if any cannot be built. */
+    private fun compose(targets: Collection<String>, active: Set<FeatureId>) = targets.associateWith { buildSharedTarget(it, active) }
+
+    /**
+     * Mounts each composed target (stock where nobody patches it) and records
+     * each contributor in [active] with its new entry. Failures go to [errors],
+     * or are thrown without it.
+     */
+    private fun install(composed: Map<String, ComposedTarget?>, active: Set<FeatureId>, errors: MutableList<String>? = null) {
+        for ((t, c) in composed) {
+            try {
+                swapMount(t, c?.namespaces ?: sharedNamespaces(t), c?.payload, c?.payloadSha256)
+            } catch (e: Exception) {
+                errors?.add("$t: ${e.message}") ?: throw e
+            }
+            for (oid in active) if (t in sharedTargetsOf(oid)) {
+                val kept = record(oid).mounts.filter { it.target != t }
+                records[oid] = record(oid).copy(mounts = kept + listOfNotNull(c?.mountsByFeature?.get(oid)))
+            }
+        }
+    }
+
+    /** Best effort: composes and installs [targets] for [active]; a target that cannot be built goes back to stock. */
+    private fun resync(targets: Collection<String>, active: Set<FeatureId>, errors: MutableList<String> = mutableListOf()) {
+        for (t in targets) {
+            val c = runCatching { buildSharedTarget(t, active) }.onFailure { errors += "$t: ${it.message}" }.getOrNull()
+            install(mapOf(t to c), active, errors)
+        }
+        if (errors.isNotEmpty()) log("shared targets: ${errors.joinToString("; ")}")
+    }
+
+    /** True when [id] is ON or TRIAL and mounted. */
+    fun isFeatureActive(id: FeatureId): Boolean = record(id).phase != Phase.OFF && id !in pendingApply
+
+    /** True when [id] is ON or TRIAL (including pending post-reboot apply). */
+    fun isFeatureEnabled(id: FeatureId): Boolean = record(id).phase != Phase.OFF
+
+    // --- Watching ---
+
     private fun watchAll(spec: FeatureSpec) {
         for (w in spec.watches) {
             val pid = w.pid() ?: continue
@@ -130,61 +300,72 @@ class FeatureManager(
     }
 
     fun tick() {
-        val now = clock()
-        if (!bootGuardCleared && Sys.elapsedMs() - startedElapsed >= BOOT_STABLE_MS) {
-            // This boot reached a stable system: let post-fs-data apply features again next time.
-            runCatching { BOOT_GUARD.delete(); BOOT_SKIPPED.delete() }
-            bootGuardCleared = true
-        }
-        checkCrashes(now)
+        val nowMono = monoClock()
+        checkCrashes(nowMono)
         for ((id, r) in records.toMap()) {
-            if (r.phase == Phase.TRIAL && now >= r.trialDeadlineMs) disable(id, "rolled back: the trial was not confirmed in time")
+            if (r.phase == Phase.TRIAL) {
+                val monoDeadline = trialDeadlinesMono.getOrPut(id) {
+                    nowMono + (r.trialDeadlineMs - clock()).coerceAtLeast(0L)
+                }
+                if (nowMono >= monoDeadline) disable(id, "rolled back: the trial was not confirmed in time")
+            }
         }
-        applyLate()
+        verifyMounted()
+        notifyPending()
         for ((reqId, body) in Requests.take()) {
-            val answer = runCatching { handle(body ?: JSONObject()) }
-                .getOrElse { JSONObject().put("ok", false).put("message", it.message ?: it.toString()) }
+            val answer = runCatching { handle(body ?: JSONObject()) }.getOrElse { fail(it.message ?: it.toString()) }
             Requests.answer(reqId, answer)
         }
     }
 
-    /** Re-applies confirmed zygote features once the system has been ready (boot done, Bluetooth on) for a while. */
-    private fun applyLate() {
-        if (pendingLate.isEmpty()) return
-        val id = pendingLate.first()
-        val spec = specs[id] ?: run { pendingLate.remove(id); return }
-        val reason = runCatching { spec.notReadyReason() }.getOrElse { it.message }
-        if (reason != null) {
-            lateReadySince = 0
-            val r = record(id)
-            val note = "waiting to be re-applied after boot: $reason"
-            if (r.note != note) { records[id] = r.copy(note = note); FeatureStore.save(records) }
+    private fun notReady(spec: FeatureSpec): String? = runCatching { spec.notReadyReason() }.getOrElse { it.message }
+
+    /** Features mounted before the helper started: loaded, or waiting to be applied (restart only). */
+    private fun verifyMounted() {
+        val id = toVerify.firstOrNull() ?: return
+        val spec = specs[id] ?: run { toVerify.remove(id); return }
+        if (notReady(spec) != null) return
+        toVerify.remove(id)
+        val r = record(id)
+        if (r.phase != Phase.ON) return
+        if (runCatching { spec.isLive(r.mounts) }.getOrDefault(false)) {
+            log("${id.key}: mounted and loaded")
             return
         }
-        val now = Sys.elapsedMs()
-        if (lateReadySince == 0L) lateReadySince = now
-        if (now - lateReadySince < LATE_STABLE_MS) return
-        pendingLate.remove(id)
-        lateReadySince = 0
-        val r = record(id)
-        records[id] = r.copy(phase = Phase.OFF, mounts = emptyList())
-        val result = apply(id, spec, r, DEFAULT_TRIAL_S, reuse = r.mounts)
-        log("${id.key}: after boot: ${result.optString("message")}")
+        pendingApply += id
+        log("${id.key}: mounted but not loaded; waiting to be applied")
     }
 
-    private fun checkCrashes(now: Long) {
+    /** One notification while features wait to be applied, once Bluetooth is up; cleared when none wait. */
+    private fun notifyPending() {
+        val waiting = pendingApply.filter { record(it).phase == Phase.ON }
+        if (waiting.isEmpty()) {
+            if (applyNotified) { runCatching { AppBridge.applyCleared() }; applyNotified = false }
+            return
+        }
+        if (applyNotified) return
+        if (waiting.any { id -> specs[id]?.let { notReady(it) } != null }) return
+        runCatching { AppBridge.applyAvailable(waiting.sorted().map { it.key }) }
+            .onFailure { log("apply notification failed: ${it.message}") }
+        applyNotified = true
+    }
+
+    private fun checkCrashes(nowMono: Long) {
         for ((name, w) in watched.toMap()) {
             val pid = w.watch.pid() ?: continue
             if (pid == w.pid) continue
             val count = if (w.watch.countsCrashes) w.watch.crashCount() else null
             val crashed = if (!w.watch.countsCrashes) true else count != null && w.crashes != null && count > w.crashes!!
-            log("$name restarted (${w.pid} -> $pid)${if (crashed) ", counted as a crash" else ""}")
+            // Services restart on their own while the system comes up (a soft
+            // reboot restarts the audio HAL): not crashes.
+            val booting = nowMono - startedElapsed < BOOT_STABLE_MS
+            log("$name restarted (${w.pid} -> $pid)${if (crashed && !booting) ", counted as a crash" else if (crashed) ", during boot, not counted" else ""}")
             w.pid = pid
             w.crashes = count
-            if (!crashed) continue
+            if (!crashed || booting) continue
             val times = crashTimes.getOrPut(name) { mutableListOf() }
-            times += now
-            times.removeAll { now - it > ON_CRASH_WINDOW_MS }
+            times += nowMono
+            times.removeAll { nowMono - it > ON_CRASH_WINDOW_MS }
             for ((id, r) in records.toMap()) {
                 if (specs[id]?.watches?.any { it.name == name } != true) continue
                 when (r.phase) {
@@ -193,97 +374,249 @@ class FeatureManager(
                         trialCrashes[id] = n
                         if (n >= TRIAL_CRASHES) disable(id, "rolled back: $name crashed $n times during the trial")
                     }
-                    Phase.ON -> if (times.size >= ON_CRASHES) {
-                        disable(id, "turned off: $name crashed ${times.size} times within two minutes")
-                    }
+                    Phase.ON -> if (times.size >= ON_CRASHES) disable(id, "turned off: $name crashed ${times.size} times within two minutes")
                     Phase.OFF -> {}
                 }
             }
         }
     }
 
+    // --- Requests ---
+
     fun handle(req: JSONObject): JSONObject {
-        if (req.optString("op") == "codec") return otherRequest(req) ?: fail("codec selection is not available")
+        val op = req.optString("op")
+        if (op == "codec" || op == "qlea_config" || op == "transport_policy" || op == "hci_vendor") {
+            return otherRequest(req) ?: fail("$op is not available")
+        }
+        if (op == "apply") {
+            val ids = pendingApply.toList()
+            val r = applyPending(ids)
+            if (ids.isNotEmpty()) runCatching { AppBridge.applyResult(r.optBoolean("ok"), r.optString("message")) }
+            return r
+        }
         val id = FeatureId.parse(req.optString("feature")) ?: return fail("unknown feature '${req.optString("feature")}'")
-        return when (req.optString("op")) {
+        val phase = record(id).phase
+        return when (op) {
             "enable" -> enable(id, req.optInt("trial_seconds", DEFAULT_TRIAL_S))
-            "disable" -> {
-                if (record(id).phase == Phase.OFF) ok("${id.key} is already off")
-                else disable(id, "turned off by the user")
-            }
+            "disable" -> if (phase == Phase.OFF) ok("${id.key} is already off") else disable(id, null)
             "confirm" -> confirm(id)
-            "rollback" -> {
-                if (record(id).phase != Phase.TRIAL) fail("${id.key} is not in a trial")
-                else disable(id, "rolled back by the user")
-            }
-            else -> fail("unknown operation '${req.optString("op")}'")
+            "rollback" -> if (phase != Phase.TRIAL) fail("${id.key} is not in a trial") else disable(id, null, "rolled back")
+            else -> fail("unknown operation '$op'")
         }
     }
-
-    private fun ok(message: String) = JSONObject().put("ok", true).put("message", message)
-    private fun fail(message: String) = JSONObject().put("ok", false).put("message", message)
 
     fun enable(id: FeatureId, trialSeconds: Int): JSONObject {
         val r = record(id)
-        if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase()}")
+        if (id in pendingApply) return applyPending(listOf(id))
+        if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase(Locale.ROOT)}")
         val spec = specs[id] ?: return fail("${id.key} is not available on this device")
         if (trialSeconds !in 60..900) return fail("trial time must be 60..900 seconds")
-        pendingLate.remove(id)
-        return apply(id, spec, r, trialSeconds, reuse = emptyList())
+        return apply(id, spec, trialSeconds)
     }
 
-    /** Payloads from an earlier apply that still fit the current stock files. */
-    private fun reusable(mounts: List<FeatureMount>): Boolean = mounts.isNotEmpty() && mounts.all { m ->
-        val f = File(m.payload)
-        f.isFile && runCatching { Sys.sha256(f) == m.payloadSha256 && Sys.sha256(Sys.initView(m.target)) == m.stockSha256 }
-            .getOrDefault(false)
-    }
-
-    private fun apply(id: FeatureId, spec: FeatureSpec, r: FeatureRecord, trialSeconds: Int, reuse: List<FeatureMount>): JSONObject {
-        spec.unsupportedReason()?.let { return failOff(id, r, "${id.key} is not supported: $it") }
-        spec.notReadyReason()?.let { return failOff(id, r, "${id.key} cannot be applied now: $it") }
-        // A late post-fs-data.sh may have mounted the payloads already; then only the restart is left.
-        val alreadyMounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
-        val mounts = try {
-            if (alreadyMounted || reusable(reuse)) reuse else spec.build(File(PAYLOAD_DIR, id.key))
-        } catch (e: Unsupported) {
-            return failOff(id, r, "${id.key} is not supported: ${e.message}")
-        } catch (e: Exception) {
-            return failOff(id, r, "${id.key} could not be patched: ${e.message}")
+    /** Payloads from an earlier apply that still fit the current stock files and mount namespaces. */
+    private fun reusable(spec: FeatureSpec, mounts: List<FeatureMount>): Boolean =
+        mounts.isNotEmpty() && mounts.all { m ->
+            val f = File(m.payload)
+            f.isFile && (spec.namespacesOf(m.target)?.let { it == m.namespaces } ?: true) && runCatching {
+                Sys.sha256(f) == m.payloadSha256 && (payloadIn(1, m) || Sys.sha256(Sys.initView(m.target)) == m.stockSha256)
+            }.getOrDefault(false)
         }
+
+    /** The feature's own (not shared) payloads: [previous] ones if still mounted or usable, else built anew. */
+    private fun exclusivePayloads(id: FeatureId, spec: FeatureSpec, previous: List<FeatureMount>): Pair<List<FeatureMount>, Boolean> {
+        val reuse = exclusive(id, previous)
+        val mounted = reuse.isNotEmpty() && reuse.all { isMountedPayload(it) }
+        return when {
+            mounted -> reuse to true
+            reusable(spec, reuse) -> reuse to false
+            else -> spec.build(File(PAYLOAD_DIR, id.key)) to false
+        }
+    }
+
+    private fun apply(id: FeatureId, spec: FeatureSpec, trialSeconds: Int): JSONObject {
+        spec.unsupportedReason()?.let { return failOff(id, "${id.key} is not supported: $it") }
+        spec.notReadyReason()?.let { return failOff(id, "${id.key} cannot be applied now: $it") }
+        val sharedTargets = sharedTargetsOf(id)
+        val activeBefore = activeMountedIds(excluding = setOf(id))
+        val activeAfter = activeBefore + id
+        val built = try {
+            exclusivePayloads(id, spec, emptyList()) to compose(sharedTargets, activeAfter)
+        } catch (e: Unsupported) {
+            return failOff(id, "${id.key} is not supported: ${e.message}")
+        } catch (e: Exception) {
+            return failOff(id, "${id.key} could not be patched: ${e.message}")
+        }
+        val (exclusiveMounts, alreadyMounted) = built.first
+        val composed = built.second
+        // Two features never mount over the same exclusive file (qhs and controller_fw both replace the NVM).
+        records.entries.firstOrNull { (other, o) ->
+            other != id && o.phase != Phase.OFF && o.mounts.any { om -> exclusiveMounts.any { it.target == om.target } }
+        }?.let { (other, _) -> return failOff(id, "${id.key} cannot be applied while ${other.key} is on: turn ${other.key} off first") }
+        val mounts = exclusiveMounts + composed.values.mapNotNull { it?.mountsByFeature?.get(id) }
+        // Other features whose shared files now carry this one's layer too.
+        val coActive = activeBefore.filter { o -> sharedTargetsOf(o).any { it in sharedTargets } }
         try {
-            if (!alreadyMounted) mountAll(mounts)
-            spec.restart(true)
-            if (!spec.isLive(mounts)) throw IllegalStateException("the restarted processes did not load the patched files")
+            if (!alreadyMounted) mountAll(exclusiveMounts)
+            install(composed, activeAfter)
+            restart(listOf(spec), true)
+            if (!spec.isLive(mounts)) throw IllegalStateException(NOT_LOADED)
+            for (o in coActive) {
+                if (specs[o]?.isLive(record(o).mounts) == false) throw IllegalStateException("${o.key} did not load the shared patched file")
+            }
             watchAll(spec)
         } catch (e: Exception) {
-            unmountAll(mounts)
-            runCatching { spec.restart(false) }
+            unmountAll(exclusiveMounts)
+            resync(sharedTargets, activeBefore)
+            runCatching { restart(listOf(spec), false) }
             runCatching { watchAll(spec) }
-            records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), note = "failed to apply: ${e.message}")
-            FeatureStore.save(records)
+            setOff(id, "failed to apply: ${e.message}")
+            save()
             log("${id.key}: failed to apply: ${e.message}")
             return fail("${id.key} could not be applied and was reverted: ${e.message}")
         }
         val digest = FeatureRecord.digestOf(mounts)
-        val trial = digest !in r.confirmed
+        val trial = digest !in record(id).confirmed
         val deadline = if (trial) clock() + trialSeconds * 1000L else 0L
-        records[id] = r.copy(
-            phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline,
-            note = if (trial) "trial: confirm within $trialSeconds s or it is rolled back" else null,
-        )
+        if (trial) trialDeadlinesMono[id] = monoClock() + trialSeconds * 1000L else trialDeadlinesMono.remove(id)
+        records[id] = record(id).copy(phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline, note = null, noteMs = 0)
         trialCrashes.remove(id)
-        FeatureStore.save(records)
+        if (id == FeatureId.CONTROLLER_FW) clearSupersededQhsNote()
+        save()
         refreshSupport()
         log("${id.key}: applied (${if (trial) "trial ${trialSeconds}s" else "confirmed before"}), payload ${digest.take(16)}")
         if (trial) runCatching { AppBridge.trialStarted(id.key, deadline) }
-        return ok(if (trial) "${id.key} applied as a trial; confirm within $trialSeconds s (shizuka trial confirm)"
-                  else "${id.key} applied")
+        return ok(if (trial) "${id.key} applied as a trial; confirm within $trialSeconds s (shizuka trial confirm)" else "${id.key} applied")
     }
 
-    private fun failOff(id: FeatureId, r: FeatureRecord, message: String): JSONObject {
+    /**
+     * Rebuilds and swaps mounts for an already-active feature whose runtime settings changed
+     * (e.g. QLEA codec priority 48k / 96k / LC3), keeping its phase without triggering a new trial.
+     */
+    fun reconfigure(id: FeatureId, planOverride: RestartPlan? = null): JSONObject {
+        val r = record(id)
+        if (r.phase == Phase.OFF || id in pendingApply) return ok("${id.key} settings saved (will apply when enabled)")
+        val spec = specs[id] ?: return fail("${id.key} is not available on this device")
+        spec.notReadyReason()?.let { return fail("${id.key} cannot be reconfigured now: $it") }
+        val plan = planOverride ?: spec.restartPlan
+        val sharedTargets = sharedTargetsOf(id)
+        val oldExclusive = exclusive(id, r.mounts)
+        val active = activeMountedIds()
+        val newExclusive: List<FeatureMount>
+        val composed: Map<String, ComposedTarget?>
+        try {
+            // Files read only at service start can be rebuilt in place only if the service restarts.
+            if (plan.services.isNotEmpty()) unmountAll(oldExclusive.filter { FeatureMount.INIT in it.namespaces })
+            newExclusive = spec.rebuild(File(PAYLOAD_DIR, id.key), oldExclusive, plan)
+            composed = compose(sharedTargets, active)
+        } catch (e: Exception) {
+            runCatching { mountAll(oldExclusive) }
+            return fail("${id.key} reconfigure failed: ${e.message}")
+        }
+        try {
+            unmountAll(oldExclusive.filter { old -> newExclusive.none { it.target == old.target } })
+            for (m in newExclusive) swapMount(m.target, m.namespaces, m.payload, m.payloadSha256)
+            install(composed, active)
+            Restarts.run(plan) { spec.whileBluetoothOff(true) }
+            if (!spec.isLive(newExclusive + shared(id, record(id).mounts))) throw IllegalStateException("the restarted processes did not load the updated files")
+            watchAll(spec)
+        } catch (e: Exception) {
+            log("${id.key}: reconfigure failed: ${e.message}")
+            return fail("${id.key} reconfigure failed: ${e.message}")
+        }
+        val newMounts = newExclusive + shared(id, record(id).mounts)
+        val digest = FeatureRecord.digestOf(newMounts)
+        // A confirmed feature stays confirmed with its new settings.
+        records[id] = record(id).copy(mounts = newMounts, confirmed = if (r.phase == Phase.ON) r.confirmed + digest else r.confirmed)
+        save()
+        log("${id.key}: reconfigured, payload ${digest.take(16)}")
+        return ok("${id.key} updated")
+    }
+
+    /**
+     * Applies confirmed features that are on but not mounted (after a boot),
+     * together: every payload mounted, then one restart of what any of them
+     * needs. A feature that fails is unmounted and turned off; the rest stay.
+     */
+    fun applyPending(ids: List<FeatureId>): JSONObject {
+        if (ids.isEmpty()) return ok("nothing to apply")
+        val failed = mutableListOf<String>()
+        fun drop(id: FeatureId, why: String) {
+            pendingApply.remove(id)
+            failOff(id, "${id.key} could not be applied: $why")
+            failed += "${id.key} ($why)"
+        }
+        val built = mutableMapOf<FeatureId, List<FeatureMount>>()
+        for (id in ids.sorted()) {
+            val spec = specs[id] ?: continue
+            val unsupportedReason = runCatching { spec.unsupportedReason() }.getOrElse { it.message }
+            val notReadyReason = notReady(spec)
+            when {
+                unsupportedReason != null -> drop(id, "not supported: $unsupportedReason")
+                // Not ready (e.g. Bluetooth off): stays waiting.
+                notReadyReason != null -> failed += "${id.key} ($notReadyReason)"
+                else -> runCatching { built[id] = exclusivePayloads(id, spec, record(id).mounts).first }.onFailure { drop(id, "${it.message}") }
+            }
+        }
+        val activeBefore = activeMountedIds()
+        val touched = built.keys.flatMap { sharedTargetsOf(it) }.toSet()
+        // What each feature's shared files will be, to check against what the user confirmed.
+        val preview = touched.associateWith { t ->
+            runCatching { buildSharedTarget(t, activeBefore + built.keys) }.onFailure { log("shared target $t build failed: ${it.message}") }.getOrNull()
+        }
+        val mounted = mutableListOf<FeatureId>()
+        for ((id, ex) in built) {
+            val full = ex + sharedTargetsOf(id).mapNotNull { preview[it]?.mountsByFeature?.get(id) }
+            try {
+                if (FeatureRecord.digestOf(full) !in record(id).confirmed) {
+                    throw Unsupported("the patched files changed since they were confirmed; turn it off and on again")
+                }
+                mountAll(ex)
+                mounted += id
+            } catch (e: Exception) {
+                runCatching { unmountAll(ex) }
+                drop(id, "${e.message}")
+            }
+        }
+        // Recompose for exactly the features that passed, then restart once for all of them.
+        mounted.forEach { pendingApply.remove(it) }
+        resync(touched, activeBefore + mounted)
+        val mountedSpecs = mounted.mapNotNull { specs[it] }
+        val restartError = runCatching { restart(mountedSpecs, true) }.exceptionOrNull()
+        val applied = mutableListOf<String>()
+        val revert = mutableListOf<FeatureSpec>()
+        for (id in mounted) {
+            val spec = specs.getValue(id)
+            val mounts = built.getValue(id) + shared(id, record(id).mounts)
+            if (restartError == null && runCatching { spec.isLive(mounts) }.getOrDefault(false)) {
+                records[id] = record(id).copy(mounts = mounts, note = null, noteMs = 0)
+                applied += id.key
+            } else {
+                unmountAll(built.getValue(id))
+                revert += spec
+                val why = restartError?.message ?: NOT_LOADED
+                setOff(id, "failed to apply: $why")
+                failed += "${id.key} ($why)"
+            }
+        }
+        if (revert.isNotEmpty()) resync(touched, activeMountedIds())
+        runCatching { restart(revert, false) }
+        mountedSpecs.forEach { runCatching { watchAll(it) } }
+        clearSupersededQhsNote()
+        save()
+        refreshSupport()
+        val message = listOfNotNull(
+            applied.takeIf { it.isNotEmpty() }?.let { "applied: ${it.joinToString()}" },
+            failed.takeIf { it.isNotEmpty() }?.let { "not applied: ${it.joinToString()}" },
+        ).joinToString("; ")
+        log("apply: $message")
+        return Requests.reply(failed.isEmpty(), message)
+    }
+
+    private fun failOff(id: FeatureId, message: String): JSONObject {
+        val r = record(id)
         if (r.phase != Phase.OFF || r.note != message) {
-            records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = message)
+            setOff(id, message)
             FeatureStore.save(records)
         }
         log(message)
@@ -293,52 +626,89 @@ class FeatureManager(
     fun confirm(id: FeatureId): JSONObject {
         val r = record(id)
         if (r.phase != Phase.TRIAL) return fail("${id.key} is not in a trial")
-        records[id] = r.copy(phase = Phase.ON, confirmed = r.confirmed + r.digest, trialDeadlineMs = 0, note = "confirmed")
+        trialDeadlinesMono.remove(id)
+        records[id] = r.copy(phase = Phase.ON, confirmed = r.confirmed + r.digest, trialDeadlineMs = 0, note = null, noteMs = 0)
         FeatureStore.save(records)
         log("${id.key}: confirmed, payload ${r.digest.take(16)}")
         runCatching { AppBridge.trialEnded(id.key, "confirmed", null) }
         return ok("${id.key} confirmed; it stays on after reboots")
     }
 
-    fun disable(id: FeatureId, note: String): JSONObject {
+    /**
+     * Unmounts [id] and restarts what loaded it. [note] says why when it was not
+     * the user's choice; [done] is the user-facing verb ("turned off").
+     */
+    fun disable(id: FeatureId, note: String?, done: String = "turned off"): JSONObject {
+        if (id == FeatureId.CONTROLLER_FW && isFeatureEnabled(FeatureId.QLEA)) {
+            if (note == null) {
+                return fail("controller_fw cannot be turned off while qlea is on: turn qlea off first")
+            }
+            disable(FeatureId.QLEA, "turned off: controller_fw was disabled")
+        }
         val r = record(id)
         val spec = specs[id]
-        pendingLate.remove(id)
+        val exclusiveMounts = exclusive(id, r.mounts)
+        val sharedMounts = shared(id, r.mounts)
+        val mounted = r.mounts.any { m -> m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true } }
+        pendingApply.remove(id)
+        toVerify.remove(id)
         val errors = mutableListOf<String>()
-        unmountAll(r.mounts, errors)
-        if (spec != null) {
-            runCatching { spec.restart(false) }.onFailure { errors += "${it.message}" }
+        unmountAll(exclusiveMounts, errors)
+        val stillMounted = exclusiveMounts.filter { m ->
+            m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true }
+        }
+        setOff(id, note, stillMounted)
+        val remaining = activeMountedIds()
+        resync(sharedMounts.map { it.target }, remaining, errors)
+        // Not mounted (waiting to be applied): nothing to restart.
+        if (spec != null && mounted) {
+            runCatching { restart(listOf(spec), false) }.onFailure { errors += "${it.message}" }
             runCatching { watchAll(spec) }
         }
-        for (m in r.mounts) for (ns in m.namespaces) {
-            val pid = nsPid(ns) ?: continue
+        fun check(m: FeatureMount, expected: String) = m.namespaces.forEach { ns ->
+            val pid = nsPid(ns) ?: return@forEach
             val sha = runCatching { Sys.sha256(Sys.view(pid, m.target)) }.getOrNull()
-            if (sha != m.stockSha256) errors += "${m.target} is not back to stock in $ns (${sha?.take(16)})"
+            if (sha != expected) errors += "${m.target} is not as expected in $ns (${sha?.take(16)})"
         }
-        val wasTrial = r.phase == Phase.TRIAL
-        val finalNote = if (errors.isEmpty()) note else "$note; problems: ${errors.joinToString("; ")}"
-        records[id] = r.copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = finalNote)
+        exclusiveMounts.forEach { check(it, it.stockSha256) }
+        sharedMounts.forEach { m ->
+            // The file the remaining contributors share, or stock.
+            check(m, remaining.firstNotNullOfOrNull { o -> record(o).mounts.firstOrNull { it.target == m.target }?.payloadSha256 } ?: m.stockSha256)
+        }
+        if (errors.isNotEmpty()) {
+            val retained = exclusiveMounts.filter { m ->
+                m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true }
+            }
+            setOff(id, listOfNotNull(note, "problems: ${errors.joinToString("; ")}").joinToString("; "), retained)
+        }
         trialCrashes.remove(id)
-        FeatureStore.save(records)
+        save()
         refreshSupport()
-        log("${id.key}: $finalNote")
-        if (wasTrial) runCatching { AppBridge.trialEnded(id.key, "rolled_back", finalNote) }
-        return JSONObject().put("ok", errors.isEmpty()).put("message", "${id.key}: $finalNote")
+        val summary = record(id).note ?: done
+        log("${id.key}: $summary")
+        if (r.phase == Phase.TRIAL) runCatching { AppBridge.trialEnded(id.key, "rolled_back", record(id).note) }
+        return Requests.reply(errors.isEmpty(), "${id.key} ${if (errors.isEmpty() && note == null) done else summary}")
     }
 
     fun statusJson(): JSONObject = JSONObject().apply {
-        val now = clock()
+        val nowWall = clock()
+        val nowMono = monoClock()
         for (id in FeatureId.entries) {
             val r = record(id)
+            val remainingS = if (r.phase == Phase.TRIAL) {
+                val remMs = trialDeadlinesMono[id]?.let { it - nowMono } ?: (r.trialDeadlineMs - nowWall)
+                remMs.coerceAtLeast(0L) / 1000L
+            } else null
             put(id.key, JSONObject()
-                .put("phase", r.phase.name.lowercase())
+                .put("phase", r.phase.name.lowercase(Locale.ROOT))
                 .put("available", specs.containsKey(id) && (unsupported[id] == null || r.phase != Phase.OFF))
                 .put("unsupported_reason", if (specs.containsKey(id)) unsupported[id] ?: JSONObject.NULL else "not available for this device")
-                .put("trial_remaining_s", if (r.phase == Phase.TRIAL) ((r.trialDeadlineMs - now).coerceAtLeast(0) / 1000) else JSONObject.NULL)
+                .put("trial_remaining_s", remainingS ?: JSONObject.NULL)
                 .put("payload", if (r.phase == Phase.OFF) JSONObject.NULL else r.digest.take(16))
-                .put("pending_after_boot", id in pendingLate)
+                .put("pending_apply", id in pendingApply)
                 .put("confirmed_before", r.confirmed.isNotEmpty())
-                .put("note", r.note ?: JSONObject.NULL))
+                .put("note", r.note ?: JSONObject.NULL)
+                .put("note_ms", if (r.note != null) r.noteMs else JSONObject.NULL))
         }
     }
 }

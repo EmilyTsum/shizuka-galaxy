@@ -52,6 +52,7 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         val lockLevel = intent.getIntExtra("lock_level", 0)
         val bitrateKbps = intent.getLongExtra("bitrate_kbps", -1L)
         val rssiDbm = intent.getIntExtra("rssi_dbm", Int.MIN_VALUE)
+        val lostPerS = intent.getFloatExtra("lost_per_s", -1f)
 
         val codecName = CodecLabels.name(context, codecType, spec1)
         val khz = if (rateHz <= 0) "" else " ${CodecLabels.khz(rateHz)} kHz"
@@ -66,8 +67,9 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         val body = listOfNotNull(
             bitrateKbps.takeIf { it > 0 }?.let { context.getString(R.string.kbps, it) },
             rssiDbm.takeIf { it != Int.MIN_VALUE }?.let { context.getString(R.string.link_rssi, it) },
+            lostPerS.takeIf { it >= 0.05f }?.let { context.getString(R.string.status_lost, it) },
         ).joinToString(" · ").ifEmpty {
-            if (codecType == 7 || codecType == 12) context.getString(R.string.quality_reading) else ""
+            if (codecType == 7 || codecType == 12 || codecType == CodecLabels.QLEA) context.getString(R.string.quality_reading) else ""
         }
 
         val open = PendingIntent.getActivity(

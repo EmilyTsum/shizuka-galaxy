@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The attributes of a quality-lock level slider (Off, 1 … 5 with tick marks);
+     SeekBarPreferencePro takes them only from XML. -->
+<dev.oneuiproject.oneui.preference.SeekBarPreferencePro xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:max="5"
+    app:adjustable="true"
+    app:min="0"
+    app:seekBarMode="standard"
+    app:showSeekBarValue="false"
+    app:showTickMark="true"
+    app:updatesContinuously="false" />

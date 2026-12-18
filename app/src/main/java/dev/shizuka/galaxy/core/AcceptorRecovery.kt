@@ -21,8 +21,13 @@ class AcceptorRecovery(private val waitMs: Long = 2_000L) {
     private var stuckSince: Long? = null
     private var attempted = false
 
-    /** Returns true once when a stuck connection should be nudged now. */
-    fun step(codec: ActiveCodec?, nowMs: Long): Boolean {
+    /**
+     * Checks whether a stuck connection should be nudged now, without marking
+     * the connection as attempted. Callers that want to mark attempted only
+     * after `setOptionalCodecs(false)` succeeds can call [shouldRecover] and
+     * then [markAttempted].
+     */
+    fun shouldRecover(codec: ActiveCodec?, nowMs: Long, musicActive: Boolean = false): Boolean {
         if (codec == null) {
             address = null
             stuckSince = null
@@ -43,7 +48,23 @@ class AcceptorRecovery(private val waitMs: Long = 2_000L) {
             stuckSince = nowMs
             return false
         }
-        if (nowMs - since < waitMs) return false
+        if (musicActive || codec.playing) return false
+        return nowMs - since >= waitMs
+    }
+
+    /** Marks the current connection as already nudged so recovery will not repeat. */
+    fun markAttempted() {
+        attempted = true
+    }
+
+    /** Clears the attempted flag (e.g. if the nudge call failed before taking effect). */
+    fun resetAttempt() {
+        attempted = false
+    }
+
+    /** Returns true once when a stuck connection should be nudged now. */
+    fun step(codec: ActiveCodec?, nowMs: Long, musicActive: Boolean = false): Boolean {
+        if (!shouldRecover(codec, nowMs, musicActive)) return false
         attempted = true
         return true
     }
