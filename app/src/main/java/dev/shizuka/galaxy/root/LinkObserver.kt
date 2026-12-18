@@ -34,11 +34,13 @@ class LinkObserver(
     @Volatile private var deviceAddress: String? = null
     @Volatile private var backgroundWanted = false
     @Volatile private var streaming = false
+    @Volatile private var pausedSinceMs = 0L
     @Volatile private var appObservingCached = false
     @Volatile var lastError: String? = null
         private set
     @Volatile private var retryAt = 0L
     private var lastLoggedMode: String? = null
+    private var lastLoggedModeAtMs = 0L
 
     /** Whether the app recently requested live 10 Hz link observation (refreshed on [tick]). */
     fun isAppObserving(): Boolean = appObservingCached
@@ -62,21 +64,34 @@ class LinkObserver(
      * (exit 70). A new stream retries at once, whatever failed before it.
      */
     fun setStreaming(now: Boolean) {
-        if (now && !streaming) retryAt = 0L
+        if (now) {
+            if (!streaming) retryAt = 0L
+            pausedSinceMs = 0L
+        } else if (streaming) {
+            pausedSinceMs = System.currentTimeMillis()
+        }
         streaming = now
     }
 
     /** Call from the helper's tick (main looper) to start/stop background readers. */
-    fun tick() {
+    fun tick(expectAptx: Boolean = true) {
         val now = System.currentTimeMillis()
         appObservingCached = checkAppObserving(now)
         val wanted = appObservingCached || backgroundWanted
         val running = thread?.isAlive == true
-        val wantRssi = wanted && controllerRssi != null && deviceAddress != null
-        if (wanted && streaming && !running && now >= retryAt) start()
+        val wantDsplog = wanted && expectAptx && streaming
+        val wantRssi = wanted && streaming && controllerRssi != null && deviceAddress != null
+        if (wantDsplog && !running && now >= retryAt) start()
         if (wantRssi && rssiThread?.isAlive != true) startRssi()
         if (!wantRssi && rssiThread != null) stopRssi()
-        if (!wanted && (running || rssiThread != null)) stop()
+        if (!wanted) {
+            if (running || rssiThread != null) stop()
+        } else if (running && !expectAptx) {
+            stopDsplog()
+        } else if (running && !streaming) {
+            if (pausedSinceMs == 0L) pausedSinceMs = now
+            if (shouldStopDsplogForPause(streaming, pausedSinceMs, now)) stopDsplog()
+        }
     }
 
     /** Appends one history sample at the caller's fixed-rate cadence (app open only). */
@@ -121,25 +136,37 @@ class LinkObserver(
         rt?.interrupt()
     }
 
-    fun stop() {
+    private fun stopDsplog() {
         val t = thread
         thread = null
         t?.interrupt()
-        val p = synchronized(procLock) { process }
-        if (p != null) {
-            p.destroy()
-            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
-                p.destroyForcibly()
-                runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }
-            }
-            synchronized(procLock) {
-                if (process === p) process = null
-            }
+        val p = synchronized(procLock) {
+            val cur = process
+            process = null
+            cur
         }
+        if (p != null) {
+            Thread({
+                runCatching {
+                    p.destroy()
+                    if (!p.waitFor(500, TimeUnit.MILLISECONDS)) {
+                        p.destroyForcibly()
+                        p.waitFor(100, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }, "link-dsplog-reap").apply { isDaemon = true; start() }
+        }
+        synchronized(lock) {
+            lastLoggedMode = null
+            lastLoggedModeAtMs = 0L
+        }
+    }
+
+    fun stop() {
+        stopDsplog()
         stopRssi()
         synchronized(lock) {
             stats.clearHistory()
-            lastLoggedMode = null
         }
     }
 
@@ -167,7 +194,10 @@ class LinkObserver(
         val started = System.currentTimeMillis()
         var proc: Process? = null
         try {
-            ensureWatched()
+            if (!ensureWatched()) {
+                retryAt = System.currentTimeMillis() + RETRY_MS
+                return
+            }
             if (thread !== Thread.currentThread()) return // stopped meanwhile
             val p = ProcessBuilder(reader.path, RUN_SECONDS.toString()).redirectErrorStream(false).start()
             val keep = synchronized(procLock) {
@@ -201,14 +231,19 @@ class LinkObserver(
                 for (line in lines) {
                     if (thread !== Thread.currentThread()) { p.destroy(); break }
                     if (lastError != null) lastError = null
-                    val transition = synchronized(lock) {
+                    val logLine = synchronized(lock) {
                         stats.feed(line)
-                        modeTag()
+                        val transition = modeTag()
+                        val nowMs = System.currentTimeMillis()
+                        if (shouldLogModeTransition(transition, lastLoggedMode, nowMs, lastLoggedModeAtMs)) {
+                            lastLoggedMode = transition
+                            lastLoggedModeAtMs = nowMs
+                            transition
+                        } else {
+                            null
+                        }
                     }
-                    if (transition != null && transition != lastLoggedMode) {
-                        lastLoggedMode = transition
-                        log("link: $transition")
-                    }
+                    if (logLine != null) log("link: $logLine")
                 }
             }
             val code = p.waitFor()
@@ -238,14 +273,19 @@ class LinkObserver(
     }
 
     /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory. */
-    private fun ensureWatched() {
-        val pid = Sys.servicePid(DAEMON) ?: return
-        val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull() ?: return
-        if (watches(pid, inode)) return
+    private fun ensureWatched(): Boolean {
+        val pid = Sys.servicePid(DAEMON) ?: return true
+        val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull() ?: return true
+        if (watches(pid, inode)) return true
+        if (StreamRestart.phoneState() != 0) {
+            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart during call")
+            return false
+        }
         log("link: audioadsprpcd ($pid) does not watch $FARF_DIR (started before /data); restarting it")
         val newPid = Sys.restartService(DAEMON, 10_000)
         val end = System.currentTimeMillis() + 3000
         while (System.currentTimeMillis() < end && !watches(newPid, inode)) Thread.sleep(200)
+        return true
     }
 
     private fun watches(pid: Int, inode: Long): Boolean {
@@ -260,11 +300,7 @@ class LinkObserver(
     private fun modeTag(): String? {
         val now = monotonicS()
         if (stats.qlea.active(now)) {
-            val st = stats.qlea.state ?: return null
-            val ll = stats.qlea.lossless ?: return null
-            val prof = stats.qlea.profile?.let { " ($it)" } ?: ""
-            val qhs = stats.qlea.qhsLevel?.let { " qhs=$it" } ?: ""
-            return "qlea $st$prof$qhs -> ${if (ll) "Lossless" else "Lossy"}"
+            return formatQleaModeTag(stats.qlea.state, stats.qlea.qhsLevel, stats.qlea.lossless)
         }
         val ll = stats.lossless ?: return null
         val lv = stats.level ?: return null
@@ -274,6 +310,8 @@ class LinkObserver(
     companion object {
         val REQUEST = File(Paths.STATE_DIR, "observe")
         const val SAMPLE_MS = 100L
+        internal const val PAUSE_GRACE_MS = 5_000L
+        internal const val MODE_LOG_MIN_INTERVAL_MS = 1_000L
         private const val FARF_DIR = "/data/vendor/audio_dsp"
         private const val DAEMON = "vendor.audioadsprpcd_audiopd"
         private const val LINGER_MS = 12_000L
@@ -281,5 +319,28 @@ class LinkObserver(
         private const val RSSI_FAST_MS = 100L
         private const val RSSI_SLOW_MS = 1_000L
         private const val RUN_SECONDS = 600
+
+        internal fun shouldStopDsplogForPause(
+            streaming: Boolean,
+            pausedSinceMs: Long,
+            nowMs: Long,
+            graceMs: Long = PAUSE_GRACE_MS,
+        ): Boolean = !streaming && pausedSinceMs > 0L && nowMs - pausedSinceMs >= graceMs
+
+        internal fun formatQleaModeTag(state: String?, qhsLevel: Int?, lossless: Boolean?): String? {
+            val st = state ?: return null
+            val ll = lossless ?: return null
+            val qhs = qhsLevel?.let { " qhs=$it" } ?: ""
+            return "qlea $st$qhs -> ${if (ll) "Lossless" else "Lossy"}"
+        }
+
+        internal fun shouldLogModeTransition(
+            transition: String?,
+            lastLoggedMode: String?,
+            nowMs: Long,
+            lastLoggedAtMs: Long,
+            minIntervalMs: Long = MODE_LOG_MIN_INTERVAL_MS,
+        ): Boolean = transition != null && transition != lastLoggedMode &&
+            (lastLoggedAtMs == 0L || nowMs - lastLoggedAtMs >= minIntervalMs)
     }
 }

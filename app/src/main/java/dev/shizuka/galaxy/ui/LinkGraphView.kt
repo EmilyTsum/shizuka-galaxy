@@ -51,9 +51,15 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = text; alpha = 40; strokeWidth = dp(1f) }
     private val rssiLine = line(context.getColor(R.color.graph_rssi))
     private val bitrateLine = line(context.getColor(R.color.graph_bitrate))
-    private val lostLine = line(context.getColor(R.color.notice_error)).apply { alpha = 215 }
+    private val lostLine = line(context.getColor(R.color.link_bad)).apply { alpha = 220 }
+    private val lostFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.link_bad)
+        style = Paint.Style.FILL
+        alpha = 36
+    }
     private val targetLine = line(text).apply { alpha = 140; strokeWidth = dp(1.5f); pathEffect = DashPathEffect(floatArrayOf(dp4, dp4), 0f) }
     private val drawPath = Path()
+    private val fillPath = Path()
 
     private fun line(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = c; style = Paint.Style.STROKE; strokeWidth = dp(2f); strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
@@ -70,7 +76,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         panel(canvas, 0f, h, rssiTitle, rssi, null, rssiLine, "dBm", hasFixed = true, fixedLo = -90.0, fixedHi = -20.0, empty = noRssi)
         panel(canvas, h, 2 * h, bitrateTitle, bitrate, target, bitrateLine, "kbps", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null)
         if (showLost) {
-            panel(canvas, 2 * h, 3 * h, lostTitle, lost, null, lostLine, "/s", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null, fractional = true)
+            panel(canvas, 2 * h, 3 * h, lostTitle, lost, null, lostLine, "/s", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null, fractional = true, fill = lostFill)
         }
     }
 
@@ -82,7 +88,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun panel(
         c: Canvas, top: Float, bottom: Float, title: String, values: List<Number?>, dashed: List<Number?>?,
         paint: Paint, unit: String, hasFixed: Boolean, fixedLo: Double, fixedHi: Double, empty: String?,
-        fractional: Boolean = false,
+        fractional: Boolean = false, fill: Paint? = null,
     ) {
         val left = 0f
         val right = width.toFloat()
@@ -145,13 +151,14 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
             c.drawText(axisText, plotRight + dp6, y + label.textSize / 3, label)
         }
         if (dashed != null) drawSeries(c, dashed, targetLine, left, plotRight, chartBottom, chartSpan, lo, valSpan)
-        drawSeries(c, values, paint, left, plotRight, chartBottom, chartSpan, lo, valSpan)
+        drawSeries(c, values, paint, left, plotRight, chartBottom, chartSpan, lo, valSpan, fill)
         if (values.isNotEmpty() && !hasValue && empty != null) c.drawText(empty, left, (chartTop + chartBottom) / 2, label)
     }
 
     private fun drawSeries(
         c: Canvas, series: List<Number?>, p: Paint,
         left: Float, plotRight: Float, chartBottom: Float, chartSpan: Float, lo: Double, valSpan: Double,
+        fill: Paint? = null,
     ) {
         val n = points.coerceAtLeast(2)
         val slice = series.takeLast(n)
@@ -159,13 +166,20 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         val plotW = plotRight - left
         val denom = (n - 1).toFloat()
         drawPath.reset()
+        fillPath.reset()
         var open = false
         var segmentLen = 0
+        var segStartX = 0f
         var lastX = 0f
         var lastY = 0f
         for (i in slice.indices) {
             val num = slice[i]
             if (num == null) {
+                if (fill != null && segmentLen >= 2) {
+                    fillPath.lineTo(lastX, chartBottom)
+                    fillPath.lineTo(segStartX, chartBottom)
+                    fillPath.close()
+                }
                 if (segmentLen == 1) c.drawPoint(lastX, lastY, p)
                 open = false
                 segmentLen = 0
@@ -174,12 +188,25 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
             val v = num.toDouble()
             val x = left + plotW * (offset + i) / denom
             val y = (chartBottom - chartSpan * ((v - lo) / valSpan)).toFloat()
-            if (open) drawPath.lineTo(x, y) else drawPath.moveTo(x, y)
+            if (open) {
+                drawPath.lineTo(x, y)
+                if (fill != null) fillPath.lineTo(x, y)
+            } else {
+                drawPath.moveTo(x, y)
+                if (fill != null) fillPath.moveTo(x, y)
+                segStartX = x
+            }
             open = true
             segmentLen++
             lastX = x
             lastY = y
         }
+        if (fill != null && segmentLen >= 2) {
+            fillPath.lineTo(lastX, chartBottom)
+            fillPath.lineTo(segStartX, chartBottom)
+            fillPath.close()
+        }
+        if (fill != null && !fillPath.isEmpty) c.drawPath(fillPath, fill)
         if (segmentLen == 1) c.drawPoint(lastX, lastY, p)
         c.drawPath(drawPath, p)
     }

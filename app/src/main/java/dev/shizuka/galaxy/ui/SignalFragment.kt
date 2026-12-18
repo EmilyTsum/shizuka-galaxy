@@ -4,24 +4,21 @@ package dev.shizuka.galaxy.ui
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import dev.shizuka.galaxy.R
-import dev.shizuka.galaxy.core.booleanOrNull
-import dev.shizuka.galaxy.core.doubleOrNull
-import dev.shizuka.galaxy.core.intOrNull
-import dev.shizuka.galaxy.core.longOrNull
 import dev.shizuka.galaxy.core.numbers
-import dev.shizuka.galaxy.core.stringOrNull
 import java.util.Locale
 import org.json.JSONObject
 
 /**
- * The link while streaming: each value on its own row (RSSI, bitrate, and
- * over A2DP the encoder's target, over aptX Adaptive LE nominal bitrate, QHS,
- * retransmits and losses per earbud), then the last 20 seconds as 10 Hz graphs.
+ * The link while streaming: a color-coded Link Health hero card with compact
+ * telemetry pills (QHS, BN, FT/latency, PDU, unacked), detailed metric rows
+ * (RSSI, bitrate, nominal/target, QHS, retransmits, losses per earbud), and
+ * the last 20 seconds as 10 Hz graphs.
  */
 internal class SignalFragment : ShizukaFragment() {
     override val highRefreshRate: Boolean get() = true
     private lateinit var text: StatusText
     private lateinit var nowCategory: PreferenceCategory
+    private lateinit var hero: LinkHeroPreference
     private lateinit var rssiRow: Preference
     private lateinit var bitrateRow: Preference
     private lateinit var targetRow: Preference
@@ -38,6 +35,7 @@ internal class SignalFragment : ShizukaFragment() {
     override fun build() {
         text = StatusText(requireContext())
         nowCategory = category(R.string.section_signal_now)
+        hero = LinkHeroPreference(preferenceManager.context).also { nowCategory.addPreference(it) }
         rssiRow = row(nowCategory, R.string.signal_rssi)
         bitrateRow = row(nowCategory, R.string.signal_bitrate)
         targetRow = row(nowCategory, R.string.signal_target)
@@ -55,7 +53,7 @@ internal class SignalFragment : ShizukaFragment() {
 
     override fun show(n: Now) {
         setSubtitle(n.name)
-        val link = n.link?.takeIf { n.running && n.connected && n.streaming }
+        val link = n.linkState?.takeIf { n.running && n.connected && it.active }
         nowCategory.isVisible = link != null
         graphCategory.isVisible = link != null
         idleCategory.isVisible = link == null
@@ -70,74 +68,75 @@ internal class SignalFragment : ShizukaFragment() {
             }
             return
         }
-        val q = link.optJSONObject("qlea")
+        val q = link.qlea
         val noRssi = getString(if (n.lockHeld > 0) R.string.link_no_rssi_locked else R.string.link_no_rssi)
-        val kbps = link.longOrNull("bitrate_bps")?.let { it / 1000 }
-        val targetKbps = link.longOrNull("target_bps")?.let { it / 1000 }
+        val kbps = link.bitrateKbps
+        val targetKbps = link.targetKbps
+
+        val health = LinkTelemetry.computeLinkHealth(link)
+        val headline = kbps?.let { getString(R.string.kbps, it) } ?: text.playing(n)
+        val pills = buildList {
+            if (q != null) {
+                add(LinkHeroPreference.Pill(LinkTelemetry.formatQhsLabel(q.qhsLevel, n.leQuality)))
+                q.bn?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_bn, it))) }
+                q.ft?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_ft, it))) }
+                LinkTelemetry.estimatedLatencyMs(n.lePriorityEnum, q.ft)?.let { ms ->
+                    add(LinkHeroPreference.Pill(getString(R.string.pill_latency_ms, ms)))
+                }
+                q.payloadBytes?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_pdu_bytes, it))) }
+                if (q.unackedTotal > 0L) {
+                    add(LinkHeroPreference.Pill(getString(R.string.pill_unacked, q.unackedTotal), warn = true))
+                }
+            } else {
+                link.level?.let { add(LinkHeroPreference.Pill(getString(R.string.quality_level, it))) }
+                if (link.lossless) add(LinkHeroPreference.Pill(getString(R.string.pill_lossless)))
+            }
+        }
+        hero.update(
+            LinkHeroPreference.Model(
+                health = health,
+                healthLabel = text.healthLabel(health),
+                headline = headline,
+                pills = pills,
+            ),
+        )
+
         if (q != null) {
-            rssiRow.summary = text.ears(q, "rssi_dbm") { it.toInt().toString() }?.let { getString(R.string.signal_dbm, it) } ?: noRssi
-            val payload = q.intOrNull("payload_bytes")
+            rssiRow.summary = text.ears(q.ears, { it.rssiDbm }) { it.toInt().toString() }?.let { getString(R.string.signal_dbm, it) } ?: noRssi
             bitrateRow.setTitle(R.string.signal_bitrate_le)
             bitrateRow.summary = kbps?.let {
-                if (payload != null) getString(R.string.signal_kbps_payload, it, payload) else getString(R.string.kbps, it)
+                if (q.payloadBytes != null) getString(R.string.signal_kbps_payload, it, q.payloadBytes) else getString(R.string.kbps, it)
             } ?: "–"
             targetRow.setTitle(R.string.signal_target_le)
             targetRow.summary = targetKbps?.let { getString(R.string.kbps, it) } ?: "–"
-            val activeQhs = q.intOrNull("qhs_level")
-            val bn = q.intOrNull("bn")
-            val qualKey = n.qlea?.stringOrNull("quality") ?: "auto5"
-            val isLocked = qualKey.startsWith("lock")
-            val suffix = qualKey.removePrefix("lock").removePrefix("auto")
-            val range = if (!isLocked && suffix.length == 2 && suffix[0].isDigit() && suffix[1].isDigit()) {
-                (suffix[0] - '0') to (suffix[1] - '0')
-            } else {
-                null
-            }
-            val cfgLevel = if (range == null) suffix.toIntOrNull() else null
-            val qhsBase = when {
-                activeQhs != null && range != null -> getString(R.string.signal_qhs_range, activeQhs, range.first, range.second)
-                activeQhs != null && cfgLevel != null -> if (isLocked) {
-                    getString(R.string.signal_qhs_locked, activeQhs)
-                } else {
-                    getString(R.string.signal_qhs_auto, activeQhs, cfgLevel)
-                }
-                activeQhs != null -> getString(R.string.link_qhs, activeQhs)
-                range != null -> getString(R.string.signal_qhs_cfg_range, range.first, range.second)
-                cfgLevel != null -> getString(
-                    if (isLocked) R.string.signal_qhs_cfg_locked else R.string.signal_qhs_cfg_auto,
-                    cfgLevel,
-                )
-                else -> "–"
-            }
-            qhsRow.summary = if (bn != null && qhsBase != "–") {
-                getString(R.string.signal_qhs_with_bn, qhsBase, bn)
+            val qhsBase = formatLocalizedQhs(q.qhsLevel, n.leQuality)
+            qhsRow.summary = if (q.bn != null && qhsBase != "–") {
+                getString(R.string.signal_qhs_with_bn, qhsBase, q.bn)
             } else {
                 qhsBase
             }
-            retransmitRow.summary = text.ears(q, "retransmit_pct") { "%.1f".format(Locale.ROOT, it) }?.let { getString(R.string.signal_percent, it) } ?: "–"
-            val lostBase = text.ears(q, "lost_per_s") { "%.1f".format(Locale.ROOT, it) }
-                ?.let { getString(R.string.signal_lost_value, it, q.optLong("lost_total")) } ?: "–"
-            val unackedTotal = q.optLong("unacked_total")
-            val unackedLine = if (unackedTotal > 0L) {
-                text.ears(q, "unacked_per_s") { "%.1f".format(Locale.ROOT, it) }
-                    ?.let { getString(R.string.signal_unacked_value, it, unackedTotal) }
-                    ?: getString(R.string.signal_unacked_total, unackedTotal)
+            retransmitRow.summary = text.ears(q.ears, { it.retransmitPct }) { "%.1f".format(Locale.ROOT, it) }
+                ?.let { getString(R.string.signal_percent, it) } ?: "–"
+            val lostBase = text.ears(q.ears, { it.lostPerS }) { "%.1f".format(Locale.ROOT, it) }
+                ?.let { getString(R.string.signal_lost_value, it, q.lostTotal) } ?: "–"
+            val unackedLine = if (q.unackedTotal > 0L) {
+                text.ears(q.ears, { it.unackedPerS }) { "%.1f".format(Locale.ROOT, it) }
+                    ?.let { getString(R.string.signal_unacked_value, it, q.unackedTotal) }
+                    ?: getString(R.string.signal_unacked_total, q.unackedTotal)
             } else {
                 null
             }
             lostRow.summary = listOfNotNull(lostBase, unackedLine).joinToString("\n")
-            val asym = q.optBoolean("lost_asymmetric")
-            asymLostRow.isVisible = asym
-            if (asym) {
-                val diff = q.doubleOrNull("lost_imbalance_per_s")
-                asymLostRow.summary = if (diff != null) {
-                    getString(R.string.signal_asym_lost_summary, "%.1f".format(Locale.ROOT, diff))
+            asymLostRow.isVisible = q.lostAsymmetric
+            if (q.lostAsymmetric) {
+                asymLostRow.summary = if (q.lostImbalancePerS != null) {
+                    getString(R.string.signal_asym_lost_summary, "%.1f".format(Locale.ROOT, q.lostImbalancePerS))
                 } else {
                     getString(R.string.signal_asym_lost_summary_generic)
                 }
             }
         } else {
-            rssiRow.summary = link.intOrNull("rssi_dbm")?.let { getString(R.string.signal_dbm, it.toString()) } ?: noRssi
+            rssiRow.summary = link.rssiDbm?.let { getString(R.string.signal_dbm, it.toString()) } ?: noRssi
             bitrateRow.setTitle(R.string.signal_bitrate)
             bitrateRow.summary = kbps?.let { getString(R.string.kbps, it) } ?: "–"
             targetRow.setTitle(R.string.signal_target)
@@ -148,9 +147,9 @@ internal class SignalFragment : ShizukaFragment() {
         qhsRow.isVisible = q != null
         retransmitRow.isVisible = q != null
         lostRow.isVisible = q != null
-        wifiRow.isVisible = link.booleanOrNull("wifi_24ghz") == true
+        wifiRow.isVisible = link.wifi24Ghz
 
-        val history = link.optJSONObject("history") ?: JSONObject()
+        val history = n.link?.optJSONObject("history") ?: JSONObject()
         fun series(k: String) = history.optJSONArray(k).numbers()
         graph.update { g ->
             g.rssiTitle = getString(R.string.link_graph_rssi)
@@ -161,6 +160,19 @@ internal class SignalFragment : ShizukaFragment() {
             g.noRssi = noRssi
             g.lostTitle = getString(R.string.link_graph_lost)
             g.lost = if (q != null) series("lost_per_s") else emptyList()
+        }
+    }
+
+    private fun formatLocalizedQhs(activeQhs: Int?, quality: dev.shizuka.galaxy.core.QleaQuality): String {
+        val min = quality.minQhs
+        val max = quality.maxQhs
+        return when {
+            activeQhs != null && quality.locked -> getString(R.string.signal_qhs_locked, activeQhs)
+            activeQhs != null && min != null -> getString(R.string.signal_qhs_range, activeQhs, min, max)
+            activeQhs != null -> getString(R.string.signal_qhs_auto, activeQhs, max)
+            quality.locked -> getString(R.string.signal_qhs_cfg_locked, max)
+            min != null -> getString(R.string.signal_qhs_cfg_range, min, max)
+            else -> getString(R.string.signal_qhs_cfg_auto, max)
         }
     }
 }

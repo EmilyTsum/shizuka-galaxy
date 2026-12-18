@@ -38,6 +38,13 @@ object QleaJniPatcher {
         SignatureMap.Window("codec_cfg", "_ZZN12_GLOBAL__N_128LeAudioGroupStateMachineImpl37AseStateMachineProcessCodecConfiguredERN9bluetooth8le_audio13client_parser4ascs11ase_rsp_hdrEPNS2_5types3aseEPhtPNS2_18LeAudioDeviceGroupEPNS2_13LeAudioDeviceEENKUlRKNS4_33ase_codec_configured_state_paramsERNS7_17AseQosPreferencesERNS7_19AseQosConfigurationEE_clESH_SJ_SL_", 0x586260L, "6b28213f540000a2394032693400006939403a69350004897900126839400a8839003268f94002a039400681"),
         // The status-only Create CIS callback gets length 1 from this stack but asserts 2 (AOSP's length); the edit makes that b.eq a b.
         SignatureMap.Window("cis_status", "_ZN9bluetooth3hci11iso_manager8iso_impl23on_status_establish_cisENS1_20cis_establish_paramsEPht", 0xa02590L, "12003c68aa0203f4f90007e9aa0103f5aa0003f3f9401529910403f77100091f90ffb17c9102c39cf81e83a9540002e0"),
+        // Translate 0x2062 (Set CIG Parameters) -> 0x2063 (Set CIG Parameters Test, FT=2) for 15 ms QLEA streams.
+        SignatureMap.Window("cig_params", "_Z29btsnd_hcic_ble_set_cig_paramshjjhhhtthPK11EXT_CIS_CFGN4base12OnceCallbackIFvPhtEEE", 0xa79c9cL, "910143e1910063e352840c40f9400be2f900027ff9001688f9000ff497feb9cb"),
+    )
+
+    /** Direct symbol-to-template-VA anchors resolved from .dynsym / .gnu_debugdata without needing a code window. */
+    val DIRECT_SYMBOLS = listOf(
+        0x00df51b8L to "_Z22osi_property_get_int32PKci",
     )
 
     private const val CAVE_ALIGN = 0x100L
@@ -60,7 +67,16 @@ object QleaJniPatcher {
         require(caveLen > 0 && caveLen % 4 == 0) { "QLEA stub size ($caveLen) must be a positive multiple of 4" }
         val elf = Elf64(stock)
         if (elf.machine != Elf64.EM_AARCH64 || elf.type != Elf64.ET_DYN) throw PatchException("libbluetooth_jni.so is not an AArch64 shared object")
-        val m = SignatureMap.match(elf, WINDOWS)
+        val syms = SignatureMap.functionSymbols(elf)
+        val m = SignatureMap.match(elf, WINDOWS, syms)
+        val addresses = HashMap(m.addresses)
+        for ((templateVa, symName) in DIRECT_SYMBOLS) {
+            val sym = syms[symName] ?: throw PatchException("direct symbol not found: $symName")
+            val prev = addresses.putIfAbsent(templateVa, sym.value)
+            if (prev != null && prev != sym.value) {
+                throw PatchException("direct symbol $symName: 0x${templateVa.toString(16)} maps to both 0x${prev.toString(16)} and 0x${sym.value.toString(16)}")
+            }
+        }
 
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("libbluetooth_jni.so has no R+X PT_LOAD")
@@ -81,7 +97,7 @@ object QleaJniPatcher {
         for (o in (rx.offset + rx.filesz) until rx.offset + newSize) {
             if (stock[o.toInt()] != 0.toByte()) throw PatchException("libbluetooth_jni.so code cave at 0x${caveOff.toString(16)} is not empty")
         }
-        return Analysis(m.addresses, rxIndex, caveVa, caveLen, newSize, m.covered)
+        return Analysis(addresses, rxIndex, caveVa, caveLen, newSize, m.covered)
     }
 
     /**

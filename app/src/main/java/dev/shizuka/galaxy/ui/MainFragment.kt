@@ -9,6 +9,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.StatusHub.Busy
 
@@ -18,8 +19,9 @@ import dev.shizuka.galaxy.ui.StatusHub.Busy
  * screen stays a glance:
  * - Notices: only when something waits on the user (a trial to keep, features
  *   to apply) or nothing can work; they act in place.
- * - Status: the earbuds (tap: Bluetooth settings), then Codec, Quality and
- *   Signal, each showing its value now and opening its screen.
+ * - Status: the earbuds (tap: Bluetooth settings), then Codec, 1-tap LE Audio
+ *   mode (48 kHz Lossless, 96 kHz HQ, aptX Low Latency ~29 ms, LC3 Game),
+ *   Quality, and Signal.
  * - Settings: Features (with how many are on) and the playback notification.
  * - About: the module, opening the diagnostics.
  */
@@ -29,7 +31,7 @@ internal class MainFragment : ShizukaFragment() {
     private lateinit var statusCategory: PreferenceCategory
     private lateinit var device: Preference
     private lateinit var codecRow: Preference
-    private lateinit var gameModeSwitch: SwitchPreferenceCompat
+    private lateinit var leModeChoice: ChoicePreference
     private lateinit var qualityRow: Preference
     private lateinit var signalRow: Preference
     private lateinit var settingsCategory: PreferenceCategory
@@ -48,17 +50,13 @@ internal class MainFragment : ShizukaFragment() {
             runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         }.apply { setSummary(R.string.status_loading) }
         codecRow = link(statusCategory, R.string.screen_codec, Screen.CODEC).showsValue()
-        gameModeSwitch = SwitchPreferenceCompat(preferenceManager.context).apply {
-            setTitle(R.string.game_mode_title)
-            setSummary(R.string.game_mode_summary)
-            isPersistent = false
-            isVisible = false
-            setOnPreferenceChangeListener { _, value -> setGameMode(value as Boolean); false }
-            statusCategory.addPreference(this)
+        leModeChoice = choice(statusCategory, R.string.le_mode_title) { key ->
+            if (Busy.LE_PRIORITY in busy) return@choice
+            QleaPriority.parse(key)?.let { StatusHub.setLePriority(it) }
         }
         qualityRow = link(statusCategory, R.string.screen_quality, Screen.QUALITY)
         signalRow = link(statusCategory, R.string.screen_signal, Screen.SIGNAL)
-        for (p in listOf(codecRow, gameModeSwitch, qualityRow, signalRow)) p.isVisible = false
+        for (p in listOf(codecRow, leModeChoice, qualityRow, signalRow)) p.isVisible = false
 
         settingsCategory = category(R.string.section_settings)
         featuresRow = link(settingsCategory, R.string.screen_features, Screen.FEATURES)
@@ -90,27 +88,37 @@ internal class MainFragment : ShizukaFragment() {
         device.title = n.name ?: getString(R.string.now_device)
         device.summary = text.connection(n)
 
-        val ts = n.transportSwitch
-        val tsState = ts?.stringOrNull("state")
-        val tsPending = tsState == "pending"
-        val tsFailed = tsState == "failed"
+        val ts = n.transportSwitchState
+        val tsPending = ts?.isPending == true
+        val tsFailed = ts?.isFailed == true
+        val switchingLe = StatusHub.leBusy || tsPending
 
         codecRow.isVisible = n.connected || tsPending || tsFailed
+        leModeChoice.isVisible = n.connected && n.leDev != null && n.qleaOn
         qualityRow.isVisible = n.connected
         signalRow.isVisible = n.connected
-        gameModeSwitch.isVisible = n.connected && n.leDev != null && n.qleaOn
-        if (gameModeSwitch.isVisible) {
+
+        if (leModeChoice.isVisible) {
             StatusHub.rememberLeFormat(n.lePriority)
             val working = Busy.LE_PRIORITY in busy
-            gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy && !tsPending
-            gameModeSwitch.isChecked = StatusHub.holdLeGameMode(n)
-            gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
+            leModeChoice.isEnabled = n.running && !switchingLe
+            val primaryModes = listOf(
+                QleaPriority.LOSSLESS_48,
+                QleaPriority.HQ_96,
+                QleaPriority.APTX_LL,
+                QleaPriority.LC3_LL,
+            )
+            val modes = if (n.lePriorityEnum == QleaPriority.LC3) primaryModes + QleaPriority.LC3 else primaryModes
+            leModeChoice.offer(
+                modes.map { it.key to text.leModeLabel(it) },
+                n.lePriorityEnum.key,
+                summary = if (working) getString(R.string.le_codec_working) else null,
+            )
         }
-        val switchingLe = StatusHub.leBusy || tsPending
         if (codecRow.isVisible) {
             val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
             codecRow.summary = when {
-                tsPending -> when (ts?.stringOrNull("target")) {
+                tsPending -> when (ts?.target) {
                     "le" -> getString(R.string.mode_switching_to, getString(R.string.connection_le))
                     "a2dp" -> getString(R.string.mode_switching_to, getString(R.string.connection_a2dp))
                     else -> getString(R.string.mode_switching)
@@ -118,7 +126,7 @@ internal class MainFragment : ShizukaFragment() {
                 sw != null -> getString(R.string.mode_switching_to, A2dpCodecs.targetLabel(requireContext(), sw))
                 Busy.CODEC in busy || StatusHub.leBusy -> getString(R.string.mode_switching)
                 tsFailed -> {
-                    val err = ts?.stringOrNull("error")?.let { FeatureLabels.humanize(requireContext(), it) }
+                    val err = ts?.error?.let { FeatureLabels.humanize(requireContext(), it) }
                     if (err != null) getString(R.string.transport_switch_failed, err)
                     else getString(R.string.transport_switch_failed_generic)
                 }
@@ -161,12 +169,6 @@ internal class MainFragment : ShizukaFragment() {
             trial.takeIf { it.isNotEmpty() }?.let { l -> getString(R.string.features_trial, l.joinToString(" / ") { getString(it.title) }) },
             waiting.takeIf { it.isNotEmpty() }?.let { l -> getString(R.string.features_waiting, l.joinToString(" / ") { getString(it.title) }) },
         ).joinToString(" · ")
-    }
-
-    private fun setGameMode(enabled: Boolean) {
-        if (StatusHub.toggleLeGameMode(enabled)) {
-            gameModeSwitch.isChecked = enabled
-        }
     }
 
     private fun setStatusNotification(enabled: Boolean) {

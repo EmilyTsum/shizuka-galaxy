@@ -83,7 +83,7 @@ class QleaProfile(
         return out
     }
 
-    /** Inserts QLEA V2 48/96 kHz and LC3 7.5 ms low-latency codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
+    /** Inserts QLEA V2 48/96 kHz (HQ & Low-Latency) and LC3 7.5 ms low-latency codec, QoS, and audio-set entries into stock audio_set_configurations.json. */
     fun patchAudioSetConfigurations(stockJson: String): String = try {
         val root = JSONObject(stockJson)
         val codecs = root.getJSONArray("codec_configurations")
@@ -96,32 +96,19 @@ class QleaProfile(
             lc3LowLatencyCodecConfig(CODEC_LC3_48_3_155, 155),
         )
         val qosEntries = listOf(
-            JSONObject()
-                .put("name", QOS_R15_L110)
-                .put("retransmission_number", 15)
-                .put("max_transport_latency", 110),
-            JSONObject()
-                .put("name", QOS_R3_L8)
-                .put("target_latency", "LOW")
-                .put("retransmission_number", 3)
-                .put("max_transport_latency", 8),
-            JSONObject()
-                .put("name", QOS_R3_L15)
-                .put("target_latency", "LOW")
-                .put("retransmission_number", 3)
-                .put("max_transport_latency", 15),
-            JSONObject()
-                .put("name", QOS_R2_L6)
-                .put("target_latency", "LOW")
-                .put("retransmission_number", 2)
-                .put("max_transport_latency", 6),
-        )
+            QosSpec(QOS_R15_L110, retransmissionNumber = 15, maxTransportLatency = 110),
+            QosSpec(QOS_R3_L30, retransmissionNumber = 3, maxTransportLatency = 30, targetLatency = "LOW"),
+            QosSpec(QOS_R3_L8, retransmissionNumber = 3, maxTransportLatency = 8, targetLatency = "LOW"),
+            QosSpec(QOS_R3_L15, retransmissionNumber = 3, maxTransportLatency = 15, targetLatency = "LOW"),
+        ).map(QosSpec::toJson)
         val configEntries = listOf(
-            qleaSetConfig(CFG_48, CODEC_48, QOS_R15_L110),
-            qleaSetConfig(CFG_96, CODEC_96, QOS_R15_L110),
-            qleaSetConfig(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
-            qleaSetConfig(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
-        )
+            SetConfigSpec(CFG_48, CODEC_48, QOS_R15_L110),
+            SetConfigSpec(CFG_96, CODEC_96, QOS_R15_L110),
+            SetConfigSpec(CFG_48_LL, CODEC_48, QOS_R3_L30),
+            SetConfigSpec(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
+            SetConfigSpec(CFG_LC3_LL_155_R3_L15, CODEC_LC3_48_3_155, QOS_R3_L15),
+            SetConfigSpec(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
+        ).map(SetConfigSpec::toJson)
 
         root.put("codec_configurations", prependUniqueByName(codecs, codecEntries))
         root.put("qos_configurations", prependUniqueByName(qos, qosEntries))
@@ -135,8 +122,21 @@ class QleaProfile(
     fun patchAudioSetScenarios(stockJson: String, priority: QleaPriority): String = try {
         val root = JSONObject(stockJson)
         val scns = root.getJSONArray("scenarios")
-        val managedMedia = setOf(CFG_48, CFG_96, CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155)
-        val gameTop = listOf(CFG_LC3_LL_155_R3_L8, CFG_LC3_LL_155, STOCK_LC3_48_3_LL, STOCK_LC3_48_1_LL)
+        val managedMedia = setOf(
+            CFG_48,
+            CFG_96,
+            CFG_48_LL,
+            CFG_LC3_LL_155_R3_L8,
+            CFG_LC3_LL_155_R3_L15,
+            CFG_LC3_LL_155,
+        )
+        val gameTop = listOf(
+            CFG_LC3_LL_155_R3_L8,
+            CFG_LC3_LL_155_R3_L15,
+            CFG_LC3_LL_155,
+            STOCK_LC3_48_3_LL,
+            STOCK_LC3_48_1_LL,
+        )
         var foundMedia = false
         for (i in 0 until scns.length()) {
             val s = scns.getJSONObject(i)
@@ -152,6 +152,7 @@ class QleaProfile(
                     val ordered = when (priority) {
                         QleaPriority.LOSSLESS_48 -> listOf(CFG_48, CFG_96) + kept
                         QleaPriority.HQ_96 -> listOf(CFG_96, CFG_48) + kept
+                        QleaPriority.APTX_LL -> listOf(CFG_48_LL, CFG_48, CFG_96) + kept
                         QleaPriority.LC3_LL -> gameTop + kept.filterNot { it in gameTop }
                         QleaPriority.LC3 -> kept
                     }
@@ -168,7 +169,7 @@ class QleaProfile(
                 }
             }
         }
-        require(foundMedia) { "audio_set_scenarios.json has no Media scenario" }
+        if (!foundMedia) throw PatchException("audio_set_scenarios.json has no Media scenario")
         root.toString(4) + "\n"
     } catch (e: JSONException) {
         throw PatchException("invalid audio_set_scenarios.json: ${e.message}")
@@ -202,8 +203,10 @@ class QleaProfile(
             RegexOption.MULTILINE,
         )
         val matches = lineRegex.findAll(kvSlice).toList()
-        require(matches.size == 1) {
-            "usecaseKvManager.xml expected 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}"
+        if (matches.size != 1) {
+            throw PatchException(
+                "usecaseKvManager.xml expected 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}",
+            )
         }
         val m = matches.single()
         val absStart = kvStart + m.range.first
@@ -216,13 +219,15 @@ class QleaProfile(
         const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
         const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
         const val QOS_R15_L110 = "VND_QoS_Config_R15_L110"
+        const val QOS_R3_L30 = "VND_QoS_Config_R3_L30"
         const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
         const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
-        const val QOS_R2_L6 = "VND_QoS_Config_R2_L6"
         const val QOS_LOW_LATENCY = "QoS_Config_Low_Latency"
         const val CFG_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_High_Reliability"
         const val CFG_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96_High_Reliability"
+        const val CFG_48_LL = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_Low_Latency"
         const val CFG_LC3_LL_155_R3_L8 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L8"
+        const val CFG_LC3_LL_155_R3_L15 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L15"
         const val CFG_LC3_LL_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_Low_Latency"
         const val STOCK_LC3_48_3_LL = "Two-OneChan-SnkAse-Lc3_48_3_Low_Latency"
         const val STOCK_LC3_48_1_LL = "Two-OneChan-SnkAse-Lc3_48_1_Low_Latency"
@@ -258,6 +263,8 @@ class QleaProfile(
             throw PatchException("invalid qlea.json: ${e.message}")
         } catch (e: NumberFormatException) {
             throw PatchException("invalid number in qlea.json: ${e.message}")
+        } catch (e: IllegalArgumentException) {
+            throw PatchException("invalid qlea.json: ${e.message}")
         }
 
         private fun parseNamespaces(j: JSONObject, path: String): List<String> {
@@ -358,10 +365,30 @@ class QleaProfile(
                     .put("ase_channel_cnt", 1),
             ))
 
-        private fun qleaSetConfig(name: String, codecName: String, qosName: String): JSONObject = JSONObject()
-            .put("name", name)
-            .put("codec_config_name", codecName)
-            .put("qos_config_name", JSONArray().put(qosName))
+        private data class QosSpec(
+            val name: String,
+            val retransmissionNumber: Int,
+            val maxTransportLatency: Int,
+            val targetLatency: String? = null,
+        ) {
+            fun toJson(): JSONObject = JSONObject().apply {
+                put("name", name)
+                if (targetLatency != null) put("target_latency", targetLatency)
+                put("retransmission_number", retransmissionNumber)
+                put("max_transport_latency", maxTransportLatency)
+            }
+        }
+
+        private data class SetConfigSpec(
+            val name: String,
+            val codecName: String,
+            val qosName: String,
+        ) {
+            fun toJson(): JSONObject = JSONObject()
+                .put("name", name)
+                .put("codec_config_name", codecName)
+                .put("qos_config_name", JSONArray().put(qosName))
+        }
 
         private fun prependUniqueByName(existing: JSONArray, entries: List<JSONObject>): JSONArray {
             val names = entries.map { it.getString("name") }.toSet()
@@ -378,8 +405,16 @@ class QleaProfile(
             if (s.startsWith("0x", ignoreCase = true)) s.substring(2).toInt(16) else s.toInt()
 
         internal fun decodeHex(hex: String): ByteArray {
-            require(hex.length % 2 == 0) { "odd hex length" }
-            return ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            if (hex.length % 2 != 0) throw PatchException("odd hex length: ${hex.length}")
+            fun nibble(c: Char): Int = when (c) {
+                in '0'..'9' -> c - '0'
+                in 'a'..'f' -> c - 'a' + 10
+                in 'A'..'F' -> c - 'A' + 10
+                else -> throw PatchException("invalid hex character '$c'")
+            }
+            return ByteArray(hex.length / 2) { i ->
+                ((nibble(hex[i * 2]) shl 4) or nibble(hex[i * 2 + 1])).toByte()
+            }
         }
     }
 }

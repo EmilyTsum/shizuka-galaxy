@@ -50,6 +50,16 @@ if [ "${API:-0}" -lt 29 ]; then
   abort "! Android 10 or newer is required"
 fi
 
+ABI=${ARCH:-$(getprop ro.product.cpu.abi)}
+case "$ABI" in
+  arm64*) ;;
+  *)
+    say "! 64-bit ARM (arm64-v8a) 端末のみ対応しています（検出: $ABI）" \
+        "! 64-bit ARM (arm64-v8a) device required (found: $ABI)"
+    abort ""
+    ;;
+esac
+
 PLATFORM=$(getprop ro.board.platform)
 say "- 端末: $(getprop ro.product.model) / $PLATFORM" \
     "- Device: $(getprop ro.product.model) / $PLATFORM"

@@ -10,6 +10,33 @@ import org.junit.Test
 
 class QleaSettingsTest {
     @Test
+    fun priorityMetadataAndParsing() {
+        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("aptx_ll"))
+        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("APTX_LL"))
+        assertNull(QleaPriority.parse("unknown"))
+
+        assertTrue(QleaPriority.LOSSLESS_48.isAptx)
+        assertFalse(QleaPriority.LOSSLESS_48.isLowLatency)
+        assertTrue(QleaPriority.LOSSLESS_48.needsDspConfig)
+
+        assertTrue(QleaPriority.HQ_96.isAptx)
+        assertFalse(QleaPriority.HQ_96.isLowLatency)
+        assertTrue(QleaPriority.HQ_96.needsDspConfig)
+
+        assertTrue(QleaPriority.APTX_LL.isAptx)
+        assertTrue(QleaPriority.APTX_LL.isLowLatency)
+        assertTrue(QleaPriority.APTX_LL.needsDspConfig)
+
+        assertFalse(QleaPriority.LC3_LL.isAptx)
+        assertTrue(QleaPriority.LC3_LL.isLowLatency)
+        assertFalse(QleaPriority.LC3_LL.needsDspConfig)
+
+        assertFalse(QleaPriority.LC3.isAptx)
+        assertFalse(QleaPriority.LC3.isLowLatency)
+        assertFalse(QleaPriority.LC3.needsDspConfig)
+    }
+
+    @Test
     fun parsesLegacyQualityKeys() {
         assertEquals(QleaQuality.AUTO5, QleaQuality.parse("qhs5"))
         assertEquals(QleaQuality.AUTO6, QleaQuality.parse("qhs6_adaptive"))

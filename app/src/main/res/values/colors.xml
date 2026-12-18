@@ -5,4 +5,11 @@
     <color name="notice_error">#D93A2B</color>
     <color name="graph_rssi">#159488</color>
     <color name="graph_bitrate">#3A62D6</color>
+    <color name="link_good">#1B8A5A</color>
+    <color name="link_good_bg">#1F1B8A5A</color>
+    <color name="link_warn">#C77700</color>
+    <color name="link_warn_bg">#1FC77700</color>
+    <color name="link_bad">#D93A2B</color>
+    <color name="link_bad_bg">#1FD93A2B</color>
+    <color name="pill_neutral_bg">#14000000</color>
 </resources>

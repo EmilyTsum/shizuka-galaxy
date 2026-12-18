@@ -53,7 +53,7 @@ if ! nsenter -t 1 -m -- pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.s
   # pm passes its stdin/stdout/stderr to system_server, which refuses files
   # in /data/adb ("Failed transaction"): stream the APK and the output
   # through pipes.
-  out=$(cat "$APK" | nsenter -t 1 -m -- pm install -r -g -S "$(stat -c %s "$APK")" 2>&1)
+  out=$(cat "$APK" | nsenter -t 1 -m -- pm install -r -d -g -S "$(stat -c %s "$APK")" 2>&1)
   case "$out" in
     *Success*)
       echo "$SHA" >"$STATE/app.sha256"
@@ -68,18 +68,41 @@ fi
 # init's namespace, which is what it manages anyway.
 # The helper exits with 75 when system_server restarts (a soft reboot, which
 # some temporary-root setups do at every boot); start it again then.
+# Unexpected crashes are also retried up to 3 times within a 5-minute window.
 (
+  crash_count=0
+  window_start=0
   while :; do
     CLASSPATH="$APK" nsenter -t 1 -m -- app_process /system/bin \
       --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" 9>&- &
     echo $! >"$STATE/helper.pid"
     wait $!
     code=$?
-    [ $code = 75 ] || { log "helper exited ($code)"; break; }
-    log "system_server restarted; starting the helper again"
-    # Let the new system_server come up before connecting to it again.
-    sleep 20
-    until nsenter -t 1 -m -- pm path android >/dev/null 2>&1; do sleep 2; done
+    if [ "$code" = 75 ]; then
+      crash_count=0
+      log "system_server restarted; starting the helper again"
+      # Let the new system_server come up before connecting to it again.
+      sleep 20
+      until nsenter -t 1 -m -- pm path android >/dev/null 2>&1; do sleep 2; done
+      continue
+    fi
+    if [ "$code" = 0 ]; then
+      log "helper exited cleanly (0)"
+      break
+    fi
+    now=$(date +%s)
+    if [ $((now - window_start)) -ge 300 ]; then
+      window_start=$now
+      crash_count=1
+    else
+      crash_count=$((crash_count + 1))
+    fi
+    if [ "$crash_count" -gt 3 ]; then
+      log "helper exited ($code) too many times; giving up"
+      break
+    fi
+    log "helper exited ($code); restarting ($crash_count/3) in 5s"
+    sleep 5
   done
 ) </dev/null &
 echo $! >"$STATE/service.pid"

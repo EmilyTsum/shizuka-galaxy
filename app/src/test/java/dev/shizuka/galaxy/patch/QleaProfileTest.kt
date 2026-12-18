@@ -26,7 +26,7 @@ class QleaProfileTest {
         val p = QleaProfile.parse(profileFile.readText())
         assertEquals("/apex/com.android.bt/lib64/libbluetooth_jni.so", p.jni.path)
         assertEquals("/vendor/lib64/btaudio_offload_if.so", p.btao.path)
-        assertEquals(16, p.jni.edits.size)
+        assertEquals(17, p.jni.edits.size)
         assertEquals(5, p.btao.edits.size)
         assertEquals(0x51, p.qhsHciOcf)
         assertEquals(3, p.qhsHciCommands.size)
@@ -82,17 +82,26 @@ class QleaProfileTest {
         assertEquals("VND_QoS_Config_R15_L110", qleaQos.getString("name"))
         assertEquals(15, qleaQos.getInt("retransmission_number"))
         assertEquals(110, qleaQos.getInt("max_transport_latency"))
-        assertEquals(QleaProfile.QOS_R3_L8, cfgPatched.getJSONArray("qos_configurations").getJSONObject(1).getString("name"))
-        assertEquals(QleaProfile.QOS_R3_L15, cfgPatched.getJSONArray("qos_configurations").getJSONObject(2).getString("name"))
-        assertEquals(QleaProfile.QOS_R2_L6, cfgPatched.getJSONArray("qos_configurations").getJSONObject(3).getString("name"))
+        val qleaLlQos = cfgPatched.getJSONArray("qos_configurations").getJSONObject(1)
+        assertEquals(QleaProfile.QOS_R3_L30, qleaLlQos.getString("name"))
+        assertEquals("LOW", qleaLlQos.getString("target_latency"))
+        assertEquals(3, qleaLlQos.getInt("retransmission_number"))
+        assertEquals(30, qleaLlQos.getInt("max_transport_latency"))
+        assertEquals(QleaProfile.QOS_R3_L8, cfgPatched.getJSONArray("qos_configurations").getJSONObject(2).getString("name"))
+        assertEquals(QleaProfile.QOS_R3_L15, cfgPatched.getJSONArray("qos_configurations").getJSONObject(3).getString("name"))
         val cfg48 = cfgPatched.getJSONArray("configurations").getJSONObject(0)
         val cfg96 = cfgPatched.getJSONArray("configurations").getJSONObject(1)
+        val cfg48Ll = cfgPatched.getJSONArray("configurations").getJSONObject(2)
         assertEquals(QleaProfile.CFG_48, cfg48.getString("name"))
         assertEquals(QleaProfile.QOS_R15_L110, cfg48.getJSONArray("qos_config_name").getString(0))
         assertEquals(QleaProfile.CFG_96, cfg96.getString("name"))
         assertEquals(QleaProfile.QOS_R15_L110, cfg96.getJSONArray("qos_config_name").getString(0))
-        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L8, cfgPatched.getJSONArray("configurations").getJSONObject(2).getString("name"))
-        assertEquals(QleaProfile.CFG_LC3_LL_155, cfgPatched.getJSONArray("configurations").getJSONObject(3).getString("name"))
+        assertEquals(QleaProfile.CFG_48_LL, cfg48Ll.getString("name"))
+        assertEquals(QleaProfile.CODEC_48, cfg48Ll.getString("codec_config_name"))
+        assertEquals(QleaProfile.QOS_R3_L30, cfg48Ll.getJSONArray("qos_config_name").getString(0))
+        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L8, cfgPatched.getJSONArray("configurations").getJSONObject(3).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L15, cfgPatched.getJSONArray("configurations").getJSONObject(4).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155, cfgPatched.getJSONArray("configurations").getJSONObject(5).getString("name"))
 
         val scnStock = JSONObject().put("scenarios", JSONArray()
             .put(JSONObject().put("name", "Media").put("configurations", JSONArray().put("LC3_Media_1")))
@@ -110,18 +119,41 @@ class QleaProfileTest {
         assertEquals(listOf(QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"), scnList("Media", QleaPriority.LOSSLESS_48))
         assertEquals(listOf(QleaProfile.CFG_96, QleaProfile.CFG_48, "LC3_Media_1"), scnList("Media", QleaPriority.HQ_96))
         assertEquals(
-            listOf(QleaProfile.CFG_LC3_LL_155_R3_L8, QleaProfile.CFG_LC3_LL_155, QleaProfile.STOCK_LC3_48_3_LL, QleaProfile.STOCK_LC3_48_1_LL, "LC3_Media_1"),
+            listOf(QleaProfile.CFG_48_LL, QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"),
+            scnList("Media", QleaPriority.APTX_LL),
+        )
+        assertEquals(
+            listOf(
+                QleaProfile.CFG_LC3_LL_155_R3_L8,
+                QleaProfile.CFG_LC3_LL_155_R3_L15,
+                QleaProfile.CFG_LC3_LL_155,
+                QleaProfile.STOCK_LC3_48_3_LL,
+                QleaProfile.STOCK_LC3_48_1_LL,
+                "LC3_Media_1",
+            ),
             scnList("Media", QleaPriority.LC3_LL),
         )
         assertEquals(listOf("LC3_Media_1"), scnList("Media", QleaPriority.LC3))
         assertEquals(
-            listOf(QleaProfile.CFG_LC3_LL_155_R3_L8, QleaProfile.CFG_LC3_LL_155, QleaProfile.STOCK_LC3_48_3_LL, QleaProfile.STOCK_LC3_48_1_LL, "Two-OneChan-SnkAse-Lc3_48_2_Low_Latency"),
+            listOf(
+                QleaProfile.CFG_LC3_LL_155_R3_L8,
+                QleaProfile.CFG_LC3_LL_155_R3_L15,
+                QleaProfile.CFG_LC3_LL_155,
+                QleaProfile.STOCK_LC3_48_3_LL,
+                QleaProfile.STOCK_LC3_48_1_LL,
+                "Two-OneChan-SnkAse-Lc3_48_2_Low_Latency",
+            ),
             scnList("Game", QleaPriority.LC3_LL),
         )
         assertTrue(QleaPriority.LOSSLESS_48.isAptx)
         assertTrue(QleaPriority.HQ_96.isAptx)
+        assertTrue(QleaPriority.APTX_LL.isAptx)
+        assertTrue(QleaPriority.APTX_LL.isLowLatency)
+        assertTrue(QleaPriority.APTX_LL.needsDspConfig)
         assertFalse(QleaPriority.LC3_LL.isAptx)
+        assertTrue(QleaPriority.LC3_LL.isLowLatency)
         assertFalse(QleaPriority.LC3.isAptx)
+        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("aptx_ll"))
         assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("lc3_ll"))
     }
 
@@ -193,5 +225,39 @@ class QleaProfileTest {
         assertEquals(0xb1e000L, rxLoad.memsz)
         // Verify QLEA cave bytes are intact at 0xe65200
         assertEquals(qleaJni.copyOfRange(0xe65200, 0xe65520).toList(), composed.bytes.copyOfRange(0xe65200, 0xe65520).toList())
+    }
+
+    @Test
+    fun rejectsInvalidHexAndMalformedProfilesWithPatchException() {
+        fun assertPatchEx(label: String, block: () -> Unit) {
+            try {
+                block()
+                org.junit.Assert.fail("$label should throw PatchException")
+            } catch (_: PatchException) {
+                // expected
+            }
+        }
+
+        // Valid hex still decodes cleanly.
+        org.junit.Assert.assertArrayEquals(byteArrayOf(0x0a, 0xff.toByte()), QleaProfile.decodeHex("0aFF"))
+
+        // Signed, non-hex, and odd-length hex must throw PatchException (not IllegalArgumentException / silent negative byte).
+        assertPatchEx("signed hex -1") { QleaProfile.decodeHex("-1") }
+        assertPatchEx("non-hex zz") { QleaProfile.decodeHex("zz") }
+        assertPatchEx("odd hex abc") { QleaProfile.decodeHex("abc") }
+
+        // Malformed / unsupported schema JSON must throw PatchException.
+        assertPatchEx("empty json") { QleaProfile.parse("{}") }
+        assertPatchEx("unsupported schema") { QleaProfile.parse("""{"schema": 99}""") }
+
+        val p = QleaProfile.parse(profileFile.readText())
+        assertPatchEx("missing Media scenario") {
+            p.patchAudioSetScenarios("""{"scenarios": []}""", QleaPriority.LOSSLESS_48)
+        }
+        assertPatchEx("missing graph_kv line") {
+            p.patchUsecaseKvManager(
+                """<device id="PAL_DEVICE_IN_BLUETOOTH_BLE"><keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE"></keys_and_values></device>""",
+            )
+        }
     }
 }

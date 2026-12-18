@@ -16,6 +16,7 @@ import dev.shizuka.galaxy.core.CodecChoice
 import java.lang.reflect.InvocationTargetException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A2DP and LE Audio access for a root app_process (no app Context), using a
@@ -27,10 +28,19 @@ class BluetoothBridge private constructor(
     val adapter: BluetoothAdapter,
     private val log: (String) -> Unit = {},
 ) {
+    private data class PendingHeadsetPolicy(
+        val gen: Long,
+        val device: BluetoothDevice,
+        val policy: Int,
+        val disconnectAfter: Boolean,
+    )
+
     private val handler = Handler(Looper.getMainLooper())
     private val proxies = ConcurrentHashMap<Int, BluetoothProfile>()
     private val bindRequestedAt = ConcurrentHashMap<Int, Long>()
     private val pendingTransportRunnables = mutableListOf<Runnable>()
+    private val transportGeneration = AtomicLong(0L)
+    @Volatile private var pendingHeadsetPolicy: PendingHeadsetPolicy? = null
     private val a2dp: BluetoothProfile? get() = proxies[BluetoothProfile.A2DP]
     private val leAudio: BluetoothProfile? get() = proxies[PROFILE_LE_AUDIO]
 
@@ -41,11 +51,18 @@ class BluetoothBridge private constructor(
             if (prev != null && prev !== proxy) {
                 runCatching { adapter.closeProfileProxy(profile, prev) }
             }
+            if (profile == BluetoothProfile.HEADSET && pendingHeadsetPolicy != null) {
+                handler.post(::applyPendingHeadsetPolicy)
+            }
         }
 
         override fun onServiceDisconnected(profile: Int) {
             proxies.remove(profile)
             bindRequestedAt.remove(profile)
+            if (profile == BluetoothProfile.A2DP || profile == PROFILE_LE_AUDIO) {
+                transportGeneration.incrementAndGet()
+                handler.post(::cancelPendingTransport)
+            }
         }
     }
 
@@ -73,8 +90,9 @@ class BluetoothBridge private constructor(
 
     /**
      * Whether music is actively playing and routed to a Bluetooth LE Audio output
-     * device (checking [AudioManager.getDevicesForAttributes] for USAGE_MEDIA when
-     * available, falling back to connected BLE output devices).
+     * device (checking [AudioManager.getDevicesForAttributes] for USAGE_MEDIA).
+     * Returns false when routing cannot be confirmed so non-LE routes (USB DAC,
+     * speaker, car A2DP) do not trigger false positives while LE earbuds are connected.
      */
     fun isLeAudioMusicPlaying(): Boolean = runCatching {
         val am = context.getSystemService(AudioManager::class.java) ?: return false
@@ -90,12 +108,7 @@ class BluetoothBridge private constructor(
                     dev?.let { runCatching { (call(it, "getType", emptyArray()) as? Number)?.toInt() }.getOrNull() }
                 }
         }.getOrNull()
-        val outputTypes = if (routedTypes.isNullOrEmpty()) {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
-        } else {
-            emptyList()
-        }
-        isLeAudioRouteActive(active, routedTypes, outputTypes)
+        isLeAudioRouteActive(active, routedTypes)
     }.getOrDefault(false)
 
     private fun deviceName(device: BluetoothDevice): String? =
@@ -145,14 +158,41 @@ class BluetoothBridge private constructor(
     }
 
     private fun cancelPendingTransport() {
+        transportGeneration.incrementAndGet()
+        pendingHeadsetPolicy = null
         for (r in pendingTransportRunnables) handler.removeCallbacks(r)
         pendingTransportRunnables.clear()
     }
 
-    private fun postTransport(delayMs: Long, action: () -> Unit) {
+    private fun applyPendingHeadsetPolicy() {
+        val pending = pendingHeadsetPolicy ?: return
+        if (transportGeneration.get() != pending.gen || !adapter.isEnabled) {
+            pendingHeadsetPolicy = null
+            return
+        }
+        val proxy = proxies[BluetoothProfile.HEADSET] ?: return
+        pendingHeadsetPolicy = null
+        val intType = Int::class.javaPrimitiveType!!
+        runCatching {
+            val res = call(proxy, "setConnectionPolicy", arrayOf(BluetoothDevice::class.java, intType), pending.device, pending.policy)
+            if (res == false) {
+                log("transport: delayed HEADSET setConnectionPolicy(${pending.device.address}, ${pending.policy}) returned false")
+            } else {
+                log("transport: applied delayed HEADSET setConnectionPolicy(${pending.device.address}, ${pending.policy})")
+            }
+        }.onFailure {
+            log("transport: delayed HEADSET setConnectionPolicy(${pending.device.address}, ${pending.policy}) failed: ${it.message}")
+        }
+        if (pending.disconnectAfter) {
+            invokeProfileAction(BluetoothProfile.HEADSET, "disconnect", pending.device)
+        }
+    }
+
+    private fun postTransport(gen: Long, delayMs: Long, action: () -> Unit) {
         lateinit var r: Runnable
         r = Runnable {
             pendingTransportRunnables.remove(r)
+            if (transportGeneration.get() != gen || !adapter.isEnabled) return@Runnable
             action()
         }
         pendingTransportRunnables.add(r)
@@ -171,6 +211,7 @@ class BluetoothBridge private constructor(
             throw IllegalStateException("Bluetooth profile proxies are not ready yet (a2dp=${a2dp != null}, le_audio=${leAudio != null})")
         }
         cancelPendingTransport()
+        val gen = transportGeneration.get()
         val device = adapter.getRemoteDevice(address.uppercase(Locale.ROOT))
         val intType = Int::class.javaPrimitiveType!!
         val lePolicy = if (preferLeAudio) POLICY_ALLOWED else POLICY_FORBIDDEN
@@ -187,6 +228,10 @@ class BluetoothBridge private constructor(
             val p = proxies[profId]
             if (p == null) {
                 log("transport: profile $profId proxy missing for setConnectionPolicy($pol)")
+                if (profId == BluetoothProfile.HEADSET) {
+                    pendingHeadsetPolicy = PendingHeadsetPolicy(gen, device, pol, disconnectAfter = preferLeAudio)
+                    ensureProxy()
+                }
                 continue
             }
             runCatching {
@@ -205,12 +250,13 @@ class BluetoothBridge private constructor(
         if (preferLeAudio) {
             invokeProfileAction(BluetoothProfile.A2DP, "disconnect", device)
             invokeProfileAction(BluetoothProfile.HEADSET, "disconnect", device)
-            postTransport(TRANSPORT_CONNECT_DELAY_MS) {
+            postTransport(gen, TRANSPORT_CONNECT_DELAY_MS) {
                 if (!adapter.isEnabled) return@postTransport
+                applyPendingHeadsetPolicy()
                 if (!isProfileConnected(PROFILE_LE_AUDIO, device)) {
                     invokeProfileAction(PROFILE_LE_AUDIO, "connect", device)
                 }
-                postTransport(TRANSPORT_RETRY_DELAY_MS) {
+                postTransport(gen, TRANSPORT_RETRY_DELAY_MS) {
                     if (!adapter.isEnabled || isProfileConnected(PROFILE_LE_AUDIO, device)) return@postTransport
                     log("transport: retrying LE Audio connect for ${device.address}")
                     invokeProfileAction(PROFILE_LE_AUDIO, "connect", device)
@@ -219,16 +265,18 @@ class BluetoothBridge private constructor(
         } else {
             // VCP (23) and BASS (29) have no disconnect(BluetoothDevice); POLICY_FORBIDDEN tears them down.
             invokeProfileAction(PROFILE_LE_AUDIO, "disconnect", device)
-            postTransport(TRANSPORT_CONNECT_DELAY_MS) {
+            postTransport(gen, TRANSPORT_CONNECT_DELAY_MS) {
                 if (!adapter.isEnabled) return@postTransport
+                applyPendingHeadsetPolicy()
                 if (!isProfileConnected(BluetoothProfile.A2DP, device)) {
                     invokeProfileAction(BluetoothProfile.A2DP, "connect", device)
                 }
                 if (!isProfileConnected(BluetoothProfile.HEADSET, device)) {
                     invokeProfileAction(BluetoothProfile.HEADSET, "connect", device)
                 }
-                postTransport(TRANSPORT_RETRY_DELAY_MS) {
+                postTransport(gen, TRANSPORT_RETRY_DELAY_MS) {
                     if (!adapter.isEnabled) return@postTransport
+                    applyPendingHeadsetPolicy()
                     if (!isProfileConnected(BluetoothProfile.A2DP, device)) {
                         log("transport: retrying A2DP connect for ${device.address}")
                         invokeProfileAction(BluetoothProfile.A2DP, "connect", device)
@@ -258,14 +306,13 @@ class BluetoothBridge private constructor(
         return invokeProfileAction(PROFILE_LE_AUDIO, "connect", device)
     }
 
-    /** The single active A2DP device's current codec, or null (none, several, BT off, no proxy). */
+    /** The first active connected A2DP device's current codec, or null (none, BT off, no proxy). */
     fun activeCodec(): ActiveCodec? {
         val proxy = a2dp ?: return null
         if (!adapter.isEnabled) return null
         val active = (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), BluetoothProfile.A2DP)
             as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct() ?: return null
-        val device = active.singleOrNull() ?: return null
-        if (device !in proxy.connectedDevices) return null
+        val device = active.firstOrNull { it in proxy.connectedDevices } ?: return null
         val status = call(proxy, "getCodecStatus", arrayOf(BluetoothDevice::class.java), device) ?: return null
         val config = call(status, "getCodecConfig", emptyArray()) ?: return null
         fun num(name: String) = (call(config, name, emptyArray()) as Number).toLong()
@@ -293,8 +340,8 @@ class BluetoothBridge private constructor(
     fun selectCodec(family: String, mode: String, rate: Int, bits: Int) {
         val proxy = a2dp ?: throw IllegalStateException("A2DP is not connected yet")
         val device = (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), BluetoothProfile.A2DP)
-            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()?.singleOrNull()
-            ?.takeIf { it in proxy.connectedDevices } ?: throw IllegalStateException("no single active A2DP device")
+            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()
+            ?.firstOrNull { it in proxy.connectedDevices } ?: throw IllegalStateException("no active A2DP device")
         val status = call(proxy, "getCodecStatus", arrayOf(BluetoothDevice::class.java), device)
             ?: throw IllegalStateException("the device has no codec status")
         val matches = selectable(status).filter { family(it) == family }
@@ -324,12 +371,12 @@ class BluetoothBridge private constructor(
         if (accepted == false) throw IllegalStateException("Android rejected the codec preference")
     }
 
-    /** Calls disableOptionalCodecs or enableOptionalCodecs on the single active A2DP device. */
+    /** Calls disableOptionalCodecs or enableOptionalCodecs on the first active connected A2DP device. */
     fun setOptionalCodecs(enabled: Boolean): Boolean {
         val proxy = a2dp ?: return false
         val device = (call(adapter, "getActiveDevices", arrayOf(Int::class.javaPrimitiveType!!), BluetoothProfile.A2DP)
-            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()?.singleOrNull()
-            ?.takeIf { it in proxy.connectedDevices } ?: return false
+            as? Iterable<*>)?.filterIsInstance<BluetoothDevice>()?.distinct()
+            ?.firstOrNull { it in proxy.connectedDevices } ?: return false
         val method = if (enabled) "enableOptionalCodecs" else "disableOptionalCodecs"
         call(proxy, method, arrayOf(BluetoothDevice::class.java), device)
         return true
@@ -378,13 +425,9 @@ class BluetoothBridge private constructor(
         internal fun isLeAudioRouteActive(
             musicActive: Boolean,
             routedTypes: List<Int>?,
-            outputTypes: List<Int>,
         ): Boolean {
-            if (!musicActive) return false
-            if (!routedTypes.isNullOrEmpty()) {
-                return routedTypes.any { it in BLE_OUTPUT_TYPES }
-            }
-            return outputTypes.any { it in BLE_OUTPUT_TYPES }
+            if (!musicActive || routedTypes.isNullOrEmpty()) return false
+            return routedTypes.any { it in BLE_OUTPUT_TYPES }
         }
         private val MANAGED_PROFILES = listOf(
             BluetoothProfile.A2DP,

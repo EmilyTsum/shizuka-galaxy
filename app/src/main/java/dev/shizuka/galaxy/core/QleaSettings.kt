@@ -10,13 +10,21 @@ enum class QleaPriority(val key: String) {
     LOSSLESS_48("48k"),
     /** 96 kHz HQ first, then 48 kHz Lossless 24-bit, then LC3 fallback. */
     HQ_96("96k"),
+    /** aptX Adaptive LE 48 kHz Low-Latency (R3/L30 -> FT=2 ~29 ms), falling back to 48 kHz Lossless / 96 kHz HQ. */
+    APTX_LL("aptx_ll"),
     /** Game mode: LC3 7.5 ms / 330.7 kbps low-latency first (bypasses QLEA JNI hooks). */
     LC3_LL("lc3_ll"),
     /** Stock LC3 first (bypasses QLEA hooks for A/B comparison). */
     LC3("lc3");
 
     /** True when aptX Adaptive LE (QLEA) JNI hooks should be active. */
-    val isAptx: Boolean get() = this == LOSSLESS_48 || this == HQ_96
+    val isAptx: Boolean get() = this == LOSSLESS_48 || this == HQ_96 || this == APTX_LL
+
+    /** True for low-latency / game modes (aptX Adaptive LE LL or LC3 7.5 ms LL). */
+    val isLowLatency: Boolean get() = this == APTX_LL || this == LC3_LL
+
+    /** True when aptxble-config.cfg DSP configuration applies to this priority mode. */
+    val needsDspConfig: Boolean get() = isAptx
 
     companion object {
         fun parse(s: String?): QleaPriority? =

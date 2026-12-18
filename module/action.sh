@@ -2,7 +2,7 @@
 # Module "Action" button: open the Shizuka app.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-out=$(am start -n dev.shizuka.galaxy/.ui.MainActivity 2>&1)
+out=$(nsenter -t 1 -m -- am start -n dev.shizuka.galaxy/.ui.MainActivity 2>&1)
 rc=$?
 ok=0
 if [ "$rc" -eq 0 ]; then

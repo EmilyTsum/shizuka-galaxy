@@ -25,6 +25,11 @@ struct Lock {
     uint8_t *p;
     Lock(uint8_t *value) : p(value) {
         while (__atomic_test_and_set(p, __ATOMIC_ACQUIRE)) {
+#if defined(__aarch64__) || defined(__arm__)
+            asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+            asm volatile("pause" ::: "memory");
+#endif
         }
     }
     ~Lock() { __atomic_clear(p, __ATOMIC_RELEASE); }

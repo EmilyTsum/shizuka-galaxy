@@ -8,6 +8,8 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import dev.oneuiproject.oneui.preference.SeekBarPreferencePro
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.QleaPriority
+import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.StatusHub.Busy
 import org.json.JSONObject
@@ -19,8 +21,8 @@ import java.util.Locale
  * - Now: level and bitrate, and over A2DP whether the lock really holds (design #10).
  * - A2DP: a level per mode for these earbuds on tick-marked sliders (Off, 1…5),
  *   the mode in use marked. With the quality lock feature off, one row turns it on.
- * - LE Audio: two choices instead of five combined ones: adapt or lock, then
- *   the QHS ceiling (adapting) or the QHS level (locked).
+ * - LE Audio: two choices backed by [QleaQuality]: adapt or lock, then
+ *   the QHS ceiling/range (adapting) or the QHS level (locked).
  */
 internal class QualityFragment : ShizukaFragment() {
     private lateinit var text: StatusText
@@ -47,8 +49,6 @@ internal class QualityFragment : ShizukaFragment() {
     private val modeGen = mutableMapOf<String, Int>()
     /** The Classic lock mode of what plays now ("hq96", "hq48", "lossless"), marked on its slider. */
     private var lockModeNow: String? = null
-    private var lastAutoLeLevel = "5"
-    private var lastLockLeLevel = "5"
 
     override fun build() {
         text = StatusText(requireContext())
@@ -70,13 +70,12 @@ internal class QualityFragment : ShizukaFragment() {
         leCategory = category(R.string.section_levels_le)
         leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
             if (Busy.LE_QUALITY in busy) return@choice
-            setLeQuality(if (mode == "lock") "lock$lastLockLeLevel" else "auto$lastAutoLeLevel")
+            val target = if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality
+            setLeQuality(target)
         }
-        leLevel = choice(leCategory, R.string.le_quality_ceiling) { level ->
+        leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->
             if (Busy.LE_QUALITY in busy) return@choice
-            val locked = now?.qlea?.stringOrNull("quality")?.startsWith("lock") == true
-            if (locked) lastLockLeLevel = level else lastAutoLeLevel = level
-            setLeQuality((if (locked) "lock" else "auto") + level)
+            QleaQuality.parse(key)?.let { setLeQuality(it) }
         }
         leFooter = footer(R.string.levels_footer_le)
 
@@ -150,7 +149,7 @@ internal class QualityFragment : ShizukaFragment() {
     private fun loadLevels() {
         val gen = ++loadGen
         StatusHub.background {
-            val settings = runCatching { RootShell.shizukaJson("lock") }.getOrNull() ?: return@background
+            val settings = runCatching { ShizukaClient.readClassicLocks() }.getOrNull() ?: return@background
             main.post {
                 if (gen != loadGen || !isAdded) return@post
                 lockSettings = settings.optJSONObject("quality_lock") ?: JSONObject()
@@ -170,7 +169,7 @@ internal class QualityFragment : ShizukaFragment() {
         levels[mode]?.summary = levelText(mode, level)
         val app = requireContext().applicationContext
         StatusHub.background {
-            val result = runCatching { RootShell.shizukaJson("lock", address, mode, level.toString()) }
+            val result = runCatching { ShizukaClient.setClassicLock(address, mode, level) }
             main.post {
                 val answer = result.getOrNull()
                 if (answer != null) {
@@ -208,53 +207,53 @@ internal class QualityFragment : ShizukaFragment() {
     // --- LE Audio ---
 
     private fun showLe(n: Now) {
-        val key = n.qlea?.stringOrNull("quality") ?: "auto5"
-        val locked = key.startsWith("lock")
-        val level = key.removePrefix("lock").removePrefix("auto")
-        if (locked && level in setOf("3", "4", "5", "6")) lastLockLeLevel = level
-        else if (!locked && level in setOf("5", "56", "6")) lastAutoLeLevel = level
+        val quality = n.leQuality
+        val locked = quality.locked
+        StatusHub.rememberLeQuality(quality)
         val enabled = n.running && !StatusHub.leBusy
         val working = Busy.LE_QUALITY in busy
         leMode.isEnabled = enabled
-        leMode.offer(listOf("auto" to getString(R.string.le_quality_auto), "lock" to getString(R.string.le_quality_lock)),
-            if (locked) "lock" else "auto", summary = if (working) getString(R.string.mode_switching) else null)
+        leMode.offer(
+            listOf("auto" to getString(R.string.le_quality_auto), "lock" to getString(R.string.le_quality_lock)),
+            if (locked) "lock" else "auto",
+            summary = if (working) getString(R.string.mode_switching) else null,
+        )
         leLevel.isEnabled = enabled
         leLevel.setTitle(if (locked) R.string.le_quality_level else R.string.le_quality_ceiling)
-        val is96k = n.lePriority == "96k"
+        val is96k = n.lePriorityEnum == QleaPriority.HQ_96
         leLevel.offer(
             if (locked) {
                 val opts = if (is96k) {
                     listOf(
-                        "6" to R.string.le_qhs6_lock_96k,
-                        "5" to R.string.le_qhs5_lock_96k,
-                        "4" to R.string.le_qhs4_lock_96k,
-                        "3" to R.string.le_qhs3_lock_96k,
+                        QleaQuality.LOCK6 to R.string.le_qhs6_lock_96k,
+                        QleaQuality.LOCK5 to R.string.le_qhs5_lock_96k,
+                        QleaQuality.LOCK4 to R.string.le_qhs4_lock_96k,
+                        QleaQuality.LOCK3 to R.string.le_qhs3_lock_96k,
                     )
                 } else {
                     listOf(
-                        "6" to R.string.le_qhs6_lock,
-                        "5" to R.string.le_qhs5_lock,
-                        "4" to R.string.le_qhs4_lock,
-                        "3" to R.string.le_qhs3_lock,
+                        QleaQuality.LOCK6 to R.string.le_qhs6_lock,
+                        QleaQuality.LOCK5 to R.string.le_qhs5_lock,
+                        QleaQuality.LOCK4 to R.string.le_qhs4_lock,
+                        QleaQuality.LOCK3 to R.string.le_qhs3_lock,
                     )
                 }
-                opts.map { it.first to getString(it.second) }
+                opts.map { it.first.key to getString(it.second) }
             } else {
                 listOf(
-                    "5" to R.string.le_qhs5_auto,
-                    "56" to R.string.le_qhs56_auto,
-                    "6" to R.string.le_qhs6_auto,
-                ).map { it.first to getString(it.second) }
+                    QleaQuality.AUTO5 to R.string.le_qhs5_auto,
+                    QleaQuality.AUTO56 to R.string.le_qhs56_auto,
+                    QleaQuality.AUTO6 to R.string.le_qhs6_auto,
+                ).map { it.first.key to getString(it.second) }
             },
-            level,
+            quality.key,
             summary = if (working) getString(R.string.mode_switching) else null,
         )
     }
 
-    private fun setLeQuality(key: String) {
-        if (key == now?.qlea?.stringOrNull("quality")) return
+    private fun setLeQuality(quality: QleaQuality) {
         val app = requireContext().applicationContext
-        StatusHub.request(Busy.LE_QUALITY, "qlea", "quality", key) { answer ->
+        StatusHub.setLeQuality(quality) { answer ->
             val appliedNow = if (answer.has("applied_now")) {
                 answer.optBoolean("applied_now")
             } else {

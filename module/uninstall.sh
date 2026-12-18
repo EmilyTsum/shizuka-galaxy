@@ -34,7 +34,13 @@ restore_properties() {
         '"written": '*) written=$(json_text "${line#*: }") ;;
         '}'*)
           if [ -n "$name" ] && [ "$(getprop "$name")" = "$written" ]; then
-            if [ "$existed" = true ]; then setprop "$name" "$before"; else setprop "$name" ''; fi
+            if [ "$existed" = true ]; then
+              setprop "$name" "$before"
+            elif command -v resetprop >/dev/null 2>&1; then
+              resetprop --delete "$name" 2>/dev/null || setprop "$name" ''
+            else
+              setprop "$name" ''
+            fi
             log -t shizuka "uninstall: restored $name" 2>/dev/null
           fi
           name='' existed='' before='' written=''
@@ -47,6 +53,13 @@ restore_properties() {
 cleanup() {
   restore_properties "$STATE/aptx-properties.json"
   restore_properties "$STATE/qlea-properties.json"
+  DSP_CFG=${SHIZUKA_DSP_CFG:-/data/vendor/audio_dsp/aptxble-config.cfg}
+  if [ -f "$DSP_CFG" ]; then
+    first_line=$(head -n 1 "$DSP_CFG" 2>/dev/null || true)
+    case "$first_line" in
+      '# shizuka'*) rm -f "$DSP_CFG" ;;
+    esac
+  fi
   rm -rf "$STATE" "$HAL_DIR"
 }
 

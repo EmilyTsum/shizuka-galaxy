@@ -21,6 +21,7 @@ class QleaJniPatcherTest {
     private val linkerAnchors = setOf(
         0x56546cL, 0x565cb0L, 0x565e28L, 0x56e910L, 0x56eb3cL, 0x56eefcL, 0x52d63cL, 0x52d624L, 0x52d6f4L, 0xe62580L,
         0x411b08L, 0xea4000L, 0x56d1fcL, 0x56d300L, 0x527064L, 0x5272a8L, 0x5272dcL, 0x533570L, 0x57ae00L, 0x533520L,
+        0xa283e4L, 0xdf51b8L,
     )
 
     private val cave get() = profile.jni.edits.single { e -> e.before.size >= 64 && e.before.all { it == 0.toByte() } }
@@ -121,5 +122,21 @@ class QleaJniPatcherTest {
         val bytes = f!!.readBytes()
         bytes[cave.offset + 0x100] = 1
         refuses(bytes, "not empty")
+    }
+
+    @Test
+    fun fallsBackToUniqueTextScanWhenSymbolRenamed() {
+        val f = stockDir?.let { File(it, "s25_libbluetooth_jni.so") }
+        assumeTrue("SHIZUKA_QLEA_STOCK_DIR not set", f?.isFile == true)
+        val elf = Elf64(f!!.readBytes())
+        val syms = SignatureMap.functionSymbols(elf)
+        // Drop anonymous/lambda symbols (inject, codec_cfg) to simulate OTA symbol renaming.
+        val stripped = syms - setOf(
+            QleaJniPatcher.WINDOWS.single { it.name == "inject" }.function,
+            QleaJniPatcher.WINDOWS.single { it.name == "codec_cfg" }.function,
+        )
+        val res = SignatureMap.match(elf, QleaJniPatcher.WINDOWS, stripped)
+        assertEquals(0x57addcL, res.addresses[0x57addcL])
+        assertEquals(0x586260L, res.addresses[0x586260L])
     }
 }

@@ -10,6 +10,7 @@ import dev.shizuka.galaxy.core.Phase
 import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.Requests.fail
 import dev.shizuka.galaxy.core.Requests.ok
+import dev.shizuka.galaxy.core.RootFiles
 import java.io.File
 import java.util.Locale
 import org.json.JSONObject
@@ -191,8 +192,16 @@ class FeatureManager(
         payloadIn(pid, m)
     }
 
+    private fun ensurePayloadLabel(payload: String, target: String) {
+        val src = File(payload)
+        val want = runCatching { Sys.label(Sys.initView(target)) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
+        val cur = runCatching { Sys.label(src) }.getOrNull()
+        if (cur != want) runCatching { RootFiles.setLabel(src, want) }
+    }
+
     private fun mountAll(mounts: List<FeatureMount>, onMounted: () -> Unit = {}) {
         for (m in mounts) {
+            ensurePayloadLabel(m.payload, m.target)
             for (ns in m.namespaces) {
                 val pid = Sys.namespacePid(ns)
                 if (!payloadIn(pid, m)) {
@@ -213,6 +222,7 @@ class FeatureManager(
 
     /** Puts [payload] over [target] in [namespaces] (replacing another mount), or unmounts when null. */
     private fun swapMount(target: String, namespaces: List<String>, payload: String?, payloadSha: String?) {
+        if (payload != null) ensurePayloadLabel(payload, target)
         for (ns in namespaces) {
             val pid = Sys.namespacePid(ns)
             if (payload == null || payloadSha == null) {

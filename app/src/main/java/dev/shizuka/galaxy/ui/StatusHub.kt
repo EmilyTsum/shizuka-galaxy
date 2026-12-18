@@ -4,8 +4,9 @@ package dev.shizuka.galaxy.ui
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.QleaPriority
+import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.stringOrNull
 import java.util.concurrent.Executors
 import org.json.JSONObject
@@ -29,15 +30,24 @@ internal class Now(s: JSONObject) {
     val codecSwitch: JSONObject? = h?.optJSONObject("codec_switch")
     val codecSettling: Boolean = codecSwitch?.optBoolean("settling") == true
     val recovering: Boolean = h?.optBoolean("recovering") == true
+
+    /** Typed views parsed once per frame for UI screens and tiles. */
+    val qleaState: QleaState = QleaState.parse(qlea, a2dpActive = dev != null)
+    val linkState: LinkState? = LinkState.parse(link)
+    val transportSwitchState: TransportSwitchState? = TransportSwitchState.parse(transportSwitch)
+
     fun feature(key: String): JSONObject? = h?.optJSONObject("features")?.optJSONObject(key)
     fun phase(key: String): String = feature(key)?.stringOrNull("phase") ?: "off"
     /** aptX Adaptive LE is on and applied, so its LE settings matter. */
     val qleaOn = feature("qlea")?.let { it.stringOrNull("phase") != "off" && !it.optBoolean("pending_apply") } == true
-    val lePriority: String = qlea?.stringOrNull("priority") ?: "48k"
-    val leGameMode: Boolean = qleaOn && lePriority == "lc3_ll"
-    val leUsesAptx: Boolean = qleaOn && (lePriority == "48k" || lePriority == "96k")
+    val lePriorityEnum: QleaPriority = qleaState.priority
+    val lePriority: String = lePriorityEnum.key
+    val leQuality: QleaQuality = qleaState.quality
+    val leGameMode: Boolean = qleaOn && lePriorityEnum == QleaPriority.LC3_LL
+    val leAptxLowLatency: Boolean = qleaOn && lePriorityEnum == QleaPriority.APTX_LL
+    val leUsesAptx: Boolean = qleaOn && lePriorityEnum.isAptx
     val connected = dev != null || leDev != null
-    val streaming = link?.optBoolean("active") == true
+    val streaming = linkState?.active == true
     val name: String? = (dev ?: leDev)?.let { it.stringOrNull("name") ?: it.stringOrNull("address") }
     val address: String? = (dev ?: leDev)?.stringOrNull("address")
     /** The Classic lock level the open graph holds, or 0 when none holds. */
@@ -72,76 +82,89 @@ internal object StatusHub {
     private val listeners = LinkedHashSet<Listener>()
     private lateinit var app: Context
 
-    /** Requests in flight (see [Busy]). */
-    val busy = mutableSetOf<String>()
+    private val busyCounts = mutableMapOf<String, Int>()
+    /** Requests in flight (see [Busy]), refcounted so overlapping requests never clear early. */
+    val busy: Set<String> get() = busyCounts.keys
     val leBusy get() = busy.any { it.startsWith("le-") }
-    /** Last non-game LE Audio priority ("48k" or "96k"), restored when Game mode is turned off. */
-    var lastNonGameLePriority: String = "48k"
+    /** Last non-game LE Audio priority ("48k", "96k", or "aptx_ll"). */
+    var lastNonGameLePriority: String = QleaPriority.LOSSLESS_48.key
+    /** Last selected Auto and Lock LE quality modes, preserved across mode toggles and restarts. */
+    var lastAutoLeQuality: QleaQuality = QleaQuality.AUTO5
+    var lastLockLeQuality: QleaQuality = QleaQuality.LOCK5
     private var prefsLoaded = false
-    private var pendingLeGameMode: Boolean? = null
-    private var pendingLeGameModeUntil = 0L
 
     private fun ensurePrefsLoaded() {
         if (prefsLoaded || !::app.isInitialized) return
         prefsLoaded = true
-        val saved = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_LE_PRIORITY, null)
-        if (saved == "48k" || saved == "96k") lastNonGameLePriority = saved
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedPrio = QleaPriority.parse(prefs.getString(KEY_LAST_LE_PRIORITY, null))
+        if (savedPrio != null && savedPrio.isAptx) lastNonGameLePriority = savedPrio.key
+        QleaQuality.parse(prefs.getString(KEY_LAST_AUTO_QUALITY, null))?.takeIf { !it.locked }?.let {
+            lastAutoLeQuality = it
+        }
+        QleaQuality.parse(prefs.getString(KEY_LAST_LOCK_QUALITY, null))?.takeIf { it.locked }?.let {
+            lastLockLeQuality = it
+        }
     }
 
     /** Remembers [priority] when it is an aptX LE format, so turning Game mode off restores it. */
     fun rememberLeFormat(priority: String) {
-        if (priority != "48k" && priority != "96k") return
-        if (lastNonGameLePriority != priority) {
-            lastNonGameLePriority = priority
+        val parsed = QleaPriority.parse(priority) ?: return
+        if (!parsed.isAptx) return
+        if (lastNonGameLePriority != parsed.key) {
+            lastNonGameLePriority = parsed.key
             if (::app.isInitialized) {
                 app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .putString(KEY_LAST_LE_PRIORITY, priority)
+                    .putString(KEY_LAST_LE_PRIORITY, parsed.key)
                     .apply()
             }
         }
     }
 
-    /** Effective LE Audio Game mode state, holding a recent optimistic toggle until the daemon catches up. */
-    fun holdLeGameMode(n: Now): Boolean {
-        val pending = pendingLeGameMode ?: return n.leGameMode
-        val working = Busy.LE_PRIORITY in busy
-        if (n.leGameMode == pending || (!working && SystemClock.elapsedRealtime() >= pendingLeGameModeUntil)) {
-            pendingLeGameMode = null
-            return n.leGameMode
-        }
-        return pending
-    }
-
-    fun clearLeGameModeHold() {
-        pendingLeGameMode = null
-    }
-
-    /** Switches LE Audio Game mode (LC3 7.5 ms low latency) on or off; returns true if a request was sent. */
-    fun toggleLeGameMode(enabled: Boolean, onError: (() -> Unit)? = null): Boolean {
+    /** Remembers the last chosen Auto or Lock [QleaQuality] so toggling modes restores it. */
+    fun rememberLeQuality(quality: QleaQuality) {
         ensurePrefsLoaded()
-        val current = last?.lePriority ?: "48k"
-        rememberLeFormat(current)
-        val next = if (enabled) "lc3_ll" else lastNonGameLePriority
-        if (next == current) {
-            pendingLeGameMode = null
-            return false
+        if (quality.locked) {
+            if (lastLockLeQuality != quality) {
+                lastLockLeQuality = quality
+                if (::app.isInitialized) {
+                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_LOCK_QUALITY, quality.key)
+                        .apply()
+                }
+            }
+        } else {
+            if (lastAutoLeQuality != quality) {
+                lastAutoLeQuality = quality
+                if (::app.isInitialized) {
+                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_AUTO_QUALITY, quality.key)
+                        .apply()
+                }
+            }
         }
-        pendingLeGameMode = enabled
-        pendingLeGameModeUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
-        request(
-            Busy.LE_PRIORITY,
-            "qlea", "priority", next,
-            onError = {
-                pendingLeGameMode = null
-                onError?.invoke()
-            },
-        ) {
+    }
+
+    fun setLePriority(priority: QleaPriority, onError: (() -> Unit)? = null) {
+        if (priority == last?.lePriorityEnum) return
+        if (priority.isAptx) rememberLeFormat(priority.key)
+        request(Busy.LE_PRIORITY, *ShizukaClient.lePriorityArgs(priority), onError = onError) {
             refresh()
             null
         }
-        return true
+    }
+
+    fun setLeQuality(quality: QleaQuality, done: (JSONObject) -> String?) {
+        if (quality == last?.leQuality) return
+        rememberLeQuality(quality)
+        request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality), done = done)
+    }
+
+    fun switchTransport(target: String, address: String) {
+        request(Busy.LE_CONNECTION, *ShizukaClient.transportArgs(target, address)) { null }
     }
 
     /** The last frame, or null before the first one and while the module cannot be reached. */
@@ -149,6 +172,7 @@ internal object StatusHub {
         private set
     private var unreachable = false
     private var reportedSwitch = 0L
+    private var watchRetryDelayMs = POLL_MS
 
     @Volatile private var watchProcess: Process? = null
     @Volatile private var watchThread: Thread? = null
@@ -159,6 +183,7 @@ internal object StatusHub {
         app = context.applicationContext
         ensurePrefsLoaded()
         listeners += l
+        watchRetryDelayMs = POLL_MS
         main.removeCallbacks(stopWatch)
         startWatch()
         when {
@@ -185,7 +210,7 @@ internal object StatusHub {
 
     fun refresh() {
         io.execute {
-            val status = runCatching { RootShell.shizukaJson("status", "--observe") }
+            val status = runCatching { ShizukaClient.readStatus(observe = true) }
             main.post { publish(status.getOrNull()?.let(::Now)) }
         }
     }
@@ -200,12 +225,14 @@ internal object StatusHub {
         onError: (() -> Unit)? = null,
         done: (JSONObject) -> String?,
     ) {
-        busy += key
+        watchRetryDelayMs = POLL_MS
+        busyCounts[key] = (busyCounts[key] ?: 0) + 1
         redraw()
         io.execute {
             val answer = runCatching { RootShell.shizukaJson(*args) }
             main.post {
-                busy -= key
+                val left = (busyCounts[key] ?: 0) - 1
+                if (left > 0) busyCounts[key] = left else busyCounts.remove(key)
                 val message = answer.fold(done) {
                     onError?.invoke()
                     app.getString(R.string.request_failed, FeatureLabels.humanize(app, it.message ?: it.toString()))
@@ -272,8 +299,16 @@ internal object StatusHub {
                 if (watchThread === Thread.currentThread()) {
                     watchThread = null
                     main.post {
-                        if (!gotFrame) publish(null)
-                        if (listeners.isNotEmpty()) main.postDelayed(retryWatch, POLL_MS)
+                        if (gotFrame) {
+                            watchRetryDelayMs = POLL_MS
+                        } else {
+                            publish(null)
+                        }
+                        if (listeners.isNotEmpty()) {
+                            val delay = watchRetryDelayMs
+                            if (!gotFrame) watchRetryDelayMs = (watchRetryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
+                            main.postDelayed(retryWatch, delay)
+                        }
                     }
                 }
             }
@@ -296,7 +331,9 @@ internal object StatusHub {
     }
 
     private const val POLL_MS = 2000L
-    private const val OPTIMISTIC_HOLD_MS = 5000L
+    private const val MAX_RETRY_MS = 30_000L
     private const val PREFS_NAME = "shizuka_ui"
     private const val KEY_LAST_LE_PRIORITY = "last_non_game_le_priority"
+    private const val KEY_LAST_AUTO_QUALITY = "last_auto_le_quality"
+    private const val KEY_LAST_LOCK_QUALITY = "last_lock_le_quality"
 }

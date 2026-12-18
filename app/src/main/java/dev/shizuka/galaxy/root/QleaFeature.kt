@@ -41,7 +41,7 @@ class QleaFeature(
     private val log: (String) -> Unit = {},
 ) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.QLEA
-    override val recipeVersion = 2
+    override val recipeVersion = 3
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
@@ -199,28 +199,15 @@ class QleaFeature(
 
         // 1. usecaseKvManager.xml (init) - 1-line IMCL fix
         val xmlPath = resolveUsecaseKvPath(q.usecaseKv.path)
-        if (Sys.mountedInInit(xmlPath)) throw Unsupported("$xmlPath already has a mount")
-        val xmlFile = Sys.initView(xmlPath)
-        val xmlStockBytes = xmlFile.readBytes()
-        val xmlStockSha = Sys.sha256(xmlStockBytes)
-        val xmlPatched = q.patchUsecaseKvManager(String(xmlStockBytes, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
-        val xmlLabel = Sys.label(xmlFile)
-        val xmlOut = writePayload(outDir, xmlPath.substringAfterLast('/'), xmlPatched, xmlLabel)
-        mounts += FeatureMount(xmlPath, xmlStockSha, xmlOut.path, Sys.sha256(xmlPatched), xmlLabel, q.usecaseKv.namespaces)
+        mounts += buildMount(outDir, xmlPath, q.usecaseKv.namespaces, checkNotMountedInInit = true) { stock, _ ->
+            q.patchUsecaseKvManager(String(stock, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+        }
 
         // 2. btaudio_offload_if.so (init): profiled bytes when matched, else dynamic BtaoQleaPatcher.
-        if (Sys.mountedInInit(q.btao.path)) throw Unsupported("${q.btao.path} already has a mount")
-        val btaoFile = Sys.initView(q.btao.path)
-        val btaoStock = btaoFile.readBytes()
-        val btaoStockSha = Sys.sha256(btaoStock)
-        val btaoPatched = if (btaoStockSha == q.btao.stockSha256) {
-            q.patchElf(q.btao, btaoStock, checkStockSha = true)
-        } else {
-            BtaoQleaPatcher.patch(btaoStock)
+        mounts += buildMount(outDir, q.btao.path, q.btao.namespaces, checkNotMountedInInit = true) { stock, stockSha ->
+            if (stockSha == q.btao.stockSha256) q.patchElf(q.btao, stock, checkStockSha = true)
+            else BtaoQleaPatcher.patch(stock)
         }
-        val btaoLabel = Sys.label(btaoFile)
-        val btaoOut = writePayload(outDir, q.btao.path.substringAfterLast('/'), btaoPatched, btaoLabel)
-        mounts += FeatureMount(q.btao.path, btaoStockSha, btaoOut.path, Sys.sha256(btaoPatched), btaoLabel, q.btao.namespaces)
 
         // 3. audio_set_configurations.json & 4. audio_set_scenarios.json (zygote)
         mounts += buildZygoteConfigs(outDir, q, settings)
@@ -234,32 +221,36 @@ class QleaFeature(
         return initKept + buildZygoteConfigs(outDir, q, settingsProvider())
     }
 
-    private fun buildZygoteConfigs(outDir: File, q: QleaProfile, settings: QleaSettings): List<FeatureMount> {
-        val mounts = mutableListOf<FeatureMount>()
-        val cfgPath = resolveBtApexPath(q.configurations.path)
-        val cfgFile = Sys.initView(cfgPath)
-        val cfgStock = cfgFile.readBytes()
-        val cfgStockSha = Sys.sha256(cfgStock)
-        val cfgPatched = q.patchAudioSetConfigurations(String(cfgStock, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
-        val cfgLabel = Sys.label(cfgFile)
-        val cfgOut = writePayload(outDir, cfgPath.substringAfterLast('/'), cfgPatched, cfgLabel)
-        mounts += FeatureMount(cfgPath, cfgStockSha, cfgOut.path, Sys.sha256(cfgPatched), cfgLabel, q.configurations.namespaces)
+    private fun buildZygoteConfigs(outDir: File, q: QleaProfile, settings: QleaSettings): List<FeatureMount> = listOf(
+        buildMount(outDir, resolveBtApexPath(q.configurations.path), q.configurations.namespaces) { stock, _ ->
+            q.patchAudioSetConfigurations(String(stock, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+        },
+        buildMount(outDir, resolveBtApexPath(q.scenarios.path), q.scenarios.namespaces) { stock, _ ->
+            q.patchAudioSetScenarios(String(stock, Charsets.UTF_8), settings.priority).toByteArray(Charsets.UTF_8)
+        },
+    )
 
-        val scnPath = resolveBtApexPath(q.scenarios.path)
-        val scnFile = Sys.initView(scnPath)
-        val scnStock = scnFile.readBytes()
-        val scnStockSha = Sys.sha256(scnStock)
-        val scnPatched = q.patchAudioSetScenarios(String(scnStock, Charsets.UTF_8), settings.priority).toByteArray(Charsets.UTF_8)
-        val scnLabel = Sys.label(scnFile)
-        val scnOut = writePayload(outDir, scnPath.substringAfterLast('/'), scnPatched, scnLabel)
-        mounts += FeatureMount(scnPath, scnStockSha, scnOut.path, Sys.sha256(scnPatched), scnLabel, q.scenarios.namespaces)
-        return mounts
+    private fun buildMount(
+        outDir: File,
+        path: String,
+        namespaces: List<String>,
+        checkNotMountedInInit: Boolean = false,
+        transform: (stockBytes: ByteArray, stockSha256: String) -> ByteArray,
+    ): FeatureMount {
+        if (checkNotMountedInInit && Sys.mountedInInit(path)) throw Unsupported("$path already has a mount")
+        val file = Sys.initView(path)
+        val stock = file.readBytes()
+        val stockSha = Sys.sha256(stock)
+        val patched = transform(stock, stockSha)
+        val label = Sys.label(file)
+        val out = writePayload(outDir, path.substringAfterLast('/'), patched, label)
+        return FeatureMount(path, stockSha, out.path, Sys.sha256(patched), label, namespaces)
     }
 
     override val restartPlan = RestartPlan(services = setOf(halService), bluetooth = true)
 
     override fun refreshRestartPlan(fromRecipeVersion: Int): RestartPlan =
-        if (fromRecipeVersion == 1) RestartPlan(bluetooth = true) else restartPlan
+        if (fromRecipeVersion in 1..2) RestartPlan(bluetooth = true) else restartPlan
 
     override fun whileBluetoothOff(on: Boolean) {
         if (on) {

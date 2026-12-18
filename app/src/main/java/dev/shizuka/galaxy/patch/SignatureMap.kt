@@ -87,16 +87,54 @@ object SignatureMap {
             }
         }
         fun word(va: Long) = elf.u32(elf.fileOffset(va, 4))
+        val textSec: Triple<Long, Long, Int>? by lazy {
+            val (va, size) = elf.section(".text")?.takeIf { it.size > 0 }?.let { it.addr to it.size }
+                ?: elf.phdrs.firstOrNull { it.type == Elf64.PT_LOAD && it.flags == 5 && it.filesz > 0 }
+                    ?.let { it.vaddr to it.filesz }
+                ?: return@lazy null
+            val alignedVa = (va + 3L) and -4L
+            val alignedSize = ((va + size - alignedVa) and -4L).coerceAtLeast(0L)
+            if (alignedSize <= 0L) return@lazy null
+            Triple(alignedVa, alignedVa + alignedSize, elf.fileOffset(alignedVa, alignedSize.toInt()))
+        }
         for (w in windows) {
-            val f = syms[w.function] ?: throw PatchException("${w.name}: function not found (${w.function.take(60)}…)")
-            val hits = mutableListOf<Long>()
-            var pc = f.value
-            while (pc + 4L * w.words.size <= f.value + f.size) {
-                if (w.words.indices.all { i -> (word(pc + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i]) }) hits += pc
-                pc += 4
+            val f = syms[w.function]
+            val base = if (f != null) {
+                val hits = mutableListOf<Long>()
+                var pc = f.value
+                while (pc + 4L * w.words.size <= f.value + f.size) {
+                    if (w.words.indices.all { i -> (word(pc + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i]) }) hits += pc
+                    pc += 4
+                }
+                if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in ${w.function.take(60)}…, expected 1")
+                hits.single()
+            } else {
+                val (startVa, endVa, startOff) = textSec
+                    ?: throw PatchException("${w.name}: function not found (${w.function.take(60)}…)")
+                val hits = mutableListOf<Long>()
+                val w0 = w.words[0] and w.masks[0]
+                val m0 = w.masks[0]
+                val limit = (endVa - startVa - 4L * w.words.size).toInt()
+                var rel = 0
+                while (rel <= limit) {
+                    if ((elf.u32(startOff + rel) and m0) == w0) {
+                        var ok = true
+                        for (i in 1 until w.words.size) {
+                            if ((elf.u32(startOff + rel + 4 * i) and w.masks[i]) != (w.words[i] and w.masks[i])) {
+                                ok = false
+                                break
+                            }
+                        }
+                        if (ok) {
+                            hits += startVa + rel
+                            if (hits.size > 1) break
+                        }
+                    }
+                    rel += 4
+                }
+                if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in .text fallback (${w.function.take(60)}…), expected 1")
+                hits.single()
             }
-            if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in ${w.function.take(60)}…, expected 1")
-            val base = hits.single()
             for (i in w.words.indices) {
                 val tPc = w.templateVa + 4L * i
                 val nPc = base + 4L * i

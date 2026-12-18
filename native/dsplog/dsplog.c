@@ -310,6 +310,7 @@ static unsigned long long process_start(int pid) {
 }
 
 static int boot_id(char *out, size_t capacity) {
+    if (capacity < 37) return -1;
     int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     ssize_t size = read_all(fd, out, capacity - 1);
@@ -435,7 +436,7 @@ static int watchdog(int dir, int daemon, const char *stage, const struct stat *i
         if (setsid() < 0) _exit(1);
         int null = open("/dev/null", O_RDWR);
         if (null < 0) _exit(1);
-        dup2(null, 0); dup2(null, 1); dup2(null, 2);
+        if (dup2(null, 0) < 0 || dup2(null, 1) < 0 || dup2(null, 2) < 0) _exit(1);
         if (null > 2) close(null);
         if (write_all(ready[1], "R", 1) != 0) _exit(1);
         close(ready[1]);
@@ -458,7 +459,8 @@ static int watchdog(int dir, int daemon, const char *stage, const struct stat *i
     int ok = prc > 0 && read_all(ready[0], &byte, 1) == 1 && byte == 'R';
     close(ready[0]);
     if (!ok) {
-        (void)waitpid(child, NULL, WNOHANG);
+        (void)kill(child, SIGKILL);
+        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
         return -1;
     }
     return 0;
@@ -493,7 +495,9 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+    pid_t orig_ppid = getppid();
     prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (orig_ppid > 1 && getppid() != orig_ppid) _exit(0);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     int dir = open(DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

@@ -5,9 +5,8 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
-import androidx.preference.SwitchPreferenceCompat
 import dev.shizuka.galaxy.R
-import dev.shizuka.galaxy.core.intOrNull
+import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.A2dpCodecs.ADAPTIVE
 import dev.shizuka.galaxy.ui.A2dpCodecs.HQ
@@ -21,8 +20,9 @@ import dev.shizuka.galaxy.ui.StatusHub.Busy
  * - A2DP: codec (aptX Adaptive / Lossless), mode (HQ / LL), sample rate, bit
  *   depth. Each pick is one codec switch, the other fields kept where the
  *   earbuds allow ([A2dpCodecs.change]); while it settles the rows wait.
- * - LE Audio: codec (aptX Adaptive LE / LC3) and, for aptX, the format
- *   (48 kHz Lossless / 96 kHz HQ). Each restarts Bluetooth.
+ * - LE Audio: unified mode picker covering 48 kHz Lossless, 96 kHz HQ,
+ *   aptX Low Latency (~29 ms), LC3 Low Latency (Game), and standard LC3,
+ *   plus live negotiated playback & fallback diagnostics.
  */
 internal class CodecFragment : ShizukaFragment() {
     private lateinit var text: StatusText
@@ -39,9 +39,7 @@ internal class CodecFragment : ShizukaFragment() {
     private lateinit var a2dpFooter: FooterPreference
 
     private lateinit var leCategory: PreferenceCategory
-    private lateinit var leGameMode: SwitchPreferenceCompat
-    private lateinit var leCodec: ChoicePreference
-    private lateinit var leFormat: ChoicePreference
+    private lateinit var leMode: ChoicePreference
     private lateinit var lePlaying: Preference
     private lateinit var leFooter: FooterPreference
 
@@ -68,21 +66,10 @@ internal class CodecFragment : ShizukaFragment() {
         a2dpFooter = footer(R.string.codec_a2dp_footer)
 
         leCategory = category(R.string.section_codec_le)
-        leGameMode = SwitchPreferenceCompat(preferenceManager.context).apply {
-            setTitle(R.string.game_mode_title)
-            setSummary(R.string.game_mode_summary)
-            isPersistent = false
-            setOnPreferenceChangeListener { _, value -> setLeGameMode(value as Boolean); false }
-            leCategory.addPreference(this)
+        leMode = choice(leCategory, R.string.le_mode_title) { key ->
+            if (Busy.LE_PRIORITY in busy) return@choice
+            QleaPriority.parse(key)?.let { StatusHub.setLePriority(it) }
         }
-        leCodec = choice(leCategory, R.string.codec_family) { key ->
-            when (key) {
-                "lc3" -> setLePriority("lc3")
-                "lc3_ll" -> setLePriority("lc3_ll")
-                else -> setLePriority(StatusHub.lastNonGameLePriority)
-            }
-        }
-        leFormat = choice(leCategory, R.string.codec_le_format) { setLePriority(it) }
         lePlaying = row(leCategory, R.string.codec_le_playing)
         leFooter = footer(R.string.codec_le_footer)
 
@@ -96,26 +83,25 @@ internal class CodecFragment : ShizukaFragment() {
     }
 
     override fun show(n: Now) {
-        val ts = n.transportSwitch
-        val tsState = ts?.stringOrNull("state")
-        val tsPending = tsState == "pending"
-        val tsFailed = tsState == "failed"
-        val tsActive = tsPending || tsFailed
+        val ts = n.transportSwitchState
+        val tsPending = ts?.isPending == true
+        val tsFailed = ts?.isFailed == true
+        val tsActive = ts?.isActive == true
 
-        setSubtitle(n.name ?: ts?.stringOrNull("name") ?: ts?.stringOrNull("address"))
+        setSubtitle(n.name ?: ts?.name ?: ts?.address)
         connectionCategory.isVisible = n.running && n.qleaOn && (n.connected || tsActive)
         if (connectionCategory.isVisible) {
             connectionRow.isEnabled = !StatusHub.leBusy && !tsPending
             connectionRow.summary = when {
                 Busy.LE_CONNECTION in busy || tsPending -> {
-                    when (ts?.stringOrNull("target")) {
+                    when (ts?.target) {
                         "le" -> getString(R.string.mode_switching_to, getString(R.string.connection_le))
                         "a2dp" -> getString(R.string.mode_switching_to, getString(R.string.connection_a2dp))
                         else -> getString(R.string.mode_switching)
                     }
                 }
                 tsFailed -> {
-                    val err = ts?.stringOrNull("error")?.let { FeatureLabels.humanize(requireContext(), it) }
+                    val err = ts?.error?.let { FeatureLabels.humanize(requireContext(), it) }
                     if (err != null) getString(R.string.transport_switch_failed, err)
                     else getString(R.string.transport_switch_failed_generic)
                 }
@@ -207,63 +193,50 @@ internal class CodecFragment : ShizukaFragment() {
     // --- LE Audio ---
 
     private fun showLe(n: Now) {
-        val priority = n.lePriority
-        StatusHub.rememberLeFormat(priority)
+        val priority = n.lePriorityEnum
+        StatusHub.rememberLeFormat(priority.key)
         val working = Busy.LE_PRIORITY in busy
-        leGameMode.isEnabled = n.running && !StatusHub.leBusy
-        leGameMode.isChecked = StatusHub.holdLeGameMode(n)
-        leGameMode.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
-        leCodec.isEnabled = n.running && !StatusHub.leBusy
-        leCodec.offer(
-            listOf(
-                "aptx" to getString(R.string.codec_le_aptx),
-                "lc3_ll" to getString(R.string.codec_le_lc3_ll),
-                "lc3" to getString(R.string.codec_le_lc3),
-            ),
-            when (priority) {
-                "lc3" -> "lc3"
-                "lc3_ll" -> "lc3_ll"
-                else -> "aptx"
-            },
+        leMode.isEnabled = n.running && !StatusHub.leBusy
+        val allModes = listOf(
+            QleaPriority.LOSSLESS_48,
+            QleaPriority.HQ_96,
+            QleaPriority.APTX_LL,
+            QleaPriority.LC3_LL,
+            QleaPriority.LC3,
+        )
+        leMode.offer(
+            allModes.map { it.key to text.leModeLabel(it) },
+            priority.key,
             summary = if (working) getString(R.string.le_codec_working) else null,
         )
-        leFormat.isVisible = n.leUsesAptx
-        leFormat.isEnabled = n.running && !StatusHub.leBusy
-        leFormat.offer(listOf("48k" to getString(R.string.codec_le_48k), "96k" to getString(R.string.codec_le_96k)), priority)
         // What plays may be a fallback from what was picked.
         lePlaying.isVisible = n.streaming
-        val link = n.link?.takeIf { it.optBoolean("active") }
-        val activeRate = link?.optJSONObject("qlea")?.intOrNull("sample_rate_hz")
-        val activeLossless = link?.optBoolean("lossless") == true
+        val link = n.linkState?.takeIf { it.active }
+        val q = link?.qlea
+        val activeRate = q?.sampleRateHz
+        val activeLossless = link?.lossless == true
         val fallbackNote = if (link == null) null else when {
             n.leUsesAptx && activeRate == null -> getString(R.string.codec_le_fallback_lc3)
-            priority == "96k" && activeRate != null && activeRate != 96000 ->
+            priority == QleaPriority.HQ_96 && activeRate != null && activeRate != 96000 ->
                 getString(R.string.codec_le_fallback_rate, CodecLabels.khz(96000), CodecLabels.khz(activeRate))
-            priority == "48k" && activeRate != null && activeRate != 48000 ->
+            (priority == QleaPriority.LOSSLESS_48 || priority == QleaPriority.APTX_LL) &&
+                activeRate != null && activeRate != 48000 ->
                 getString(R.string.codec_le_fallback_rate, CodecLabels.khz(48000), CodecLabels.khz(activeRate))
-            priority == "48k" && activeRate == 48000 && !activeLossless ->
+            priority == QleaPriority.LOSSLESS_48 && activeRate == 48000 && !activeLossless ->
                 getString(R.string.codec_le_fallback_lossy)
+            priority == QleaPriority.APTX_LL && q?.ft != null && q.ft > 2 ->
+                getString(R.string.codec_le_fallback_ft, q.ft)
             !n.leUsesAptx && activeRate != null -> getString(R.string.codec_le_fallback_aptx)
             else -> null
         }
         lePlaying.summary = listOfNotNull(text.playing(n), fallbackNote).joinToString("\n")
     }
 
-    private fun setLeGameMode(enabled: Boolean) {
-        if (StatusHub.toggleLeGameMode(enabled)) leGameMode.isChecked = enabled
-    }
-
-    private fun setLePriority(key: String) {
-        if (key == now?.lePriority) return
-        StatusHub.clearLeGameModeHold()
-        StatusHub.request(Busy.LE_PRIORITY, "qlea", "priority", key) { null }
-    }
-
     // --- Connection ---
 
     private fun pickConnection() {
         val n = now?.takeIf { it.running && it.qleaOn } ?: return
-        val address = n.address ?: n.transportSwitch?.stringOrNull("address") ?: return
+        val address = n.address ?: n.transportSwitchState?.address ?: return
         val aptxActive = n.feature("aptx")?.let { it.stringOrNull("phase") != "off" && !it.optBoolean("pending_apply") } == true
         val options = listOf(
             Option("le", getString(R.string.connection_le), getString(R.string.connection_le_note)),
@@ -273,11 +246,11 @@ internal class CodecFragment : ShizukaFragment() {
         val currentMode = when {
             n.leDev != null -> "le"
             n.dev != null -> "a2dp"
-            else -> n.transportSwitch?.stringOrNull("target")
+            else -> n.transportSwitchState?.target
         }
         // Choosing LE Audio again repairs the policy, so the current entry can be picked too.
         pick(R.string.now_connection, options, currentMode, reselect = true) { mode ->
-            StatusHub.request(Busy.LE_CONNECTION, "qlea", "transport", mode, address) { null }
+            StatusHub.switchTransport(mode, address)
         }
     }
 }

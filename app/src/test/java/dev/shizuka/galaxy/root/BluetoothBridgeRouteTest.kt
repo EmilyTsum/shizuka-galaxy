@@ -13,57 +13,28 @@ class BluetoothBridgeRouteTest {
             BluetoothBridge.isLeAudioRouteActive(
                 musicActive = false,
                 routedTypes = listOf(AudioDeviceInfo.TYPE_BLE_HEADSET),
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BLE_SPEAKER),
             ),
         )
         assertFalse(
             BluetoothBridge.isLeAudioRouteActive(
                 musicActive = false,
                 routedTypes = null,
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BLE_BROADCAST),
             ),
         )
     }
 
     @Test
-    fun nonEmptyRoutedTypesTakesPrecedenceOverOutputTypes() {
+    fun emptyOrNullRoutedTypesReturnsFalse() {
         assertFalse(
-            BluetoothBridge.isLeAudioRouteActive(
-                musicActive = true,
-                routedTypes = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BLE_HEADSET),
-            ),
-        )
-        assertTrue(
-            BluetoothBridge.isLeAudioRouteActive(
-                musicActive = true,
-                routedTypes = listOf(AudioDeviceInfo.TYPE_BLE_HEADSET),
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
-            ),
-        )
-    }
-
-    @Test
-    fun emptyOrNullRoutedTypesFallsBackToOutputTypes() {
-        assertTrue(
             BluetoothBridge.isLeAudioRouteActive(
                 musicActive = true,
                 routedTypes = null,
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BLE_HEADSET),
-            ),
-        )
-        assertTrue(
-            BluetoothBridge.isLeAudioRouteActive(
-                musicActive = true,
-                routedTypes = emptyList(),
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BLE_SPEAKER),
             ),
         )
         assertFalse(
             BluetoothBridge.isLeAudioRouteActive(
                 musicActive = true,
                 routedTypes = emptyList(),
-                outputTypes = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
             ),
         )
     }
@@ -80,25 +51,18 @@ class BluetoothBridgeRouteTest {
                 BluetoothBridge.isLeAudioRouteActive(
                     musicActive = true,
                     routedTypes = listOf(type),
-                    outputTypes = emptyList(),
-                ),
-            )
-            assertTrue(
-                "expected fallback output type $type to be LE Audio",
-                BluetoothBridge.isLeAudioRouteActive(
-                    musicActive = true,
-                    routedTypes = null,
-                    outputTypes = listOf(type),
                 ),
             )
         }
     }
 
     @Test
-    fun a2dpSpeakerAndUnknownReturnFalse() {
+    fun a2dpSpeakerUsbAndUnknownReturnFalse() {
         for (type in listOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
             AudioDeviceInfo.TYPE_UNKNOWN,
         )) {
             assertFalse(
@@ -106,15 +70,6 @@ class BluetoothBridgeRouteTest {
                 BluetoothBridge.isLeAudioRouteActive(
                     musicActive = true,
                     routedTypes = listOf(type),
-                    outputTypes = emptyList(),
-                ),
-            )
-            assertFalse(
-                "expected fallback output type $type not to be LE Audio",
-                BluetoothBridge.isLeAudioRouteActive(
-                    musicActive = true,
-                    routedTypes = emptyList(),
-                    outputTypes = listOf(type),
                 ),
             )
         }

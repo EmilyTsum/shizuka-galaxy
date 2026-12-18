@@ -38,6 +38,7 @@ import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
@@ -74,7 +75,7 @@ commands:
   feature refresh [name] [--force]
              rebuild and swap mounts for features whose patch recipe changed
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
-  qlea priority <48k|96k|lc3_ll|lc3>
+  qlea priority <48k|96k|aptx_ll|lc3_ll|lc3>
              set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
   qlea quality <auto6|auto56|auto5|lock6|lock5|lock4|lock3>
              LE quality: adapt up to QHS 6 or 5 (or 5–6 only), or lock at QHS 6, 5, 4 or 3
@@ -422,6 +423,13 @@ developer:
         null
     }
 
+    private inline fun <T> withSettingsLock(block: () -> T): T {
+        File(Paths.STATE_DIR).mkdirs()
+        return RandomAccessFile(File(Paths.STATE_DIR, "settings.lock"), "rw").use { raf ->
+            raf.channel.lock().use { block() }
+        }
+    }
+
     private fun qlea(args: List<String>, json: Boolean): Int {
         val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
         fun bad(): Int { System.err.println(usage); return 64 }
@@ -461,24 +469,46 @@ developer:
     }
 
     private fun notifySetting(args: List<String>, json: Boolean): Int {
-        val current = loadSettings(json) ?: return 1
-        val updated = when {
-            args.isEmpty() -> current
-            args.size == 1 && args[0].lowercase(Locale.ROOT) in setOf("on", "off") -> {
-                val next = current.withStatusNotification(args[0].lowercase(Locale.ROOT) == "on")
-                QualityLockSettings.save(next)
-                next
-            }
-            else -> { System.err.println("usage: shizuka notify [on|off]"); return 64 }
+        if (args.isEmpty()) {
+            val current = loadSettings(json) ?: return 1
+            if (json) println(JSONObject().put("status_notification", current.statusNotification).toString())
+            else println("status notification: ${if (current.statusNotification) "on" else "off"}")
+            return 0
         }
-        if (json) println(JSONObject().put("status_notification", updated.statusNotification).toString())
-        else println("status notification: ${if (updated.statusNotification) "on" else "off"}")
+        if (args.size != 1 || args[0].lowercase(Locale.ROOT) !in setOf("on", "off")) {
+            System.err.println("usage: shizuka notify [on|off]")
+            return 64
+        }
+        val enabled = args[0].lowercase(Locale.ROOT) == "on"
+        if (ModuleStatus.read().helperRunning) {
+            val answer = Requests.call(JSONObject().put("op", "notify").put("enabled", enabled), timeoutMs = 15_000)
+            if (answer != null) {
+                if (!answer.optBoolean("ok")) {
+                    val msg = answer.optString("message", "failed to update notification setting")
+                    if (json) println(answer.toString()) else System.err.println("shizuka: $msg")
+                    return 1
+                }
+                if (json) println(JSONObject().put("status_notification", enabled).toString())
+                else println("status notification: ${if (enabled) "on" else "off"}")
+                return 0
+            }
+            if (ModuleStatus.read().helperRunning) {
+                System.err.println("shizuka: no answer from the helper")
+                return 1
+            }
+        }
+        withSettingsLock {
+            val latest = QualityLockSettings.load()
+            QualityLockSettings.save(latest.withStatusNotification(enabled))
+        }
+        if (json) println(JSONObject().put("status_notification", enabled).toString())
+        else println("status notification: ${if (enabled) "on" else "off"}")
         return 0
     }
 
     private fun lock(args: List<String>, json: Boolean): Int {
-        val settings = loadSettings(json) ?: return 1
         if (args.isEmpty()) {
+            val settings = loadSettings(json) ?: return 1
             if (json) println(settings.toJson().toString())
             else if (settings.levels.isEmpty()) println("no quality lock set")
             else settings.levels.toSortedMap().forEach { (addr, modes) ->
@@ -508,10 +538,34 @@ developer:
             System.err.println("shizuka: level must be 0..5")
             return 64
         }
-        QualityLockSettings.save(settings.with(address, mode, level))
-        if (json) println(JSONObject().put("address", QualityLockSettings.normalize(address))
+        val norm = QualityLockSettings.normalize(address)
+        if (ModuleStatus.read().helperRunning) {
+            val answer = Requests.call(
+                JSONObject().put("op", "lock").put("address", norm).put("mode", mode.key).put("level", level),
+                timeoutMs = 15_000,
+            )
+            if (answer != null) {
+                if (!answer.optBoolean("ok")) {
+                    val msg = answer.optString("message", "failed to update quality lock")
+                    if (json) println(answer.toString()) else System.err.println("shizuka: $msg")
+                    return 1
+                }
+                if (json) println(JSONObject().put("address", norm).put("mode", mode.key).put("level", level).toString())
+                else println("$norm ${mode.key} = $level")
+                return 0
+            }
+            if (ModuleStatus.read().helperRunning) {
+                System.err.println("shizuka: no answer from the helper")
+                return 1
+            }
+        }
+        withSettingsLock {
+            val latest = QualityLockSettings.load()
+            QualityLockSettings.save(latest.with(norm, mode, level))
+        }
+        if (json) println(JSONObject().put("address", norm)
             .put("mode", mode.key).put("level", level).toString())
-        else println("${QualityLockSettings.normalize(address)} ${mode.key} = $level")
+        else println("$norm ${mode.key} = $level")
         return 0
     }
 

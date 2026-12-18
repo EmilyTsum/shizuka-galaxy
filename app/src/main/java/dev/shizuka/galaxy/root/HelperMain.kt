@@ -13,6 +13,7 @@ import dev.shizuka.galaxy.core.ActiveCodec
 import dev.shizuka.galaxy.core.CodecSwitch
 import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
+import dev.shizuka.galaxy.core.LockMode
 import dev.shizuka.galaxy.core.Paths
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
@@ -27,6 +28,7 @@ import dev.shizuka.galaxy.core.longOrNull
 import dev.shizuka.galaxy.ui.CodecLabels
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -124,6 +126,7 @@ object HelperMain {
     private const val STREAM_RESTART_COOLDOWN_MS = 1_500L
     @Volatile private var lastCodec: ActiveCodec? = null
     @Volatile private var lastLeDevice: Pair<String, String?>? = null
+    @Volatile private var lastLePlaying = false
     @Volatile private var statusSnapshot = StatusSnapshot()
     private val statusLock = Any()
     private val linkSampler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "link-sampler").apply { isDaemon = true } }
@@ -227,7 +230,8 @@ object HelperMain {
         } catch (t: Throwable) {
             log("feature tick failed: $t")
         }
-        runCatching { link.tick() }.onFailure { log("link tick failed: $it") }
+        val expectAptx = !lastLePlaying || settings.qlea.priority.isAptx
+        runCatching { link.tick(expectAptx = expectAptx) }.onFailure { log("link tick failed: $it") }
         val wantFast = link.isAppObserving() && link.isStreaming()
         if (wantFast && fastLinkTask == null) {
             fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
@@ -249,6 +253,7 @@ object HelperMain {
                 lastLeDevice = null
                 guard.reset()
                 val emptyDecision = QualityLockController.Decision(null, 0, 0)
+                lastLePlaying = false
                 link.setStreaming(false)
                 updateStatusNotification(now, null, emptyDecision, null)
                 val snap = buildSnapshot(now, null, emptyDecision, null, null)
@@ -290,6 +295,7 @@ object HelperMain {
                 lastLeDevice = null
                 guard.reset()
                 val emptyDecision = QualityLockController.Decision(null, 0, 0)
+                lastLePlaying = false
                 link.setStreaming(false)
                 updateStatusNotification(now, null, emptyDecision, null)
                 val snap = buildSnapshot(now, null, emptyDecision, null, null)
@@ -382,6 +388,7 @@ object HelperMain {
             }
             lastCodec = codec
             val lePlaying = codec == null && lastLeDevice != null && b.isLeAudioMusicPlaying()
+            lastLePlaying = lePlaying
             link.setStreaming(codec?.playing == true || lePlaying)
             updateStatusNotification(now, codec, decision, hook, lePlaying)
             val snap = buildSnapshot(now, codec, decision, halPid, hook)
@@ -608,6 +615,8 @@ object HelperMain {
         "qlea_config" -> qleaConfigRequest(req)
         "transport_policy" -> transportPolicyRequest(req)
         "hci_vendor" -> hciVendorRequest(req)
+        "notify" -> notifyRequest(req)
+        "lock" -> lockRequest(req)
         else -> fail("unknown request '${req.optString("op")}'")
     }
 
@@ -642,12 +651,15 @@ object HelperMain {
         val quality = field(qualityKey, QleaQuality::parse, cur.quality)
             ?: return fail("invalid QLEA quality '${req.optString(qualityKey)}'")
         val next = cur.copy(priority = priority, quality = quality)
+        val priorityChanged = next.priority != cur.priority
+        if (features.isFeatureActive(FeatureId.QLEA) && priorityChanged && StreamRestart.phoneState() != 0) {
+            return fail("cannot switch codec priority during a call")
+        }
         saveSettings(settings.withQlea(next))
         if (!features.isFeatureActive(FeatureId.QLEA)) {
             return ok("QLEA settings saved (priority ${next.priority.key}, quality ${next.quality.key}); they apply when QLEA is on")
                 .put("applied_now", false)
         }
-        val priorityChanged = next.priority != cur.priority
         if (priorityChanged) {
             val res = features.reconfigure(FeatureId.QLEA, RestartPlan(bluetooth = true))
             if (!res.optBoolean("ok")) {
@@ -674,6 +686,29 @@ object HelperMain {
             else -> ok("QLEA quality set to ${next.quality.key} (applies when playback starts)")
                 .put("applied_now", false)
         }
+    }
+
+    private fun notifyRequest(req: JSONObject): JSONObject {
+        if (!req.has("enabled")) return fail("missing 'enabled'")
+        val enabled = req.optBoolean("enabled")
+        reloadSettings()
+        saveSettings(settings.withStatusNotification(enabled))
+        return ok("status notification: ${if (enabled) "on" else "off"}")
+            .put("status_notification", enabled)
+    }
+
+    private fun lockRequest(req: JSONObject): JSONObject {
+        val address = req.optString("address")
+        if (address.isBlank()) return fail("missing 'address'")
+        val mode = LockMode.parse(req.optString("mode"))
+            ?: return fail("mode must be hq96, hq48 or lossless")
+        val level = req.optInt("level", -1)
+        if (level !in 0..5) return fail("level must be 0..5")
+        val norm = QualityLockSettings.normalize(address)
+        reloadSettings()
+        saveSettings(settings.with(norm, mode, level))
+        return ok("$norm ${mode.key} = $level")
+            .put("address", norm).put("mode", mode.key).put("level", level)
     }
 
     /** Reopens the LE Audio stream if it is playing, so a new encoder reads the config. True if it did. */
@@ -785,7 +820,12 @@ object HelperMain {
 
     private fun saveSettings(s: QualityLockSettings) {
         settings = s
-        QualityLockSettings.save(s)
+        File(Paths.STATE_DIR).mkdirs()
+        RandomAccessFile(File(Paths.STATE_DIR, "settings.lock"), "rw").use { raf ->
+            raf.channel.lock().use {
+                QualityLockSettings.save(s)
+            }
+        }
         settingsStamp = settingsFileStamp()
     }
 
