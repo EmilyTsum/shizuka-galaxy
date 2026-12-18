@@ -247,20 +247,44 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     /**
      * Sets the profile's properties, remembering the earlier values so that
      * turning the feature off restores them, unless Android or the user has
-     * changed them since.
+     * changed them since. Preserves existing saved original values if
+     * [propsFile] already exists.
      */
     private fun setProperties() {
         val a = aptx ?: return
-        val saved = JSONArray()
+        val existing = LinkedHashMap<String, JSONObject>()
+        if (propsFile.isFile) {
+            runCatching {
+                val arr = JSONObject(propsFile.readText()).optJSONArray("properties")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        existing[obj.getString("name")] = obj
+                    }
+                }
+            }
+        }
+        val getpropLines = Sys.run("getprop").text.lines()
         for (p in a.properties) {
-            val existed = Sys.run("getprop").text.lineSequence().any { it.startsWith("[${p.name}]:") }
+            val existed = getpropLines.any { it.startsWith("[${p.name}]:") }
             val current = RootFiles.systemProperty(p.name)
             val wanted = p.wanted(current)
             if (existed && wanted == current) continue
-            saved.put(JSONObject().put("name", p.name).put("existed", existed).put("before", current).put("written", wanted))
+            val prev = existing[p.name]
+            if (prev != null) {
+                prev.put("written", wanted)
+            } else {
+                existing[p.name] = JSONObject()
+                    .put("name", p.name)
+                    .put("existed", existed)
+                    .put("before", current)
+                    .put("written", wanted)
+            }
+            val saved = JSONArray().apply { existing.values.forEach { put(it) } }
             RootFiles.writeAtomic(propsFile, JSONObject().put("properties", saved).toString(2) + "\n", 0b110_000_000)
             Sys.check("setprop", p.name, wanted)
         }
+        val saved = JSONArray().apply { existing.values.forEach { put(it) } }
         RootFiles.writeAtomic(propsFile, JSONObject().put("properties", saved).toString(2) + "\n", 0b110_000_000)
     }
 

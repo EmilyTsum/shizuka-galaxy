@@ -13,7 +13,8 @@ class SubActivity : AppCompatActivity(), SubtitleHost {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_sub)
-        val screen = Screen.valueOf(intent.getStringExtra(EXTRA_SCREEN) ?: Screen.CODEC.name)
+        val screenName = intent.getStringExtra(EXTRA_SCREEN)
+        val screen = Screen.entries.firstOrNull { it.name == screenName } ?: Screen.CODEC
         toolbar().apply {
             setTitle(getString(screen.title))
             setNavigationButtonAsBack()

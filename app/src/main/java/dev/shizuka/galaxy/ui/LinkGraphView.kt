@@ -11,6 +11,7 @@ import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
 import dev.shizuka.galaxy.R
+import java.util.Locale
 
 /**
  * Two stacked line charts over the last [points] samples (100 ms each = 20 s):
@@ -72,7 +73,9 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         val h = height / if (showLost) 3f else 2f
         panel(canvas, 0f, h, rssiTitle, rssi, null, rssiLine, "dBm", hasFixed = true, fixedLo = -90.0, fixedHi = -20.0, empty = noRssi)
         panel(canvas, h, 2 * h, bitrateTitle, bitrate, target, bitrateLine, "kbps", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null)
-        if (showLost) panel(canvas, 2 * h, 3 * h, lostTitle, lost, null, lostLine, "/s", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null)
+        if (showLost) {
+            panel(canvas, 2 * h, 3 * h, lostTitle, lost, null, lostLine, "/s", hasFixed = false, fixedLo = 0.0, fixedHi = 0.0, empty = null, fractional = true)
+        }
     }
 
     /** Re-measures when the third chart appears or goes. */
@@ -83,6 +86,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun panel(
         c: Canvas, top: Float, bottom: Float, title: String, values: List<Number?>, dashed: List<Number?>?,
         paint: Paint, unit: String, hasFixed: Boolean, fixedLo: Double, fixedHi: Double, empty: String?,
+        fractional: Boolean = false,
     ) {
         val left = 0f
         val right = width.toFloat()
@@ -90,7 +94,8 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         c.drawText(title, left, titleY, label)
         val latest = values.lastOrNull()
         if (latest != null) {
-            val v = "${latest.toLong()} $unit"
+            val formatted = if (fractional) "%.1f".format(Locale.ROOT, latest.toDouble()) else latest.toLong().toString()
+            val v = "$formatted $unit"
             c.drawText(v, right - label.measureText(v), titleY, label)
         }
         val chartTop = titleY + dp10
@@ -151,15 +156,27 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         val denom = (n - 1).toFloat()
         drawPath.reset()
         var open = false
+        var segmentLen = 0
+        var lastX = 0f
+        var lastY = 0f
         for (i in series.indices) {
             val num = series[i]
-            if (num == null) { open = false; continue }
+            if (num == null) {
+                if (segmentLen == 1) c.drawPoint(lastX, lastY, p)
+                open = false
+                segmentLen = 0
+                continue
+            }
             val v = num.toDouble()
             val x = left + plotW * (offset + i) / denom
             val y = (chartBottom - chartSpan * ((v - lo) / valSpan)).toFloat()
             if (open) drawPath.lineTo(x, y) else drawPath.moveTo(x, y)
             open = true
+            segmentLen++
+            lastX = x
+            lastY = y
         }
+        if (segmentLen == 1) c.drawPoint(lastX, lastY, p)
         c.drawPath(drawPath, p)
     }
 

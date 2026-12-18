@@ -2,6 +2,7 @@
 package dev.shizuka.galaxy.core
 
 import java.io.File
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -59,7 +60,7 @@ data class FeatureMount(
             j.getString("target"), j.getString("stock_sha256"), j.getString("payload"),
             j.getString("payload_sha256"), j.getString("label"),
             j.optJSONArray("namespaces")?.let { a -> List(a.length()) { a.getString(it) } } ?: listOf(INIT),
-            j.optString("own_sha256").takeIf { it.isNotEmpty() && !j.isNull("own_sha256") },
+            j.optStringOrNull("own_sha256"),
         )
     }
 }
@@ -79,7 +80,7 @@ data class FeatureRecord(
     val digest: String get() = digestOf(mounts)
 
     fun toJson(): JSONObject = JSONObject()
-        .put("phase", phase.name.lowercase())
+        .put("phase", phase.name.lowercase(Locale.ROOT))
         .put("mounts", JSONArray(mounts.map { it.toJson() }))
         .put("confirmed", JSONArray(confirmed.sorted()))
         .put("trial_deadline_ms", trialDeadlineMs)
@@ -91,13 +92,13 @@ data class FeatureRecord(
             mounts.sortedBy { it.target }.joinToString("+") { it.ownSha256 ?: it.payloadSha256 }
 
         fun parse(j: JSONObject) = FeatureRecord(
-            phase = Phase.valueOf(j.getString("phase").uppercase()),
+            phase = Phase.valueOf(j.getString("phase").uppercase(Locale.ROOT)),
             mounts = j.optJSONArray("mounts")?.let { a -> (0 until a.length()).map { FeatureMount.parse(a.getJSONObject(it)) } }
                 ?: emptyList(),
             confirmed = j.optJSONArray("confirmed")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
                 ?: emptySet(),
             trialDeadlineMs = j.optLong("trial_deadline_ms"),
-            note = j.optString("note").takeIf { it.isNotEmpty() && !j.isNull("note") },
+            note = j.optStringOrNull("note"),
             noteMs = j.optLong("note_ms"),
         )
     }

@@ -25,4 +25,14 @@ class ControllerRssiTest {
         assertEquals(0x0003, ControllerRssi.parseAclHandle(dump, "AA:BB:CC:DD:EE:FF"))
         assertNull(ControllerRssi.parseAclHandle(dump, "11:22:33:44:55:66"))
     }
+
+    @Test
+    fun parseAclHandlePrefersMostRecentAndIgnoresCase() {
+        val dump = """
+            shim::acl remote_addr:xx:xx:xx:xx:ee:ff[public][BT_TRANSPORT_BR_EDR] handle:0x0002
+            shim::acl remote_addr:xx:xx:xx:xx:EE:FF[PUBLIC][BT_TRANSPORT_BR_EDR] handle:0x000b
+        """.trimIndent()
+        assertEquals(0x000b, ControllerRssi.parseAclHandle(dump, "aa:bb:cc:dd:ee:ff"))
+        assertEquals(0x000b, ControllerRssi.parseAclHandle(dump, "AA:BB:CC:DD:EE:FF"))
+    }
 }

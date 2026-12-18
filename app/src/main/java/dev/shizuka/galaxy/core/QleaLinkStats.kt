@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.core
 
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -57,14 +58,18 @@ class QleaLinkStats {
         val counts = ArrayDeque<Pair<Double, Long>>() // (time, running total)
     }
 
+    private fun isFresh(now: Double, at: Double): Boolean =
+        now.isFinite() && at.isFinite() && (now - at) in 0.0..LinkStats.FRESH_S
+
     /** Feeds one message; returns false if it is not a QLEA encoder message. */
     fun feed(time: Double, text: String): Boolean {
+        if (!time.isFinite()) return false
         if (text.startsWith("SHZ_QLEA_TX ")) {
             TX_SUMMARY.find(text)?.let { m ->
-                val bytes = m.groupValues[1].toLong()
-                val frames = m.groupValues[2].toInt()
+                val bytes = m.groupValues[1].toLongOrNull()?.takeIf { it >= 0 } ?: return true
+                val frames = m.groupValues[2].toIntOrNull()?.takeIf { it >= 0 } ?: return true
                 txChunks.addLast(TxChunk(time, bytes, frames))
-                lastTxS = time
+                lastTxS = if (lastTxS.isNaN()) time else maxOf(lastTxS, time)
                 while (txChunks.size > 2 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
             }
             return true
@@ -77,7 +82,7 @@ class QleaLinkStats {
             if (context != null) reset()
             context = ctx
         }
-        lastS = time
+        lastS = if (lastS.isNaN()) time else maxOf(lastS, time)
         if (qIdx >= 0) {
             val after = qIdx + 6
             if (after < text.length) {
@@ -90,34 +95,51 @@ class QleaLinkStats {
                     }
                     'P' -> {
                         PROFILE.find(text, qIdx)?.let { profile = it.groupValues[1] }
-                            ?: PAYLOAD.find(text, qIdx)?.let { payloadBytes = it.groupValues[1].toInt() }
-                    }
-                    'B' -> {
-                        BITRATE.find(text, qIdx)?.let { bitrateBps = it.groupValues[1].toLong() }
-                            ?: BN.find(text, qIdx)?.let { bn = it.groupValues[1].toInt() }
-                    }
-                    'Q' -> QHS.find(text, qIdx)?.let { qhsLevel = it.groupValues[1].toInt() }
-                    'N' -> {
-                        RATE.find(text, qIdx)?.let { sampleRateHz = it.groupValues[1].toInt() }
-                            ?: PACKETS.find(text, qIdx)?.let { m ->
-                                val ch = m.groupValues[1].toInt()
-                                if (ch in 0..1) count(ears[ch], time, m.groupValues[2].toLong())
+                            ?: PAYLOAD.find(text, qIdx)?.let { m ->
+                                m.groupValues[1].toIntOrNull()?.let { payloadBytes = it }
                             }
                     }
-                    'R' -> RSSI_AVG.find(text, qIdx)?.let { rssiAvgDbm = it.groupValues[1].toDoubleOrNull() }
+                    'B' -> {
+                        BITRATE.find(text, qIdx)?.let { m ->
+                            m.groupValues[1].toLongOrNull()?.let { bitrateBps = it }
+                        } ?: BN.find(text, qIdx)?.let { m ->
+                            m.groupValues[1].toIntOrNull()?.let { bn = it }
+                        }
+                    }
+                    'Q' -> QHS.find(text, qIdx)?.let { m ->
+                        m.groupValues[1].toIntOrNull()?.let { qhsLevel = it }
+                    }
+                    'N' -> {
+                        RATE.find(text, qIdx)?.let { m ->
+                            m.groupValues[1].toIntOrNull()?.let { sampleRateHz = it }
+                        } ?: PACKETS.find(text, qIdx)?.let { m ->
+                            val ch = m.groupValues[1].toIntOrNull()
+                            val flushed = m.groupValues[2].toLongOrNull()
+                            if (ch != null && ch in 0..1 && flushed != null && flushed >= 0L) {
+                                count(ears[ch], time, flushed)
+                            }
+                        }
+                    }
+                    'R' -> RSSI_AVG.find(text, qIdx)?.let { m ->
+                        m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }?.let { rssiAvgDbm = it }
+                    }
                     'W' -> WIFI.find(text, qIdx)?.let { wifi24 = it.groupValues[1] != "0" }
                 }
             }
         } else if (text.contains("stream 0 rssi")) {
             EAR_RSSI.find(text)?.let { m ->
-                ears[0].rssiDbm = m.groupValues[1].toInt()
-                ears[1].rssiDbm = m.groupValues[2].toInt()
-                rssiS = time
+                val r0 = m.groupValues[1].toIntOrNull()
+                val r1 = m.groupValues[2].toIntOrNull()
+                if (r0 != null && r1 != null) {
+                    ears[0].rssiDbm = r0
+                    ears[1].rssiDbm = r1
+                    rssiS = time
+                }
             }
         } else if (text.contains("WC LongPER")) {
             PER.find(text)?.let { m ->
-                ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()
-                ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()
+                ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
+                ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() }
                 perS = time
             }
         }
@@ -139,6 +161,7 @@ class QleaLinkStats {
     }
 
     private fun reset() {
+        lastS = Double.NaN
         state = null; profile = null; level = null; stateLossless = null; bitrateBps = null; payloadBytes = null
         qhsLevel = null; bn = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
         for (e in ears) { e.rssiDbm = null; e.retransmitPct = null; e.lastCount = null; e.total = 0; e.counts.clear() }
@@ -153,11 +176,11 @@ class QleaLinkStats {
      * state-machine bitrate until a full measurement window is ready.
      */
     fun effectiveBitrateBps(now: Double = lastS): Long? {
-        if (txChunks.size >= 2 && !lastTxS.isNaN() && now - lastTxS <= LinkStats.FRESH_S) {
+        if (txChunks.size >= 2 && isFresh(now, lastTxS)) {
             val span = txChunks.last().time - txChunks.first().time
             if (span >= 0.3) {
-                var bytes = 0L
-                var frames = 0
+                var bytes = 0.0
+                var frames = 0.0
                 for (i in 1 until txChunks.size) {
                     bytes += txChunks[i].bytes
                     frames += txChunks[i].frames
@@ -170,36 +193,58 @@ class QleaLinkStats {
                 val delivery = if (totalPduPerS > 0.0 && lostPerS > 0.0) {
                     (1.0 - lostPerS / totalPduPerS).coerceIn(0.0, 1.0)
                 } else 1.0
-                return (rawBps * delivery).toLong()
+                val effective = rawBps * delivery
+                if (effective.isFinite() && effective >= 0.0 && effective <= Long.MAX_VALUE.toDouble()) {
+                    return effective.toLong()
+                }
             }
         }
         return bitrateBps
     }
 
     /** Whether the encoder logged a state recently (i.e. aptX Adaptive LE is streaming). */
-    fun active(now: Double) = !lastS.isNaN() && now - lastS <= LinkStats.FRESH_S && state != null
+    fun active(now: Double) = isFresh(now, lastS) && state != null
 
     /** The weaker earbud's raw RSSI from the controller, if fresh. */
     fun minRssiDbm(now: Double): Int? {
-        if (rssiS.isNaN() || now - rssiS > LinkStats.FRESH_S) return null
+        if (!isFresh(now, rssiS)) return null
         return ears.mapNotNull { it.rssiDbm }.minOrNull()
     }
 
     /** Packets per second the controller flushed for earbud [ch] over the last [LOSS_WINDOW_S]. */
     fun lostPerSecond(ch: Int, now: Double): Double? {
         val c = ears[ch].counts
-        if (c.size < 2 || now - c.last().first > LinkStats.FRESH_S) return null
+        if (c.size < 2 || !isFresh(now, c.last().first)) return null
         val span = c.last().first - c.first().first
         if (span < 0.5) return null
         return (c.last().second - c.first().second) / span
+    }
+
+    /** Absolute flush-rate difference between Channel 0 (left) and Channel 1 (right), in pkt/s. */
+    fun lostImbalancePerSecond(now: Double = lastS): Double? {
+        val l0 = lostPerSecond(0, now) ?: return null
+        val l1 = lostPerSecond(1, now) ?: return null
+        return abs(l0 - l1)
+    }
+
+    /**
+     * True when one earbud's CIS is flushing heavily while the other is clean,
+     * a signature of asymmetric L/R TWM desync.
+     */
+    fun asymmetricFlush(now: Double = lastS): Boolean {
+        val l0 = lostPerSecond(0, now) ?: return false
+        val l1 = lostPerSecond(1, now) ?: return false
+        val hi = maxOf(l0, l1)
+        val lo = minOf(l0, l1)
+        return hi >= ASYMMETRIC_FLUSH_MIN_PKT_S && (lo < 1.0 || hi / lo >= ASYMMETRIC_FLUSH_RATIO)
     }
 
     /** Flushed packets of both earbuds since observation began (or the stream restarted). */
     fun lostTotal(): Long = ears.sumOf { it.total }
 
     fun toJson(now: Double): JSONObject {
-        val rssiFresh = !rssiS.isNaN() && now - rssiS <= LinkStats.FRESH_S
-        val perFresh = !perS.isNaN() && now - perS <= LinkStats.FRESH_S
+        val rssiFresh = isFresh(now, rssiS)
+        val perFresh = isFresh(now, perS)
         return JSONObject()
             .put("state", state ?: JSONObject.NULL)
             .put("profile", profile ?: JSONObject.NULL)
@@ -208,6 +253,8 @@ class QleaLinkStats {
             .put("sample_rate_hz", sampleRateHz ?: JSONObject.NULL)
             .put("rssi_avg_dbm", rssiAvgDbm?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
             .put("lost_total", lostTotal())
+            .put("lost_asymmetric", asymmetricFlush(now))
+            .put("lost_imbalance_per_s", lostImbalancePerSecond(now)?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
             .put("ears", JSONArray(ears.indices.map { i ->
                 val e = ears[i]
                 JSONObject()
@@ -221,6 +268,8 @@ class QleaLinkStats {
     companion object {
         const val LOSS_WINDOW_S = 2.0
         const val TX_WINDOW_S = 1.5
+        private const val ASYMMETRIC_FLUSH_MIN_PKT_S = 5.0
+        private const val ASYMMETRIC_FLUSH_RATIO = 3.0
         private val CONTEXT = Regex("^([0-9a-f]+):[0-9a-f]{2}:")
         private val STATE = Regex("QLEA: Encoding State- STATE_ENCLEVEL_([A-Z0-9_]+)")
         private val PROFILE = Regex("QLEA: Profile- ([A-Z0-9_]+)")

@@ -58,7 +58,7 @@ data class QualityLockSettings(
             val q = root.optJSONObject("quality_lock") ?: return QualityLockSettings(emptyMap(), notify, qlea)
             val out = mutableMapOf<String, Map<LockMode, Int>>()
             q.keys().forEach { addr ->
-                val m = q.getJSONObject(addr)
+                val m = q.optJSONObject(addr) ?: return@forEach
                 val modes = LockMode.entries.mapNotNull { mode ->
                     m.optInt(mode.key, 0).takeIf { it in 1..5 }?.let { mode to it }
                 }.toMap()
@@ -71,7 +71,7 @@ data class QualityLockSettings(
             if (file.isFile) parse(file.readText()) else QualityLockSettings(emptyMap())
 
         fun save(settings: QualityLockSettings, file: File = FILE) {
-            RootFiles.ensureDir(file.parentFile!!, 0b111_000_000)
+            file.parentFile?.let { RootFiles.ensureDir(it, 0b111_000_000) }
             RootFiles.writeAtomic(file, settings.toJson().toString(2) + "\n", 0b110_000_000)
         }
     }

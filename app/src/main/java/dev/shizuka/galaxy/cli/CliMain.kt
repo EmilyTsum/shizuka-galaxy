@@ -16,6 +16,7 @@ import dev.shizuka.galaxy.core.ModuleStatus
 import dev.shizuka.galaxy.core.QlockState
 import dev.shizuka.galaxy.core.QualityLockSettings
 import dev.shizuka.galaxy.core.RootFiles
+import dev.shizuka.galaxy.core.optStringOrNull
 import dev.shizuka.galaxy.root.BluetoothBridge
 import dev.shizuka.galaxy.root.ControllerRssi
 import dev.shizuka.galaxy.root.HelperMain
@@ -36,6 +37,8 @@ import dev.shizuka.galaxy.patch.QualcommNvm
 import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.system.exitProcess
@@ -45,6 +48,9 @@ import kotlin.system.exitProcess
  * The app calls the same commands with `--json`.
  */
 object CliMain {
+    private val MAC_REGEX = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+    private const val MAX_RESTART_HOLD_MS = 5_000L
+
     private const val USAGE = """usage: shizuka [--json] <command>
 
 commands:
@@ -140,34 +146,36 @@ developer:
         val qleaObj = h.optJSONObject("qlea")
         val leDev = qleaObj?.optJSONObject("le_device")
         println("device   : " + when {
-            dev != null -> "${dev.optString("name")} ${dev.getString("address")}  type ${dev.getInt("codec_type")}, " +
-                "${dev.getInt("sample_rate_hz")} Hz / ${dev.getInt("bits_per_sample")} bit"
-            leDev != null -> "${leDev.optString("name")} ${leDev.optString("address")}  LE Audio"
+            dev != null -> "${dev.optStringOrNull("name").orEmpty()} ${dev.optStringOrNull("address") ?: "?"}  type ${dev.optInt("codec_type", -1)}, " +
+                "${dev.optInt("sample_rate_hz")} Hz / ${dev.optInt("bits_per_sample")} bit"
+            leDev != null -> "${leDev.optStringOrNull("name").orEmpty()} ${leDev.optStringOrNull("address") ?: "?"}  LE Audio"
             else -> "no active Bluetooth audio device"
         })
         if (qleaObj != null) {
-            println("qlea     : priority ${qleaObj.optString("priority")}, quality ${qleaObj.optString("quality")}")
+            println("qlea     : priority ${qleaObj.optStringOrNull("priority") ?: "?"}, quality ${qleaObj.optStringOrNull("quality") ?: "?"}")
         }
         // The Classic quality lock; over LE Audio the qlea line above says what holds.
         if (dev != null) {
-            val q = h.getJSONObject("quality_lock")
-            val mode = q.opt("mode").takeIf { it is String } ?: "not lockable"
-            val live = q.optInt("live_updates")
-            println("lock     : $mode, level ${q.getInt("level")}" + (if (q.getInt("level") == 0) " (off)" else "") +
-                ", graph ${q.optString("graph", "none")}, restarts ${q.optInt("restarts")}" +
-                if (live > 0) ", live $live" else "")
+            h.optJSONObject("quality_lock")?.let { q ->
+                val mode = q.optStringOrNull("mode") ?: "not lockable"
+                val level = q.optInt("level")
+                val live = q.optInt("live_updates")
+                println("lock     : $mode, level $level" + (if (level == 0) " (off)" else "") +
+                    ", graph ${q.optStringOrNull("graph") ?: "none"}, restarts ${q.optInt("restarts")}" +
+                    if (live > 0) ", live $live" else "")
+            }
         }
         if (dev != null) {
             val hook = h.optJSONObject("hal_hook")
             println("hal hook : " + if (hook == null) "not loaded" else
-                "last ${hook.getString("last_result")}, applied ${hook.getLong("applied")}, " +
-                    "rate mismatch ${hook.getLong("rate_mismatch")}, failed ${hook.getLong("failed")}")
+                "last ${hook.optStringOrNull("last_result") ?: "?"}, applied ${hook.optLong("applied")}, " +
+                    "rate mismatch ${hook.optLong("rate_mismatch")}, failed ${hook.optLong("failed")}")
         }
         h.optJSONObject("link")?.let { l ->
             fun v(k: String) = l.opt(k).takeIf { it != null && it != JSONObject.NULL }
             // While the Classic lock holds, the encoder reports no level: it is the locked one.
             val q = h.optJSONObject("quality_lock")
-            val locked = dev != null && q != null && q.optInt("level") > 0 && q.optString("graph") == "ok"
+            val locked = dev != null && q != null && q.optInt("level") > 0 && q.optStringOrNull("graph") == "ok"
             val level = v("level")?.let { "$it" + (v("level_source")?.let { s -> " ($s)" } ?: "") }
                 ?: if (locked) "${q!!.optInt("level")} (locked)" else "?"
             val mode = when (v("lossless")) {
@@ -175,10 +183,10 @@ developer:
                 false -> ", Lossy"
                 else -> ""
             }
-            val prof = l.optJSONObject("qlea")?.optString("profile")?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+            val prof = l.optJSONObject("qlea")?.optStringOrNull("profile")?.let { " ($it)" } ?: ""
             println("link     : " + if (!l.optBoolean("active")) "not streaming" else
-                "bitrate ${v("bitrate_bps")?.let { "${(it as Number).toLong() / 1000} kbps" } ?: "?"}" +
-                    (v("target_bps")?.let { ", target ${(it as Number).toLong() / 1000} kbps" } ?: "") +
+                "bitrate ${v("bitrate_bps")?.let { (it as? Number)?.let { n -> "${n.toLong() / 1000} kbps" } } ?: "?"}" +
+                    (v("target_bps")?.let { (it as? Number)?.let { n -> ", target ${n.toLong() / 1000} kbps" } } ?: "") +
                     ", level $level$mode$prof" +
                     ", RSSI ${v("rssi_dbm")?.let { "$it dBm" } ?: "n/a"}")
         }
@@ -188,13 +196,29 @@ developer:
 
     /** Streams status JSON lines whenever status.json is replaced, keeping one root process alive. */
     private fun watchStatus(observe: Boolean): Int {
+        val stopped = AtomicBoolean(false)
+        val mainThread = Thread.currentThread()
+        Thread({
+            try {
+                while (System.`in`.read() != -1) {
+                    // Drain any input; exit as soon as the parent closes stdin.
+                }
+            } catch (_: Throwable) {
+            } finally {
+                stopped.set(true)
+                mainThread.interrupt()
+            }
+        }, "watch-stdin-eof").apply {
+            isDaemon = true
+            start()
+        }
         var lastTouch = 0L
         var lastModuleCheck = 0L
         var lastIno = -1L
         var lastLine: String? = null
         var mod = ModuleStatus.read()
         val path = HelperMain.STATUS_FILE.path
-        while (true) {
+        while (!stopped.get()) {
             val now = System.currentTimeMillis()
             if (observe && now - lastTouch >= 2_000L) {
                 runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
@@ -204,6 +228,7 @@ developer:
             if (moduleTick) {
                 mod = ModuleStatus.read()
                 lastModuleCheck = now
+                if (System.out.checkError()) return 0
             }
             // writeAtomic renames a fresh temp file on every write, so st_ino changes every frame
             // without suffering from File.lastModified()'s 1-second resolution.
@@ -221,28 +246,31 @@ developer:
                     if (System.out.checkError()) return 0
                 }
             }
+            if (stopped.get()) break
             try {
                 Thread.sleep(100L)
             } catch (_: InterruptedException) {
                 return 0
             }
         }
+        return 0
     }
 
     private fun printFeatures(f: JSONObject) {
         for (name in f.keys()) {
-            val x = f.getJSONObject(name)
-            val phase = x.getString("phase")
+            val x = f.optJSONObject(name) ?: continue
+            val phase = x.optStringOrNull("phase") ?: "unknown"
             val state = when {
                 phase == "trial" -> "trial, ${x.optLong("trial_remaining_s")} s left (shizuka trial confirm)"
                 phase == "on" && x.optBoolean("pending_apply") -> "on, not applied since the phone started (shizuka apply)"
                 phase == "on" -> "on"
-                !x.optBoolean("available") -> "unavailable: ${x.optString("unsupported_reason")}"
+                !x.optBoolean("available") -> "unavailable: ${x.optStringOrNull("unsupported_reason").orEmpty()}"
                 else -> "off"
             }
             println("feature  : $name  $state")
             // Why it went off (failed, crashed); not for a feature this phone cannot use anyway.
-            if (!x.isNull("note") && phase == "off" && x.optBoolean("available")) println("           ${x.getString("note")}")
+            val note = x.optStringOrNull("note")
+            if (note != null && phase == "off" && x.optBoolean("available")) println("           $note")
         }
     }
 
@@ -288,11 +316,13 @@ developer:
 
     private fun trial(args: List<String>, json: Boolean): Int {
         val features = helperStatus()?.optJSONObject("features") ?: JSONObject()
-        val inTrial = features.keys().asSequence().filter { features.getJSONObject(it).optString("phase") == "trial" }.toList()
+        val inTrial = features.keys().asSequence()
+            .filter { features.optJSONObject(it)?.optStringOrNull("phase") == "trial" }
+            .toList()
         if (args.isEmpty()) {
             if (json) println(JSONObject().put("trials", JSONArray(inTrial)).toString())
             else if (inTrial.isEmpty()) println("no trial running")
-            else inTrial.forEach { println("$it: ${features.getJSONObject(it).optLong("trial_remaining_s")} s left") }
+            else inTrial.forEach { println("$it: ${features.optJSONObject(it)?.optLong("trial_remaining_s") ?: 0} s left") }
             return 0
         }
         val op = when (args[0]) {
@@ -300,9 +330,17 @@ developer:
             "rollback" -> "rollback"
             else -> { System.err.println("usage: shizuka trial confirm|rollback [name]"); return 64 }
         }
-        val name = args.getOrNull(1) ?: inTrial.singleOrNull() ?: run {
-            System.err.println(if (inTrial.isEmpty()) "shizuka: no trial running" else "shizuka: name one of ${inTrial.joinToString()}")
-            return 1
+        val name = if (args.size >= 2) {
+            val id = FeatureId.parse(args[1]) ?: run {
+                System.err.println("shizuka: unknown feature '${args[1]}' (${FeatureId.entries.joinToString { it.key }})")
+                return 64
+            }
+            id.key
+        } else {
+            inTrial.singleOrNull() ?: run {
+                System.err.println(if (inTrial.isEmpty()) "shizuka: no trial running" else "shizuka: name one of ${inTrial.joinToString()}")
+                return 1
+            }
         }
         return request(JSONObject().put("op", op).put("feature", name), json)
     }
@@ -314,12 +352,12 @@ developer:
                 return 1
             }
             if (json) { println(dev.toString()); return 0 }
-            println("${dev.optString("name")} ${dev.optString("address")}: type ${dev.optInt("codec_type")}, " +
+            println("${dev.optStringOrNull("name").orEmpty()} ${dev.optStringOrNull("address") ?: "?"}: type ${dev.optInt("codec_type", -1)}, " +
                 "${dev.optInt("sample_rate_hz")} Hz / ${dev.optInt("bits_per_sample")} bit, specific1 ${dev.optLong("codec_specific1")}")
             val choices = dev.optJSONArray("choices") ?: JSONArray()
             for (i in 0 until choices.length()) {
-                val c = choices.getJSONObject(i)
-                println("  ${c.optString("family")}: ${c.optJSONArray("sample_rates_hz")} Hz, ${c.optJSONArray("bits_per_sample")} bit")
+                val c = choices.optJSONObject(i) ?: continue
+                println("  ${c.optStringOrNull("family") ?: "?"}: ${c.optJSONArray("sample_rates_hz")} Hz, ${c.optJSONArray("bits_per_sample")} bit")
             }
             return 0
         }
@@ -333,7 +371,7 @@ developer:
             "lossless" -> mode == "hq"
             else -> false
         }
-        if (!valid || rate == null || bits == null) { System.err.println(usage); return 64 }
+        if (!valid || rate == null || rate <= 0 || bits == null || bits <= 0) { System.err.println(usage); return 64 }
         return request(JSONObject().put("op", "codec").put("family", family).put("mode", mode)
             .put("sample_rate_hz", rate).put("bits_per_sample", bits), json)
     }
@@ -351,7 +389,7 @@ developer:
                 println("quality  : ${s.quality.key} (" + listOfNotNull(
                     s.quality.minQhs?.let { "min_qhs=$it" }, "max_qhs=${s.quality.maxQhs}", s.quality.startQhs?.let { "force_qhs=$it" },
                 ).joinToString(", ") + ")")
-                println("le device: " + (leDev?.let { "${it.optString("name")} ${it.optString("address")}" } ?: "none"))
+                println("le device: " + (leDev?.let { "${it.optStringOrNull("name").orEmpty()} ${it.optStringOrNull("address") ?: "?"}" } ?: "none"))
             }
             return 0
         }
@@ -361,9 +399,15 @@ developer:
             // Legacy alias for "quality".
             "quality", "qhs" -> if (args.size == 2 && QleaQuality.parse(args[1]) != null)
                 request(JSONObject().put("op", "qlea_config").put("quality", args[1]), json) else bad()
-            "transport" -> if (args.size in 2..3 && args[1].lowercase() in setOf("le", "a2dp")) {
-                val req = JSONObject().put("op", "transport_policy").put("mode", args[1].lowercase())
-                if (args.size == 3) req.put("address", args[2])
+            "transport" -> if (args.size in 2..3 && args[1].lowercase(Locale.ROOT) in setOf("le", "a2dp")) {
+                val req = JSONObject().put("op", "transport_policy").put("mode", args[1].lowercase(Locale.ROOT))
+                if (args.size == 3) {
+                    if (!MAC_REGEX.matches(args[2])) {
+                        System.err.println("shizuka: not a Bluetooth address: ${args[2]}")
+                        return 64
+                    }
+                    req.put("address", args[2])
+                }
                 request(req, json)
             } else bad()
             else -> bad()
@@ -374,8 +418,8 @@ developer:
         val current = QualityLockSettings.load()
         val updated = when {
             args.isEmpty() -> current
-            args.size == 1 && args[0].lowercase() in setOf("on", "off") -> {
-                val next = current.withStatusNotification(args[0].lowercase() == "on")
+            args.size == 1 && args[0].lowercase(Locale.ROOT) in setOf("on", "off") -> {
+                val next = current.withStatusNotification(args[0].lowercase(Locale.ROOT) == "on")
                 QualityLockSettings.save(next)
                 next
             }
@@ -401,12 +445,12 @@ developer:
             return 64
         }
         val address = if (args[0] == "active") {
-            helperStatus()?.optJSONObject("device")?.optString("address")?.takeIf { it.isNotEmpty() } ?: run {
+            helperStatus()?.optJSONObject("device")?.optStringOrNull("address") ?: run {
                 System.err.println("shizuka: no active A2DP device known to the helper")
                 return 1
             }
         } else args[0]
-        if (!Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}").matches(address)) {
+        if (!MAC_REGEX.matches(address)) {
             System.err.println("shizuka: not a Bluetooth address: $address")
             return 64
         }
@@ -436,13 +480,23 @@ developer:
                 else { println(state.toJson().toString()); 0 }
             }
             (cmd == "a2dp-restart" || cmd == "le-restart") && args.size <= 2 -> {
+                val holdMs = if (args.size == 2) {
+                    args[1].toLongOrNull()?.takeIf { it in 0L..MAX_RESTART_HOLD_MS } ?: run {
+                        System.err.println("shizuka: hold-ms must be an integer in 0..$MAX_RESTART_HOLD_MS")
+                        return 64
+                    }
+                } else 300L
                 val key = if (cmd == "le-restart") StreamRestart.LE_AUDIO else StreamRestart.A2DP
-                val (s, r) = StreamRestart.restart(args.getOrNull(1)?.toLongOrNull() ?: 300, key)
+                val (s, r) = StreamRestart.restart(holdMs, key)
                 println("suspend $s resume $r phone_state ${StreamRestart.phoneState()}")
                 if (s == 0 && r == 0) 0 else 1
             }
             cmd == "refresh-codecs" && args.size == 1 -> refreshCodecs()
             cmd == "rssi" && args.size == 2 -> {
+                if (!MAC_REGEX.matches(args[1])) {
+                    System.err.println("shizuka: not a Bluetooth address: ${args[1]}")
+                    return 64
+                }
                 Looper.prepareMainLooper()
                 val bridge = BluetoothBridge.connect()
                 val reader = ControllerRssi { bridge.adapter }

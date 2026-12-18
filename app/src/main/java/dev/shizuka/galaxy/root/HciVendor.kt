@@ -85,8 +85,8 @@ object HciVendor {
             try {
                 invoke { sendMethod.invoke(adapter, ocf, payload) }
             } catch (e: Throwable) {
-                // A Bluetooth restart drops our registration: register again next time.
-                registered = null
+                // A Bluetooth restart or send error may leave the callback stale: unregister and re-register next time.
+                unregister()
                 throw e
             }
             if (!p.done.await(timeoutMs, TimeUnit.MILLISECONDS)) throw TimeoutException("no reply to vendor command 0x${ocf.toString(16)}")

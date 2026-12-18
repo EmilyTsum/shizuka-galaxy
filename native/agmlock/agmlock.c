@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CARD_DEFS_PATH "/vendor/etc/card-defs.xml"
 #define AUDIO_ETC_DIR "/vendor/etc/audio"
@@ -59,6 +60,34 @@ static int add_unique(uint32_t *out, size_t *count, uint32_t id)
     return 1;
 }
 
+static const char *find_tag_open(const char *p, const char *limit, const char *name, const char **body_out)
+{
+    size_t nlen = strlen(name);
+    while (*p && (!limit || p < limit)) {
+        const char *lt = strchr(p, '<');
+        if (!lt || (limit && lt >= limit))
+            return NULL;
+        const char *after = lt + 1;
+        if ((!limit || after + nlen < limit) && strncmp(after, name, nlen) == 0) {
+            char next = after[nlen];
+            if (next == '>' || isspace((unsigned char)next)) {
+                const char *gt = strchr(after + nlen, '>');
+                if (!gt || (limit && gt >= limit))
+                    return NULL;
+                if (gt > after + nlen && gt[-1] == '/') {
+                    p = gt + 1;
+                    continue;
+                }
+                if (body_out)
+                    *body_out = gt + 1;
+                return lt;
+            }
+        }
+        p = lt + 1;
+    }
+    return NULL;
+}
+
 static size_t parse_card_defs(const char *path, uint32_t *out)
 {
     FILE *f = fopen(path, "rb");
@@ -70,21 +99,37 @@ static size_t parse_card_defs(const char *path, uint32_t *out)
         return 0;
     }
     size_t n = fread(buf, 1, MAX_XML_BYTES, f);
+    int read_err = ferror(f);
     fclose(f);
+    if (read_err) {
+        free(buf);
+        return 0;
+    }
     buf[n] = '\0';
+
+    /* Strip XML comments before scanning tags. */
+    for (char *c = strstr(buf, "<!--"); c != NULL; c = strstr(c, "<!--")) {
+        char *ce = strstr(c + 4, "-->");
+        if (!ce) {
+            *c = '\0';
+            break;
+        }
+        memset(c, ' ', (size_t)((ce + 3) - c));
+    }
 
     size_t count = 0;
     const char *p = buf;
     while (*p) {
-        const char *pcm = strstr(p, "<pcm-device>");
-        const char *cmp = strstr(p, "<compress-device>");
+        const char *pcm_body = NULL, *cmp_body = NULL;
+        const char *pcm = find_tag_open(p, NULL, "pcm-device", &pcm_body);
+        const char *cmp = find_tag_open(p, NULL, "compress-device", &cmp_body);
         const char *start = NULL;
         const char *end_tag = NULL;
         if (pcm && (!cmp || pcm < cmp)) {
-            start = pcm + strlen("<pcm-device>");
+            start = pcm_body;
             end_tag = "</pcm-device>";
         } else if (cmp) {
-            start = cmp + strlen("<compress-device>");
+            start = cmp_body;
             end_tag = "</compress-device>";
         } else {
             break;
@@ -92,15 +137,25 @@ static size_t parse_card_defs(const char *path, uint32_t *out)
         const char *end = strstr(start, end_tag);
         if (!end)
             break;
-        const char *id_open = strstr(start, "<id>");
-        if (id_open && id_open < end) {
-            id_open += strlen("<id>");
-            while (id_open < end && isspace((unsigned char)*id_open))
-                ++id_open;
-            char *num_end = NULL;
-            unsigned long v = strtoul(id_open, &num_end, 10);
-            if (num_end > id_open && num_end < end && v <= 0xffffu)
-                add_unique(out, &count, (uint32_t)v);
+        const char *id_body = NULL;
+        if (find_tag_open(start, end, "id", &id_body)) {
+            const char *id_close = strstr(id_body, "</id>");
+            if (id_close && id_close < end) {
+                const char *id_open = id_body;
+                while (id_open < id_close && isspace((unsigned char)*id_open))
+                    ++id_open;
+                if (id_open < id_close && isdigit((unsigned char)*id_open)) {
+                    char *num_end = NULL;
+                    unsigned long v = strtoul(id_open, &num_end, 10);
+                    if (num_end > id_open && num_end <= id_close && v <= 0xffffu) {
+                        const char *tail = num_end;
+                        while (tail < id_close && isspace((unsigned char)*tail))
+                            ++tail;
+                        if (tail == id_close)
+                            add_unique(out, &count, (uint32_t)v);
+                    }
+                }
+            }
         }
         p = end + strlen(end_tag);
     }
@@ -110,6 +165,7 @@ static size_t parse_card_defs(const char *path, uint32_t *out)
 
 int main(int argc, char **argv)
 {
+    alarm(5);
     if (argc < 2 || argc > 3) {
         fprintf(stderr, "usage: agmlock <level 1..5> [encoder_miid_hex]\n");
         return 2;
@@ -156,7 +212,8 @@ int main(int argc, char **argv)
 
     void *lib = dlopen(AGM_CLIENT_LIB, RTLD_NOW);
     if (!lib) {
-        fprintf(stderr, "dlopen %s failed: %s\n", AGM_CLIENT_LIB, dlerror());
+        const char *err = dlerror();
+        fprintf(stderr, "dlopen %s failed: %s\n", AGM_CLIENT_LIB, err ? err : "unknown error");
         return 4;
     }
     agm_init_fn init = (agm_init_fn)dlsym(lib, "agm_init");
@@ -164,12 +221,16 @@ int main(int argc, char **argv)
     agm_get_buf_ts_fn get_ts = (agm_get_buf_ts_fn)dlsym(lib, "agm_get_buffer_timestamp");
     agm_sess_set_params_fn set_params = (agm_sess_set_params_fn)dlsym(lib, "agm_session_set_params");
     if (!init || !get_ts || !set_params) {
-        fprintf(stderr, "missing AGM client symbols\n");
+        fprintf(stderr, "missing AGM client symbol(s):%s%s%s\n",
+                init ? "" : " agm_init",
+                get_ts ? "" : " agm_get_buffer_timestamp",
+                set_params ? "" : " agm_session_set_params");
         dlclose(lib);
         return 4;
     }
-    if (init() != 0) {
-        fprintf(stderr, "agm_init failed\n");
+    int init_rc = init();
+    if (init_rc != 0) {
+        fprintf(stderr, "agm_init failed: rc=%d\n", init_rc);
         dlclose(lib);
         return 5;
     }

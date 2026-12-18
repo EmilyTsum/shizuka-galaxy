@@ -124,7 +124,8 @@ class QleaProfileTest {
         val parsed = QualityLockSettings.parse(s.toJson().toString())
         assertEquals(QleaPriority.HQ_96, parsed.qlea.priority)
         assertEquals(QleaQuality.AUTO6, parsed.qlea.quality)
-        assertTrue(QleaQuality.AUTO5.configText().contains("force_qhs = 5"))
+        assertTrue(QleaQuality.AUTO5.configText().contains("max_qhs = 5"))
+        assertFalse(QleaQuality.AUTO5.configText().contains("force_qhs"))
         assertFalse(QleaQuality.AUTO6.configText().contains("force_qhs"))
         assertFalse(QleaQuality.AUTO6.configText().contains("min_qhs"))
         // A lock pins the range at one level.

@@ -21,6 +21,7 @@ object SemanticDexPatcher {
         ClassPatch("Lcom/android/bluetooth/a2dp/A2dpService;", "A2dpService", ::patchA2dpService),
         ClassPatch("Lcom/android/bluetooth/le_audio/LeAudioService;", "LeAudioService", ::patchLeAudioService),
         ClassPatch("Lcom/android/bluetooth/hfp/HeadsetStateMachine;", "HeadsetStateMachine", ::patchHeadsetStateMachine),
+        ClassPatch("Lcom/android/bluetooth/btservice/AdapterServiceBinder;", "AdapterServiceBinder", ::patchAdapterServiceBinder),
     )
 
     fun patchClass(type: String, smali: String): String {
@@ -444,6 +445,43 @@ object SemanticDexPatcher {
             b.replaceRange(m2.range.first, m2.range.first, ins2)
         }
         return out
+    }
+
+    /**
+     * Blocks Google Play Services (`com.google.android.gms` / Fast Pair) from overwriting a
+     * device's user-chosen alias via `setRemoteAlias`, returning `BluetoothStatusCodes.SUCCESS`
+     * (0) early while allowing Settings and other callers through normally.
+     */
+    private fun patchAdapterServiceBinder(smali: String): String = editMethod(
+        smali,
+        "setRemoteAlias(Landroid/bluetooth/BluetoothDevice;Ljava/lang/String;Landroid/content/AttributionSource;)I",
+    ) { body ->
+        val localsRe = Regex("""(^\s*\.locals (\d+)\r?\n)""", RegexOption.MULTILINE)
+        val m = localsRe.find(body) ?: throw PatchException("AdapterServiceBinder: .locals not found in setRemoteAlias")
+        val locals = m.groupValues[2].toInt()
+        val header = if (locals < 2) m.groupValues[1].replace(".locals $locals", ".locals 2") else m.groupValues[1]
+        val insert = """
+    if-eqz p3, :s25_alias_allow
+
+    const-string v0, "com.google.android.gms"
+
+    invoke-virtual {p3}, Landroid/content/AttributionSource;->getPackageName()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :s25_alias_allow
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :s25_alias_allow
+"""
+        body.replaceRange(m.range, header + insert)
     }
 
     /** Finds `.method ... <signature>` .. `.end method` and applies [transform] to that method block. */

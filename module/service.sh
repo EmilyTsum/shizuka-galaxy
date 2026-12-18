@@ -11,7 +11,25 @@ APK=$MODDIR/shizuka.apk
 mkdir -p "$STATE"
 chmod 0700 "$STATE"
 # Some root managers start this twice; /dev is cleared at every boot.
-mkdir /dev/.shizuka_galaxy_service 2>/dev/null || exit 0
+# Recover from a stale lock left behind if the previous supervisor died
+# (e.g. during temporary-root hot-reload).
+LOCK=/dev/.shizuka_galaxy_service
+LOCK_PID=$LOCK/pid
+if ! mkdir "$LOCK" 2>/dev/null; then
+  old_pid=$(cat "$LOCK_PID" 2>/dev/null)
+  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+    exit 0
+  fi
+  rm -rf "$LOCK"
+  mkdir "$LOCK" 2>/dev/null || exit 0
+fi
+echo $$ >"$LOCK_PID"
+cleanup_lock() {
+  if [ "$(cat "$LOCK_PID" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$LOCK"
+  fi
+}
+trap cleanup_lock EXIT
 
 until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
@@ -58,6 +76,9 @@ fi
 # The helper exits with 75 when system_server restarts (a soft reboot, which
 # some temporary-root setups do at every boot); start it again then.
 (
+  sup_pid=$(sh -c 'echo $PPID')
+  echo "$sup_pid" >"$LOCK_PID"
+  trap '[ "$(cat "$LOCK_PID" 2>/dev/null)" = "$sup_pid" ] && rm -rf "$LOCK"' EXIT
   while :; do
     CLASSPATH="$APK" nsenter -t 1 -m -- app_process /system/bin \
       --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" &
@@ -71,3 +92,4 @@ fi
     until pm path android >/dev/null 2>&1; do sleep 2; done
   done
 ) </dev/null &
+echo $! >"$LOCK_PID"

@@ -65,7 +65,11 @@ data class DeviceProfile(
                 adaptiveType = types.getInt("aptx_adaptive"),
                 losslessType = types.getInt("aptx_lossless"),
                 adaptiveHq = j.getJSONObject("aptx_adaptive_specific1").getLong("hq"),
-                initRateCodes = rates.keys().asSequence().associate { it.toInt() to rates.getInt(it) },
+                initRateCodes = rates.keys().asSequence().mapNotNull { k ->
+                    val rate = k.toIntOrNull() ?: return@mapNotNull null
+                    val code = rates.intOrNull(k) ?: return@mapNotNull null
+                    rate to code
+                }.toMap(),
             )
         }
 
@@ -89,8 +93,18 @@ data class DeviceProfile(
             for (dir in dirs) {
                 val f = File(dir, "device.json")
                 if (!f.isFile) continue
-                val match = JSONObject(f.readText()).optJSONObject("match") ?: continue
-                if (match.keys().asSequence().all { property(it) == match.getString(it) }) return parse(f.readText())
+                val text = runCatching { f.readText() }.getOrNull() ?: continue
+                val json = runCatching { JSONObject(text) }.getOrNull() ?: continue
+                val match = json.optJSONObject("match") ?: continue
+                val matched = runCatching {
+                    match.keys().asSequence().all { k ->
+                        val expected = match.optStringOrNull(k) ?: return@all false
+                        property(k) == expected
+                    }
+                }.getOrDefault(false)
+                if (matched) {
+                    runCatching { parse(text) }.getOrNull()?.let { return it }
+                }
             }
             return detectGenericQcom(moduleDir, property, fileExists)
         }

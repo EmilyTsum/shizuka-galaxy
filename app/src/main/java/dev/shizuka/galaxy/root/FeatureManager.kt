@@ -11,6 +11,7 @@ import dev.shizuka.galaxy.core.Requests
 import dev.shizuka.galaxy.core.Requests.fail
 import dev.shizuka.galaxy.core.Requests.ok
 import java.io.File
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -40,6 +41,7 @@ class FeatureManager(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Requests that are not about features (e.g. "codec"), answered by the helper. */
     private val otherRequest: (JSONObject) -> JSONObject? = { null },
+    private val monoClock: () -> Long = Sys::elapsedMs,
 ) {
     companion object {
         const val DEFAULT_TRIAL_S = 180
@@ -70,19 +72,30 @@ class FeatureManager(
     private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()
     private val trialCrashes = mutableMapOf<FeatureId, Int>()
+    private val trialDeadlinesMono = mutableMapOf<FeatureId, Long>()
     /** ON features not mounted (after a boot): applied together when the user asks. */
     private val pendingApply = mutableSetOf<FeatureId>()
     /** ON features already mounted when the helper started, to check they are loaded. */
     private val toVerify = mutableSetOf<FeatureId>()
     private var applyNotified = false
-    private val startedElapsed = Sys.elapsedMs()
+    private val startedElapsed = monoClock()
 
     private fun record(id: FeatureId) = records[id] ?: FeatureRecord()
 
-    /** Turns [id] off with [note] (why, or null when the user asked). */
-    private fun setOff(id: FeatureId, note: String?) {
-        records[id] = record(id).copy(phase = Phase.OFF, mounts = emptyList(), trialDeadlineMs = 0, note = note,
+    /** Turns [id] off with [note] (why, or null when the user asked), retaining any [remainingMounts] that could not be unmounted. */
+    private fun setOff(id: FeatureId, note: String?, remainingMounts: List<FeatureMount> = emptyList()) {
+        trialDeadlinesMono.remove(id)
+        records[id] = record(id).copy(phase = Phase.OFF, mounts = remainingMounts, trialDeadlineMs = 0, note = note,
             noteMs = if (note != null) clock() else 0)
+    }
+
+    /** Clears stale QHS crash notes once controller_fw supersedes QHS. */
+    private fun clearSupersededQhsNote() {
+        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF) return
+        val qhs = record(FeatureId.QHS)
+        if (qhs.phase == Phase.OFF && qhs.note != null) {
+            records[FeatureId.QHS] = qhs.copy(note = null, noteMs = 0)
+        }
     }
 
     private fun restart(list: List<FeatureSpec>, on: Boolean) {
@@ -103,7 +116,11 @@ class FeatureManager(
             if (r.phase == Phase.OFF) continue
             if (r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }) {
                 specs[id]?.let { watchAll(it) }
-                log("${id.key}: ${r.phase.name.lowercase()} and mounted")
+                log("${id.key}: ${r.phase.name.lowercase(Locale.ROOT)} and mounted")
+                if (r.phase == Phase.TRIAL) {
+                    val remaining = (r.trialDeadlineMs - clock()).coerceAtLeast(0L)
+                    trialDeadlinesMono[id] = monoClock() + remaining
+                }
                 // Mounted before this helper started (it was restarted, e.g. by an app
                 // update): check what reads the files loaded them.
                 if (r.phase == Phase.ON && specs[id] != null) toVerify += id
@@ -127,6 +144,7 @@ class FeatureManager(
             setOff(id, note)
             log("${id.key}: $note")
         }
+        clearSupersededQhsNote()
         FeatureStore.save(records)
         refreshSupport()
     }
@@ -282,10 +300,15 @@ class FeatureManager(
     }
 
     fun tick() {
-        val now = clock()
-        checkCrashes(now)
+        val nowMono = monoClock()
+        checkCrashes(nowMono)
         for ((id, r) in records.toMap()) {
-            if (r.phase == Phase.TRIAL && now >= r.trialDeadlineMs) disable(id, "rolled back: the trial was not confirmed in time")
+            if (r.phase == Phase.TRIAL) {
+                val monoDeadline = trialDeadlinesMono.getOrPut(id) {
+                    nowMono + (r.trialDeadlineMs - clock()).coerceAtLeast(0L)
+                }
+                if (nowMono >= monoDeadline) disable(id, "rolled back: the trial was not confirmed in time")
+            }
         }
         verifyMounted()
         notifyPending()
@@ -327,7 +350,7 @@ class FeatureManager(
         applyNotified = true
     }
 
-    private fun checkCrashes(now: Long) {
+    private fun checkCrashes(nowMono: Long) {
         for ((name, w) in watched.toMap()) {
             val pid = w.watch.pid() ?: continue
             if (pid == w.pid) continue
@@ -335,14 +358,14 @@ class FeatureManager(
             val crashed = if (!w.watch.countsCrashes) true else count != null && w.crashes != null && count > w.crashes!!
             // Services restart on their own while the system comes up (a soft
             // reboot restarts the audio HAL): not crashes.
-            val booting = Sys.elapsedMs() - startedElapsed < BOOT_STABLE_MS
+            val booting = nowMono - startedElapsed < BOOT_STABLE_MS
             log("$name restarted (${w.pid} -> $pid)${if (crashed && !booting) ", counted as a crash" else if (crashed) ", during boot, not counted" else ""}")
             w.pid = pid
             w.crashes = count
             if (!crashed || booting) continue
             val times = crashTimes.getOrPut(name) { mutableListOf() }
-            times += now
-            times.removeAll { now - it > ON_CRASH_WINDOW_MS }
+            times += nowMono
+            times.removeAll { nowMono - it > ON_CRASH_WINDOW_MS }
             for ((id, r) in records.toMap()) {
                 if (specs[id]?.watches?.any { it.name == name } != true) continue
                 when (r.phase) {
@@ -385,7 +408,7 @@ class FeatureManager(
     fun enable(id: FeatureId, trialSeconds: Int): JSONObject {
         val r = record(id)
         if (id in pendingApply) return applyPending(listOf(id))
-        if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase()}")
+        if (r.phase != Phase.OFF) return ok("${id.key} is already ${r.phase.name.lowercase(Locale.ROOT)}")
         val spec = specs[id] ?: return fail("${id.key} is not available on this device")
         if (trialSeconds !in 60..900) return fail("trial time must be 60..900 seconds")
         return apply(id, spec, trialSeconds)
@@ -455,8 +478,10 @@ class FeatureManager(
         val digest = FeatureRecord.digestOf(mounts)
         val trial = digest !in record(id).confirmed
         val deadline = if (trial) clock() + trialSeconds * 1000L else 0L
+        if (trial) trialDeadlinesMono[id] = monoClock() + trialSeconds * 1000L else trialDeadlinesMono.remove(id)
         records[id] = record(id).copy(phase = if (trial) Phase.TRIAL else Phase.ON, mounts = mounts, trialDeadlineMs = deadline, note = null, noteMs = 0)
         trialCrashes.remove(id)
+        if (id == FeatureId.CONTROLLER_FW) clearSupersededQhsNote()
         save()
         refreshSupport()
         log("${id.key}: applied (${if (trial) "trial ${trialSeconds}s" else "confirmed before"}), payload ${digest.take(16)}")
@@ -577,6 +602,7 @@ class FeatureManager(
         if (revert.isNotEmpty()) resync(touched, activeMountedIds())
         runCatching { restart(revert, false) }
         mountedSpecs.forEach { runCatching { watchAll(it) } }
+        clearSupersededQhsNote()
         save()
         refreshSupport()
         val message = listOfNotNull(
@@ -600,6 +626,7 @@ class FeatureManager(
     fun confirm(id: FeatureId): JSONObject {
         val r = record(id)
         if (r.phase != Phase.TRIAL) return fail("${id.key} is not in a trial")
+        trialDeadlinesMono.remove(id)
         records[id] = r.copy(phase = Phase.ON, confirmed = r.confirmed + r.digest, trialDeadlineMs = 0, note = null, noteMs = 0)
         FeatureStore.save(records)
         log("${id.key}: confirmed, payload ${r.digest.take(16)}")
@@ -612,6 +639,12 @@ class FeatureManager(
      * the user's choice; [done] is the user-facing verb ("turned off").
      */
     fun disable(id: FeatureId, note: String?, done: String = "turned off"): JSONObject {
+        if (id == FeatureId.CONTROLLER_FW && isFeatureEnabled(FeatureId.QLEA)) {
+            if (note == null) {
+                return fail("controller_fw cannot be turned off while qlea is on: turn qlea off first")
+            }
+            disable(FeatureId.QLEA, "turned off: controller_fw was disabled")
+        }
         val r = record(id)
         val spec = specs[id]
         val exclusiveMounts = exclusive(id, r.mounts)
@@ -621,7 +654,10 @@ class FeatureManager(
         toVerify.remove(id)
         val errors = mutableListOf<String>()
         unmountAll(exclusiveMounts, errors)
-        setOff(id, note)
+        val stillMounted = exclusiveMounts.filter { m ->
+            m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true }
+        }
+        setOff(id, note, stillMounted)
         val remaining = activeMountedIds()
         resync(sharedMounts.map { it.target }, remaining, errors)
         // Not mounted (waiting to be applied): nothing to restart.
@@ -639,7 +675,12 @@ class FeatureManager(
             // The file the remaining contributors share, or stock.
             check(m, remaining.firstNotNullOfOrNull { o -> record(o).mounts.firstOrNull { it.target == m.target }?.payloadSha256 } ?: m.stockSha256)
         }
-        if (errors.isNotEmpty()) setOff(id, listOfNotNull(note, "problems: ${errors.joinToString("; ")}").joinToString("; "))
+        if (errors.isNotEmpty()) {
+            val retained = exclusiveMounts.filter { m ->
+                m.namespaces.any { ns -> nsPid(ns)?.let { Sys.mountedIn(it, m.target) } == true }
+            }
+            setOff(id, listOfNotNull(note, "problems: ${errors.joinToString("; ")}").joinToString("; "), retained)
+        }
         trialCrashes.remove(id)
         save()
         refreshSupport()
@@ -650,14 +691,19 @@ class FeatureManager(
     }
 
     fun statusJson(): JSONObject = JSONObject().apply {
-        val now = clock()
+        val nowWall = clock()
+        val nowMono = monoClock()
         for (id in FeatureId.entries) {
             val r = record(id)
+            val remainingS = if (r.phase == Phase.TRIAL) {
+                val remMs = trialDeadlinesMono[id]?.let { it - nowMono } ?: (r.trialDeadlineMs - nowWall)
+                remMs.coerceAtLeast(0L) / 1000L
+            } else null
             put(id.key, JSONObject()
-                .put("phase", r.phase.name.lowercase())
+                .put("phase", r.phase.name.lowercase(Locale.ROOT))
                 .put("available", specs.containsKey(id) && (unsupported[id] == null || r.phase != Phase.OFF))
                 .put("unsupported_reason", if (specs.containsKey(id)) unsupported[id] ?: JSONObject.NULL else "not available for this device")
-                .put("trial_remaining_s", if (r.phase == Phase.TRIAL) ((r.trialDeadlineMs - now).coerceAtLeast(0) / 1000) else JSONObject.NULL)
+                .put("trial_remaining_s", remainingS ?: JSONObject.NULL)
                 .put("payload", if (r.phase == Phase.OFF) JSONObject.NULL else r.digest.take(16))
                 .put("pending_apply", id in pendingApply)
                 .put("confirmed_before", r.confirmed.isNotEmpty())

@@ -3,6 +3,7 @@ package dev.shizuka.galaxy.ui
 
 import android.content.Context
 import dev.shizuka.galaxy.R
+import java.util.Locale
 
 /** Shared display formatting for Bluetooth A2DP codecs and sample rates. */
 internal object CodecLabels {
@@ -31,5 +32,5 @@ internal object CodecLabels {
     }
 
     fun khz(rateHz: Int): String =
-        if (rateHz % 1000 == 0) "${rateHz / 1000}" else "%.1f".format(rateHz / 1000.0)
+        if (rateHz % 1000 == 0) "${rateHz / 1000}" else "%.1f".format(Locale.ROOT, rateHz / 1000.0)
 }

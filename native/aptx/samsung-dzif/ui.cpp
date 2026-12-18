@@ -112,6 +112,8 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
         }
     if (!found) {
         auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
+        if (!meta[0])
+            return result;
         jobjectArray extended = env->NewObjectArray(length + 2, (jclass)meta[0], nullptr);
         if (!extended)
             return result;
@@ -121,19 +123,25 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
             env->DeleteLocalRef(item);
         }
         jobject type = named_type(env, s25::kPrivateAdaptive);
-        if (!type)
+        if (!type) {
+            env->DeleteLocalRef(extended);
             return result;
+        }
         env->SetObjectArrayElement(extended, length, type);
         env->DeleteLocalRef(type);
         type = named_type(env, s25::kPublicLossless);
-        if (!type)
+        if (!type) {
+            env->DeleteLocalRef(extended);
             return result;
+        }
         env->SetObjectArrayElement(extended, length + 1, type);
         env->DeleteLocalRef(type);
         env->DeleteLocalRef(result);
         result = extended;
     } else {
         auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
+        if (!meta[0])
+            return result;
         jobjectArray extended = env->NewObjectArray(length + 1, (jclass)meta[0], nullptr);
         if (!extended)
             return result;
@@ -143,8 +151,10 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
             env->DeleteLocalRef(item);
         }
         jobject type = named_type(env, s25::kPublicLossless);
-        if (!type)
+        if (!type) {
+            env->DeleteLocalRef(extended);
             return result;
+        }
         env->SetObjectArrayElement(extended, length, type);
         env->DeleteLocalRef(type);
         env->DeleteLocalRef(result);
@@ -153,6 +163,8 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
     if (found_ll)
         return result;
     auto *llmeta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
+    if (!llmeta[0])
+        return result;
     jsize llcount = env->GetArrayLength(result);
     jobjectArray with_ll = env->NewObjectArray(llcount + 1, (jclass)llmeta[0], nullptr);
     if (!with_ll)
@@ -163,8 +175,10 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
         env->DeleteLocalRef(item);
     }
     jobject lltype = named_type(env, s25::ll::kPublicIndex);
-    if (!lltype)
+    if (!lltype) {
+        env->DeleteLocalRef(with_ll);
         return result;
+    }
     env->SetObjectArrayElement(with_ll, llcount, lltype);
     env->DeleteLocalRef(lltype);
     env->DeleteLocalRef(result);

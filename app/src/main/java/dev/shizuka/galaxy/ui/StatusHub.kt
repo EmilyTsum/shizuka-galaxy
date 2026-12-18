@@ -23,10 +23,15 @@ internal class Now(s: JSONObject) {
     /** The active LE Audio device, when no A2DP device is active. */
     val leDev: JSONObject? = qlea?.optJSONObject("le_device")?.takeIf { dev == null }
     val link: JSONObject? = h?.optJSONObject("link")
+    val linkError: String? = h?.stringOrNull("link_error")
+    val transportSwitch: JSONObject? = h?.optJSONObject("transport_switch")
+    val codecSwitch: JSONObject? = h?.optJSONObject("codec_switch")
+    val codecSettling: Boolean = codecSwitch?.optBoolean("settling") == true
+    val recovering: Boolean = h?.optBoolean("recovering") == true
     fun feature(key: String): JSONObject? = h?.optJSONObject("features")?.optJSONObject(key)
-    fun phase(key: String): String = feature(key)?.optString("phase") ?: "off"
+    fun phase(key: String): String = feature(key)?.stringOrNull("phase") ?: "off"
     /** aptX Adaptive LE is on and applied, so its LE settings matter. */
-    val qleaOn = feature("qlea")?.let { it.optString("phase") != "off" && !it.optBoolean("pending_apply") } == true
+    val qleaOn = feature("qlea")?.let { it.stringOrNull("phase") != "off" && !it.optBoolean("pending_apply") } == true
     val lePriority: String = qlea?.stringOrNull("priority") ?: "48k"
     val leGameMode: Boolean = qleaOn && lePriority == "lc3_ll"
     val leUsesAptx: Boolean = qleaOn && (lePriority == "48k" || lePriority == "96k")
@@ -35,7 +40,7 @@ internal class Now(s: JSONObject) {
     val name: String? = (dev ?: leDev)?.let { it.stringOrNull("name") ?: it.stringOrNull("address") }
     val address: String? = (dev ?: leDev)?.stringOrNull("address")
     /** The Classic lock level the open graph holds, or 0 when none holds. */
-    val lockHeld: Int = h?.optJSONObject("quality_lock")?.takeIf { it.optString("graph") == "ok" }?.optInt("level") ?: 0
+    val lockHeld: Int = h?.optJSONObject("quality_lock")?.takeIf { it.stringOrNull("graph") == "ok" }?.optInt("level") ?: 0
 }
 
 /**
@@ -71,19 +76,41 @@ internal object StatusHub {
     val leBusy get() = busy.any { it.startsWith("le-") }
     /** Last non-game LE Audio priority ("48k" or "96k"), restored when Game mode is turned off. */
     var lastNonGameLePriority: String = "48k"
+    private var prefsLoaded = false
+
+    private fun ensurePrefsLoaded() {
+        if (prefsLoaded || !::app.isInitialized) return
+        prefsLoaded = true
+        val saved = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_LE_PRIORITY, null)
+        if (saved == "48k" || saved == "96k") lastNonGameLePriority = saved
+    }
 
     /** Remembers [priority] when it is an aptX LE format, so turning Game mode off restores it. */
     fun rememberLeFormat(priority: String) {
-        if (priority == "48k" || priority == "96k") lastNonGameLePriority = priority
+        if (priority != "48k" && priority != "96k") return
+        if (lastNonGameLePriority != priority) {
+            lastNonGameLePriority = priority
+            if (::app.isInitialized) {
+                app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LAST_LE_PRIORITY, priority)
+                    .apply()
+            }
+        }
     }
 
     /** Switches LE Audio Game mode (LC3 7.5 ms low latency) on or off; returns true if a request was sent. */
-    fun toggleLeGameMode(enabled: Boolean): Boolean {
+    fun toggleLeGameMode(enabled: Boolean, onError: (() -> Unit)? = null): Boolean {
+        ensurePrefsLoaded()
         val current = last?.lePriority ?: "48k"
         rememberLeFormat(current)
         val next = if (enabled) "lc3_ll" else lastNonGameLePriority
         if (next == current) return false
-        request(Busy.LE_PRIORITY, "qlea", "priority", next) { null }
+        request(Busy.LE_PRIORITY, "qlea", "priority", next, onError = onError) {
+            refresh()
+            null
+        }
         return true
     }
 
@@ -100,6 +127,7 @@ internal object StatusHub {
 
     fun subscribe(context: Context, l: Listener) {
         app = context.applicationContext
+        ensurePrefsLoaded()
         listeners += l
         main.removeCallbacks(stopWatch)
         startWatch()
@@ -136,7 +164,12 @@ internal object StatusHub {
      * Runs a CLI request (it may restart Bluetooth and take a while) with [key]
      * marked busy, then shows [done]'s message, or the helper's reason on failure.
      */
-    fun request(key: String, vararg args: String, done: (JSONObject) -> String?) {
+    fun request(
+        key: String,
+        vararg args: String,
+        onError: (() -> Unit)? = null,
+        done: (JSONObject) -> String?,
+    ) {
         busy += key
         redraw()
         io.execute {
@@ -144,6 +177,7 @@ internal object StatusHub {
             main.post {
                 busy -= key
                 val message = answer.fold(done) {
+                    onError?.invoke()
                     app.getString(R.string.request_failed, FeatureLabels.humanize(app, it.message ?: it.toString()))
                 }
                 message?.let { Toasts.show(app, it) }
@@ -158,9 +192,9 @@ internal object StatusHub {
 
     /** A codec switch that Android did not apply is reported once, on whichever screen is open. */
     private fun reportFailedSwitch(n: Now) {
-        val sw = n.h?.optJSONObject("codec_switch") ?: return
+        val sw = n.codecSwitch ?: return
         val at = sw.optLong("requested_ms")
-        if (sw.optString("state") != "failed" || at == reportedSwitch || System.currentTimeMillis() - at > 60_000) return
+        if (sw.stringOrNull("state") != "failed" || at == reportedSwitch || System.currentTimeMillis() - at > 60_000) return
         reportedSwitch = at
         Toasts.show(app, app.getString(R.string.mode_switch_failed, A2dpCodecs.targetLabel(app, sw)))
     }
@@ -174,7 +208,7 @@ internal object StatusHub {
             try {
                 p = RootShell.start("--json", "status", "--observe", "--watch")
                 watchProcess = p
-                p.outputStream.close()
+                // Keep p.outputStream open so CliMain.watchStatus() stays alive until stopWatchNow() closes it.
                 p.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         if (watchThread !== Thread.currentThread()) break
@@ -187,7 +221,9 @@ internal object StatusHub {
             } catch (_: Throwable) {
                 // Handled below if still active.
             } finally {
-                p?.destroy()
+                runCatching { p?.outputStream?.close() }
+                runCatching { p?.inputStream?.close() }
+                p?.destroyForcibly()
                 if (watchProcess === p) watchProcess = null
                 if (watchThread === Thread.currentThread()) {
                     watchThread = null
@@ -207,8 +243,14 @@ internal object StatusHub {
         val p = watchProcess
         watchProcess = null
         watchThread = null
-        p?.destroy()
+        if (p != null) {
+            runCatching { p.outputStream.close() }
+            runCatching { p.inputStream.close() }
+            p.destroyForcibly()
+        }
     }
 
     private const val POLL_MS = 2000L
+    private const val PREFS_NAME = "shizuka_ui"
+    private const val KEY_LAST_LE_PRIORITY = "last_non_game_le_priority"
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.ui
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Xml
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -37,8 +39,10 @@ internal class QualityFragment : ShizukaFragment() {
 
     private lateinit var emptyCategory: PreferenceCategory
 
+    private val main = Handler(Looper.getMainLooper())
     private var lockSettings = JSONObject()
     private var lockAddress: String? = null
+    private var lockGen = 0
     /** The Classic lock mode of what plays now ("hq96", "hq48", "lossless"), marked on its slider. */
     private var lockModeNow: String? = null
 
@@ -105,7 +109,7 @@ internal class QualityFragment : ShizukaFragment() {
         lockStateRow.isVisible = n.dev != null
         lockStateRow.summary = listOfNotNull(text.classicLock(n), text.lockCounts(n)?.takeIf { n.phase("quality_lock") != "off" })
             .joinToString("\n")
-        if (a2dpCategory.isVisible) showLevels(n, lockFeature?.optString("phase") == "off")
+        if (a2dpCategory.isVisible) showLevels(n, lockFeature?.stringOrNull("phase") == "off")
         if (leCategory.isVisible) showLe(n)
     }
 
@@ -133,10 +137,11 @@ internal class QualityFragment : ShizukaFragment() {
     }
 
     private fun loadLevels() {
+        val gen = ++lockGen
         StatusHub.background {
             val settings = runCatching { RootShell.shizukaJson("lock") }.getOrNull() ?: return@background
-            view?.post {
-                if (!isAdded) return@post
+            main.post {
+                if (gen != lockGen || !isAdded) return@post
                 lockSettings = settings.optJSONObject("quality_lock") ?: JSONObject()
                 lockAddress = null // re-apply slider positions on the next frame
                 StatusHub.redraw()
@@ -146,14 +151,40 @@ internal class QualityFragment : ShizukaFragment() {
 
     private fun setLevel(mode: String, level: Int) {
         val address = lockAddress ?: return
+        val gen = ++lockGen
+        val normKey = address.uppercase()
+        val prevLevel = lockSettings.optJSONObject(normKey)?.optInt(mode, 0) ?: 0
         levels[mode]?.summary = levelText(mode, level)
         val app = requireContext().applicationContext
         StatusHub.background {
-            val ok = runCatching { RootShell.shizukaJson("lock", address, mode, level.toString()) }.isSuccess
-            val saved = runCatching { RootShell.shizukaJson("lock") }.getOrNull()
-            view?.post {
-                saved?.let { lockSettings = it.optJSONObject("quality_lock") ?: JSONObject() }
-                if (!ok) Toasts.show(app, R.string.level_failed)
+            val result = runCatching { RootShell.shizukaJson("lock", address, mode, level.toString()) }
+            main.post {
+                val answer = result.getOrNull()
+                if (answer != null) {
+                    val savedAll = answer.optJSONObject("quality_lock")
+                    if (savedAll != null) {
+                        lockSettings = savedAll
+                    } else {
+                        val respAddr = (answer.stringOrNull("address") ?: normKey).uppercase()
+                        val respMode = answer.stringOrNull("mode") ?: mode
+                        val respLevel = answer.optInt("level", level)
+                        val perDev = lockSettings.optJSONObject(respAddr)
+                            ?: JSONObject().also { lockSettings.put(respAddr, it) }
+                        if (respLevel == 0) perDev.remove(respMode) else perDev.put(respMode, respLevel)
+                    }
+                    if (gen == lockGen && isAdded) {
+                        val applied = lockSettings.optJSONObject(normKey)?.optInt(mode, level) ?: level
+                        levels[mode]?.summary = levelText(mode, applied)
+                    }
+                } else {
+                    Toasts.show(app, R.string.level_failed)
+                    if (gen == lockGen && isAdded) {
+                        levels[mode]?.let { bar ->
+                            bar.value = prevLevel
+                            bar.summary = levelText(mode, prevLevel)
+                        }
+                    }
+                }
             }
         }
     }
@@ -191,7 +222,7 @@ internal class QualityFragment : ShizukaFragment() {
         if (key == now?.qlea?.stringOrNull("quality")) return
         val app = requireContext().applicationContext
         StatusHub.request(Busy.LE_QUALITY, "qlea", "quality", key) { answer ->
-            app.getString(if (answer.optString("message").contains("applied now")) R.string.le_quality_applied else R.string.le_quality_next)
+            app.getString(if (answer.stringOrNull("message")?.contains("applied now") == true) R.string.le_quality_applied else R.string.le_quality_next)
         }
     }
 }

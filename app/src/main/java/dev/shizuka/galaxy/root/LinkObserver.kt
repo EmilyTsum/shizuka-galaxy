@@ -5,6 +5,7 @@ import android.system.Os
 import dev.shizuka.galaxy.core.LinkStats
 import dev.shizuka.galaxy.core.Paths
 import java.io.File
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
@@ -26,6 +27,7 @@ class LinkObserver(
     private val reader = File(moduleDir, "native/dsplog")
     private val stats = LinkStats()
     private val lock = Any()
+    private val procLock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var rssiThread: Thread? = null
@@ -33,6 +35,8 @@ class LinkObserver(
     @Volatile private var backgroundWanted = false
     @Volatile private var streaming = false
     @Volatile private var appObservingCached = false
+    @Volatile var lastError: String? = null
+        private set
     private var retryAt = 0L
     private var lastLoggedMode: String? = null
 
@@ -97,7 +101,12 @@ class LinkObserver(
     fun controllerRssiDbm(): Int? = synchronized(lock) { stats.latestControllerRssi(monotonicS()) }
 
     private fun start() {
-        if (!reader.isFile) { retryAt = Long.MAX_VALUE; log("link: ${reader.path} is missing"); return }
+        if (!reader.isFile) {
+            retryAt = Long.MAX_VALUE
+            lastError = "${reader.path} is missing"
+            log("link: ${reader.path} is missing")
+            return
+        }
         thread = Thread({ run() }, "link-observer").apply { isDaemon = true; start() }
     }
 
@@ -113,8 +122,18 @@ class LinkObserver(
     }
 
     private fun stop() {
-        process?.destroy()
         thread = null
+        val p = synchronized(procLock) { process }
+        if (p != null) {
+            p.destroy()
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                p.destroyForcibly()
+                runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+            }
+            synchronized(procLock) {
+                if (process === p) process = null
+            }
+        }
         stopRssi()
         synchronized(lock) { stats.clearHistory() }
     }
@@ -141,15 +160,29 @@ class LinkObserver(
 
     private fun run() {
         val started = System.currentTimeMillis()
+        var proc: Process? = null
         try {
             ensureWatched()
             if (thread !== Thread.currentThread()) return // stopped meanwhile
             val p = ProcessBuilder(reader.path, RUN_SECONDS.toString()).redirectErrorStream(false).start()
-            process = p
+            val keep = synchronized(procLock) {
+                if (thread !== Thread.currentThread()) {
+                    false
+                } else {
+                    process = p
+                    true
+                }
+            }
+            if (!keep) {
+                p.destroy()
+                return
+            }
+            proc = p
             p.outputStream.close()
             p.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     if (thread !== Thread.currentThread()) { p.destroy(); break }
+                    if (lastError != null) lastError = null
                     val transition = synchronized(lock) {
                         stats.feed(line)
                         modeTag()
@@ -162,16 +195,26 @@ class LinkObserver(
             }
             val code = p.waitFor()
             val err = p.errorStream.bufferedReader().readText().trim()
-            if (code != 0 && code != 143) log("link: dsplog exited with $code${if (err.isEmpty()) "" else ": $err"}")
+            if (code == 0) {
+                lastError = null
+            } else if (code != 143) {
+                val detail = "dsplog exited with $code${if (err.isEmpty()) "" else ": $err"}"
+                if (thread === Thread.currentThread()) lastError = detail
+                log("link: $detail")
+            }
             // A quick failure is retried later, a finished run right away.
             if (code != 0 && System.currentTimeMillis() - started < 10_000) retryAt = System.currentTimeMillis() + RETRY_MS
         } catch (t: Throwable) {
             if (thread === Thread.currentThread()) {
-                log("link: observer failed: ${t.message}")
+                val detail = "observer failed: ${t.message}"
+                lastError = detail
+                log("link: $detail")
                 retryAt = System.currentTimeMillis() + RETRY_MS
             }
         } finally {
-            process = null
+            synchronized(procLock) {
+                if (proc != null && process === proc) process = null
+            }
         }
     }
 

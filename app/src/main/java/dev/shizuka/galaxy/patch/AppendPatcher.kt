@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Locale
 
 /** One byte replacement inside a stock library, checked against the stock bytes first. */
 class ByteEdit(val what: String, val vaddr: Long, val before: ByteArray, val after: ByteArray) {
@@ -45,7 +46,7 @@ object AppendPatcher {
     class Result(val bytes: ByteArray, val sha256: String, val tested: Boolean)
 
     fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     fun patch(
         stock: ByteArray,
@@ -68,9 +69,14 @@ object AppendPatcher {
         require(pl.sections.none { (it.type == Elf64.SHT_RELA || it.type == Elf64.SHT_REL) && it.size > 0 }) {
             "payload has relocations"
         }
+        require(metadataVa % PAGE == 0L) { "metadata page address 0x${metadataVa.toString(16)} is not 16 KB aligned" }
+        require(old.phdrs.count { it.type == Elf64.PT_PHDR } == 1) { "stock needs one PT_PHDR" }
         val segs = pl.phdrs.filter { it.type == Elf64.PT_LOAD && it.memsz > 0 }
         require(segs.isNotEmpty() && segs.all { it.flags and 3 != 3 && it.vaddr > metadataVa + PAGE }) {
             "payload segments must be above the metadata page and not W+X"
+        }
+        require(segs.all { it.vaddr % PAGE == 0L }) {
+            "payload segments must be 16 KB aligned"
         }
         val stockEnd = old.phdrs.filter { it.type == Elf64.PT_LOAD }.maxOf { it.vaddr + it.memsz }
         require(metadataVa >= stockEnd) { "metadata page overlaps the stock image" }

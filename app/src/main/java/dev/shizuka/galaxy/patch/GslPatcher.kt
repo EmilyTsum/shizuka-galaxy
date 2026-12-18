@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Device constants for one libar-gsl.so build (profiled or dynamically analyzed by [GslAnalyzer]). */
 data class GslProfile(
@@ -57,7 +58,7 @@ object GslPatcher {
     class Result(val bytes: ByteArray, val report: Report)
 
     fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     fun patch(stock: ByteArray, payload: ByteArray, profile: GslProfile): Result {
         val stockSha = sha256(stock)
@@ -112,9 +113,11 @@ object GslPatcher {
         extra += longArrayOf(addName(".shizuka.phdr").toLong(), 1, 2, metaRva, metaOff, tableSize, 0, 0, 8, 0)
         segs.forEachIndexed { i, s ->
             val flags = (if (s.flags and 2 != 0) 1L else 0L) or 2L or (if (s.flags and 1 != 0) 4L else 0L)
+            val isProgbits = s.filesz > 0
             extra += longArrayOf(
                 addName(if (i == 0) ".shizuka.text" else ".shizuka.data").toLong(),
-                if (s.filesz > 0) 1 else 8, flags, s.vaddr + delta, segOffsets[i], s.memsz, 0, 0, 64, 0,
+                if (isProgbits) 1 else 8, flags, s.vaddr + delta, segOffsets[i],
+                if (isProgbits) s.filesz else s.memsz, 0, 0, 64, 0,
             )
         }
         out.padTo(align(out.size.toLong(), 8))
@@ -238,8 +241,8 @@ object GslPatcher {
         require(loads.all { it.filesz <= it.memsz && it.offset + it.filesz <= raw.size }) { "segment out of file" }
         val ranges = loads.map { it.vaddr / PAGE * PAGE to align(it.vaddr + it.memsz, PAGE) }.sortedBy { it.first }
         require(ranges.zipWithNext().all { (a, b) -> a.second <= b.first }) { "overlapping segments" }
-        val oldDyn = old.section(".dynamic")!!
-        val newDyn = new.section(".dynamic")!!
+        val oldDyn = old.section(".dynamic") ?: throw PatchException("stock has no .dynamic section")
+        val newDyn = new.section(".dynamic") ?: throw PatchException("patched ELF has no .dynamic section")
         require(old.sectionData(oldDyn).contentEquals(new.sectionData(newDyn))) { "dynamic section changed" }
     }
 

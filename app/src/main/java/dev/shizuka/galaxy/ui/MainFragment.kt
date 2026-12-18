@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.ui
 
+import android.app.NotificationManager
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -34,6 +36,10 @@ internal class MainFragment : ShizukaFragment() {
     private lateinit var featuresRow: Preference
     private lateinit var notifySwitch: SwitchPreferenceCompat
     private lateinit var moduleRow: Preference
+    private var pendingGameMode: Boolean? = null
+    private var pendingGameModeUntil = 0L
+    private var pendingNotify: Boolean? = null
+    private var pendingNotifyUntil = 0L
 
     override fun build() {
         text = StatusText(requireContext())
@@ -92,11 +98,15 @@ internal class MainFragment : ShizukaFragment() {
             StatusHub.rememberLeFormat(n.lePriority)
             val working = Busy.LE_PRIORITY in busy
             gameModeSwitch.isEnabled = n.running && !StatusHub.leBusy
-            if (!working) gameModeSwitch.isChecked = n.leGameMode
+            val nowMs = SystemClock.elapsedRealtime()
+            if (pendingGameMode != null && (n.leGameMode == pendingGameMode || (!working && nowMs >= pendingGameModeUntil))) {
+                pendingGameMode = null
+            }
+            if (!working) gameModeSwitch.isChecked = pendingGameMode ?: n.leGameMode
             gameModeSwitch.setSummary(if (working) R.string.le_codec_working else R.string.game_mode_summary)
         }
         if (n.connected) {
-            val sw = n.h?.optJSONObject("codec_switch")?.takeIf { it.optString("state") == "pending" }
+            val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
             codecRow.summary = when {
                 sw != null -> getString(R.string.mode_switching_to, A2dpCodecs.targetLabel(requireContext(), sw))
                 Busy.CODEC in busy || StatusHub.leBusy -> getString(R.string.mode_switching)
@@ -113,8 +123,14 @@ internal class MainFragment : ShizukaFragment() {
         featuresRow.summary = featuresText(n)
         moduleRow.summary = getString(if (n.running) R.string.helper_running else R.string.helper_stopped,
             n.moduleVersion ?: getString(R.string.status_not_installed))
-        notifySwitch.isEnabled = n.running && Busy.NOTIFY !in busy
-        if (Busy.NOTIFY !in busy) notifySwitch.isChecked = n.h?.optBoolean("status_notification") == true
+        val notifyBusy = Busy.NOTIFY in busy
+        notifySwitch.isEnabled = n.running && !notifyBusy
+        val actualNotify = n.h?.optBoolean("status_notification") == true
+        val nowMs = SystemClock.elapsedRealtime()
+        if (pendingNotify != null && (actualNotify == pendingNotify || (!notifyBusy && nowMs >= pendingNotifyUntil))) {
+            pendingNotify = null
+        }
+        if (!notifyBusy) notifySwitch.isChecked = pendingNotify ?: actualNotify
     }
 
     /** How many features are on, and any that wait on the user. */
@@ -130,11 +146,40 @@ internal class MainFragment : ShizukaFragment() {
     }
 
     private fun setGameMode(enabled: Boolean) {
-        if (StatusHub.toggleLeGameMode(enabled)) gameModeSwitch.isChecked = enabled
+        pendingGameMode = enabled
+        pendingGameModeUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
+        if (StatusHub.toggleLeGameMode(enabled, onError = { pendingGameMode = null })) {
+            gameModeSwitch.isChecked = enabled
+        } else {
+            pendingGameMode = null
+        }
     }
 
     private fun setStatusNotification(enabled: Boolean) {
+        if (enabled) {
+            val nm = requireContext().getSystemService(NotificationManager::class.java)
+            if (!nm.areNotificationsEnabled()) {
+                notifySwitch.isChecked = false
+                Toasts.show(requireContext(), R.string.status_notify_disabled)
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, requireContext().packageName),
+                    )
+                }
+                return
+            }
+        }
+        pendingNotify = enabled
+        pendingNotifyUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
         notifySwitch.isChecked = enabled
-        StatusHub.request(Busy.NOTIFY, "notify", if (enabled) "on" else "off") { null }
+        StatusHub.request(Busy.NOTIFY, "notify", if (enabled) "on" else "off", onError = { pendingNotify = null }) {
+            StatusHub.refresh()
+            null
+        }
+    }
+
+    companion object {
+        private const val OPTIMISTIC_HOLD_MS = 5000L
     }
 }

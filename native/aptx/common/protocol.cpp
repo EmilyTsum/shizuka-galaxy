@@ -69,11 +69,32 @@ bool selection_valid(const uint8_t *p, size_t n) {
 }
 struct Peer {
     uint8_t cie[43];
+    uint64_t seq;
     uint8_t selection;
     uint8_t used;
 };
 static Peer peers[64];
 static uint8_t peers_lock;
+static uint64_t peers_seq;
+struct PeersLock {
+    PeersLock() {
+        while (__atomic_test_and_set(&peers_lock, __ATOMIC_ACQUIRE)) {
+        }
+    }
+    ~PeersLock() { __atomic_clear(&peers_lock, __ATOMIC_RELEASE); }
+};
+static bool copy_peer(uint8_t slot, uint8_t *cie_out, uint8_t *selection_out) {
+    if (slot >= 64)
+        return false;
+    PeersLock guard;
+    if (!peers[slot].used)
+        return false;
+    if (cie_out)
+        copy(cie_out, peers[slot].cie, 43);
+    if (selection_out)
+        *selection_out = peers[slot].selection;
+    return true;
+}
 static uint32_t features(const uint8_t *c) {
     return uint32_t(c[19]) | (uint32_t(c[20]) << 8) | (uint32_t(c[21]) << 16) |
            (uint32_t(c[22]) << 24);
@@ -87,45 +108,51 @@ static unsigned raw_caps(const uint8_t *c) {
     return r;
 }
 unsigned proxy_caps(uint8_t slot) {
-    return slot < 64 && __atomic_load_n(&peers[slot].used, __ATOMIC_ACQUIRE)
-               ? raw_caps(peers[slot].cie)
-               : 0;
+    uint8_t cie[43];
+    return copy_peer(slot, cie, nullptr) ? raw_caps(cie) : 0;
 }
 bool proxy_is_selection(uint8_t slot) {
-    return slot < 64 && __atomic_load_n(&peers[slot].used, __ATOMIC_ACQUIRE) &&
-           peers[slot].selection;
+    uint8_t sel = 0;
+    return copy_peer(slot, nullptr, &sel) && sel;
 }
 bool proxy_r22(uint8_t slot) {
-    return slot < 64 && __atomic_load_n(&peers[slot].used, __ATOMIC_ACQUIRE) &&
-           peers[slot].cie[18] == 1 && (features(peers[slot].cie) & 0x80);
+    uint8_t cie[43];
+    return copy_peer(slot, cie, nullptr) && cie[18] == 1 && (features(cie) & 0x80);
 }
 static int peer_slot(const uint8_t *c, bool selection) {
-    while (__atomic_test_and_set(&peers_lock, __ATOMIC_ACQUIRE)) {
-    }
+    PeersLock guard;
     int available = -1, found = -1;
+    int oldest_sel = -1, oldest_any = -1;
     for (unsigned i = 0; i < 64; i++) {
         if (!peers[i].used) {
             if (available < 0)
                 available = i;
             continue;
         }
+        if (oldest_any < 0 || peers[i].seq < peers[oldest_any].seq)
+            oldest_any = i;
+        if (peers[i].selection && (oldest_sel < 0 || peers[i].seq < peers[oldest_sel].seq))
+            oldest_sel = i;
         if (peers[i].selection != selection)
             continue;
         unsigned j = 0;
         for (; j < 43 && peers[i].cie[j] == c[j]; j++) {
         }
         if (j == 43) {
+            peers[i].seq = ++peers_seq;
             found = i;
             break;
         }
     }
-    if (found < 0 && available >= 0) {
-        found = available;
-        copy(peers[found].cie, c, 43);
-        peers[found].selection = selection;
-        __atomic_store_n(&peers[found].used, 1, __ATOMIC_RELEASE);
+    if (found < 0) {
+        found = available >= 0 ? available : oldest_sel >= 0 ? oldest_sel : oldest_any;
+        if (found >= 0) {
+            copy(peers[found].cie, c, 43);
+            peers[found].seq = ++peers_seq;
+            peers[found].selection = selection;
+            __atomic_store_n(&peers[found].used, 1, __ATOMIC_RELEASE);
+        }
     }
-    __atomic_clear(&peers_lock, __ATOMIC_RELEASE);
     return found;
 }
 bool proxy_choose(uint8_t slot, int rate, int mode, uint8_t *flags) {
@@ -161,7 +188,7 @@ bool negotiated_stream_valid(const uint8_t *s) {
         return (high == 0 || high == 0x80) && low <= 3;
     return (high == 0 || high == 0x80) && low == 0;
 }
-static void wire(uint8_t *dst, bool config) {
+static void wire(uint8_t *dst, bool config, const uint8_t *peer = nullptr) {
     for (size_t i = 0; i < 43; i++)
         dst[i] = 0;
     dst[0] = 42;
@@ -178,21 +205,26 @@ static void wire(uint8_t *dst, bool config) {
     dst[12] = 0x64;
     dst[13] = 0x64;
     dst[14] = 0x64;
-    dst[15] = 255;
-    dst[16] = 255;
+    if (peer && peer[15] && peer[16]) {
+        dst[15] = peer[15];
+        dst[16] = peer[16];
+    } else {
+        dst[15] = 255;
+        dst[16] = 255;
+    }
     for (unsigned i = 0; i < 11; i++)
         dst[18 + i] = kStream[i];
     if (!config && kR2)
         dst[19] = kR2 == 3 ? 0x17 : kR2 == 2 ? 3 : 0;
 }
 bool proxy_selection(const uint8_t *p, uint8_t *out) {
-    if (!proxy_codec(p) || !out || !proxy_caps(p[12]))
+    uint8_t cap[43];
+    if (!proxy_codec(p) || !out || !copy_peer(p[12], cap, nullptr) || !raw_caps(cap))
         return false;
     uint8_t flags;
     if (!proxy_choose(p[12], flags_rate(p[13]), flags_mode(p[13]), &flags) || flags != p[13])
         return false;
-    const uint8_t *cap = peers[p[12]].cie;
-    wire(out, true);
+    wire(out, true, cap);
     out[9] = flags_rate(flags) == 96000 ? 0xa0 : flags_rate(flags) == 44100 ? 0x40 : 0x10;
     out[10] = (cap[10] & 8) ? 8 : (cap[10] & 2) ? 2 : 8;
     if (!kR2 || cap[18] == 0) {
@@ -296,7 +328,7 @@ static Result translate(const uint8_t *in, size_t n, uint8_t *out, size_t cap, u
                 copy(proxy + 1, in + p + 2, 13);
                 proxy_selection(proxy, c);
             } else
-                wire(c, false);
+                wire(c, false, state->peer_seen ? state->peer : nullptr);
             out[q++] = 7;
             out[q++] = 42;
             copy(out + q, c + 1, 42);

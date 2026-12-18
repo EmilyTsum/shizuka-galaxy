@@ -9,11 +9,13 @@ namespace s25::ll {
 static uintptr_t base() { return (uintptr_t)&s25_anchor - 0x2000000; }
 struct Peer {
     uint8_t cie[20];
+    uint64_t seq;
     uint8_t size;
     bool selection, used;
 };
 static Peer peers[64];
 static uint8_t pool_lock;
+static uint64_t pool_seq;
 static uintptr_t table[13];
 static uint8_t table_lock;
 static Plan selected;
@@ -27,45 +29,68 @@ struct Lock {
     }
     ~Lock() { __atomic_clear(p, __ATOMIC_RELEASE); }
 };
+static bool copy_peer(uint8_t slot, uint8_t *cie_out, uint8_t *size_out, bool *selection_out) {
+    if (slot >= 64)
+        return false;
+    Lock lock(&pool_lock);
+    if (!peers[slot].used)
+        return false;
+    if (cie_out)
+        memcpy(cie_out, peers[slot].cie, sizeof peers[slot].cie);
+    if (size_out)
+        *size_out = peers[slot].size;
+    if (selection_out)
+        *selection_out = peers[slot].selection;
+    return true;
+}
 unsigned capabilities(uint8_t slot) {
     if (slot == 255)
         return 3;
-    if (slot >= 64 || !__atomic_load_n(&peers[slot].used, __ATOMIC_ACQUIRE))
+    uint8_t cie[20];
+    if (!copy_peer(slot, cie, nullptr, nullptr))
         return 0;
-    return ((peers[slot].cie[9] & 0x20) ? 1 : 0) | ((peers[slot].cie[9] & 0x10) ? 2 : 0);
+    return ((cie[9] & 0x20) ? 1 : 0) | ((cie[9] & 0x10) ? 2 : 0);
 }
 bool selection_slot(uint8_t slot) {
-    return slot < 64 && __atomic_load_n(&peers[slot].used, __ATOMIC_ACQUIRE) &&
-           peers[slot].selection;
+    bool sel = false;
+    return copy_peer(slot, nullptr, nullptr, &sel) && sel;
 }
 static int remember(const uint8_t *c, size_t n, bool selection) {
     Capabilities parsed{};
     if (parse(c, n, &parsed) != Error::Ok)
         return -1;
     Lock lock(&pool_lock);
-    int empty = -1;
+    int empty = -1, oldest_sel = -1, oldest_any = -1;
     for (unsigned i = 0; i < 64; i++) {
         if (!peers[i].used) {
             if (empty < 0)
                 empty = i;
             continue;
         }
+        if (oldest_any < 0 || peers[i].seq < peers[oldest_any].seq)
+            oldest_any = i;
+        if (peers[i].selection && (oldest_sel < 0 || peers[i].seq < peers[oldest_sel].seq))
+            oldest_sel = i;
         if (peers[i].size != n || peers[i].selection != selection)
             continue;
         size_t j = 0;
         for (; j < n && peers[i].cie[j] == c[j]; j++) {
         }
-        if (j == n)
+        if (j == n) {
+            peers[i].seq = ++pool_seq;
             return i;
+        }
     }
-    if (empty < 0)
+    int slot = empty >= 0 ? empty : oldest_sel >= 0 ? oldest_sel : oldest_any;
+    if (slot < 0)
         return -1;
-    auto &p = peers[empty];
+    auto &p = peers[slot];
     memcpy(p.cie, c, n);
+    p.seq = ++pool_seq;
     p.size = n;
     p.selection = selection;
     __atomic_store_n(&p.used, true, __ATOMIC_RELEASE);
-    return empty;
+    return slot;
 }
 static void mark(uint8_t *out, uint8_t slot, uint8_t rate) {
     memset(out, 0, 20);
@@ -112,13 +137,15 @@ bool make_wire(const uint8_t *c, uint8_t *out, size_t *size) {
         return false;
     uint8_t local[20] = {19, 0, 255, 0x0a, 0,   0, 0,  2, 0,   0x32,
                          2,  0, 180, 0,    104, 1, 50, 1, 180, 0};
+    uint8_t peer_cie[20]{};
     const uint8_t *raw = local;
     size_t n = 20;
     if (c[12] < 64) {
-        if (!capabilities(c[12]))
+        uint8_t peer_size = 0;
+        if (!copy_peer(c[12], peer_cie, &peer_size, nullptr) || !capabilities(c[12]))
             return false;
-        raw = peers[c[12]].cie;
-        n = peers[c[12]].size;
+        raw = peer_cie;
+        n = peer_size;
     }
     if (!c[13]) {
         memcpy(out, raw, n);
@@ -244,13 +271,16 @@ static uint8_t set(void *codec, const uint8_t *peer, bool capability, uint8_t *o
     uint8_t saved_slot = (saved >> 8) & 255;
     bool cached = (saved & 0xffffffff00000000ULL) == kDescriptor && saved_slot < 64 &&
                   capabilities(saved_slot) && !selection_slot(saved_slot);
-    if (capability && slot < 64 && cached && peers[saved_slot].cie[3] == 0x0a &&
-        peers[slot].cie[3] == 0xd7) {
+    uint8_t saved_cie[20]{}, slot_cie[20]{};
+    bool has_saved_cie = cached && copy_peer(saved_slot, saved_cie, nullptr, nullptr);
+    bool has_slot_cie = slot < 64 && copy_peer(slot, slot_cie, nullptr, nullptr);
+    if (capability && has_slot_cie && has_saved_cie && saved_cie[3] == 0x0a &&
+        slot_cie[3] == 0xd7) {
         unsigned requested = *(uint32_t *)(p + 0x128);
         if (!requested || (capabilities(saved_slot) & requested))
             return 0xc4; // Prefer the peer's canonical CSR endpoint; keep D7-only devices working.
     }
-    if (selection_slot(slot) && cached && peers[saved_slot].cie[3] == peers[slot].cie[3])
+    if (selection_slot(slot) && has_saved_cie && has_slot_cie && saved_cie[3] == slot_cie[3])
         slot = saved_slot;
     unsigned rates = capabilities(slot);
     if (!rates)
@@ -290,11 +320,15 @@ static bool peer(void *codec, const uint8_t *c) {
     uint8_t slot = c[12], old = (saved >> 8) & 255;
     if ((saved & 0xffffffff00000000ULL) == kDescriptor && old < 64 && capabilities(old) &&
         !selection_slot(old)) {
-        if (selection_slot(slot) && peers[old].cie[3] == peers[slot].cie[3])
-            slot = old;
-        else if (!selection_slot(slot) && peers[old].cie[3] == 0x0a && peers[slot].cie[3] == 0xd7 &&
-                 capabilities(old) == capabilities(slot))
-            slot = old;
+        uint8_t old_cie[20]{}, slot_cie[20]{};
+        if (copy_peer(old, old_cie, nullptr, nullptr) &&
+            copy_peer(slot, slot_cie, nullptr, nullptr)) {
+            if (selection_slot(slot) && old_cie[3] == slot_cie[3])
+                slot = old;
+            else if (!selection_slot(slot) && old_cie[3] == 0x0a && slot_cie[3] == 0xd7 &&
+                     capabilities(old) == capabilities(slot))
+                slot = old;
+        }
     }
     pod(p + 0xe0, capabilities(slot), descriptor(slot));
     mark(p + 0x1c8, slot, 0);
@@ -376,7 +410,10 @@ bool specific_view(void *codec, uint8_t *out, bool (*convert)(void *, uint8_t *)
 // Hash-gated Samsung BtaAvCoPeer ABI: address[6], 19 sink records of26 bytes,
 // num_sup_sinks+0x3e7, selected sink pointer+0x3f0, current codec+0x400.
 static unsigned wire_vendor(const uint8_t *c) {
-    return proxy(c) && c[12] < 64 && capabilities(c[12]) ? peers[c[12]].cie[3] : 0;
+    uint8_t cie[20]{};
+    return proxy(c) && c[12] < 64 && copy_peer(c[12], cie, nullptr, nullptr) && capabilities(c[12])
+               ? cie[3]
+               : 0;
 }
 void prioritize_peer(void *context) {
     if (!context)

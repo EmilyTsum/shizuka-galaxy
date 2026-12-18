@@ -64,4 +64,36 @@ class CodecSwitchTest {
         assertFalse(s.isModeOnlyChange(curHq96, CodecSwitch.Target("lossless", "hq", 44100, 16)))
         assertFalse(s.isModeOnlyChange(null, hq96))
     }
+
+    @Test
+    fun settlingOnlyAfterDoneNeverAfterFailed() {
+        val s = CodecSwitch(profile)
+        s.start(hq96, now = 1_000, wallMs = 10, address = "AA:BB:CC:DD:EE:FF")
+        assertFalse(s.toJson(2_000)!!.getBoolean("settling"))
+        assertEquals(CodecSwitch.State.DONE, s.observe(codec(7, 96000, 24, 4096), 4_000))
+        assertTrue(s.toJson(4_000)!!.getBoolean("settling"))
+        assertTrue(s.toJson(4_000 + CodecSwitch.SETTLE_MS - 1)!!.getBoolean("settling"))
+        assertFalse(s.toJson(4_000 + CodecSwitch.SETTLE_MS)!!.getBoolean("settling"))
+
+        // After FAILED, no settling period applies.
+        val s2 = CodecSwitch(profile)
+        s2.start(hq96, now = 1_000, wallMs = 10, address = "AA:BB:CC:DD:EE:FF")
+        assertEquals(CodecSwitch.State.FAILED, s2.observe(codec(12, 44100, 16, 0), 1_000 + CodecSwitch.TIMEOUT_MS))
+        assertNull(s2.busy(1_000 + CodecSwitch.TIMEOUT_MS))
+        assertFalse(s2.toJson(1_000 + CodecSwitch.TIMEOUT_MS)!!.getBoolean("settling"))
+    }
+
+    @Test
+    fun disconnectAndDeviceSwapFailPendingImmediately() {
+        val s1 = CodecSwitch(profile)
+        s1.requested(hq96, now = 1_000, wallMs = 10, address = "AA:BB:CC:DD:EE:FF")
+        assertEquals(CodecSwitch.State.FAILED, s1.observe(null, 1_500))
+        assertNull(s1.busy(1_500))
+
+        val s2 = CodecSwitch(profile)
+        s2.requested(hq96, now = 1_000, wallMs = 10, address = "AA:BB:CC:DD:EE:FF")
+        val otherDevice = ActiveCodec("11:22:33:44:55:66", null, 7, 96000, 24, 4096)
+        assertEquals(CodecSwitch.State.FAILED, s2.observe(otherDevice, 1_500))
+        assertNull(s2.busy(1_500))
+    }
 }

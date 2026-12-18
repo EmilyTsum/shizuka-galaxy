@@ -12,14 +12,38 @@ import java.util.concurrent.TimeUnit
 object Sys {
     data class Out(val code: Int, val text: String)
 
-    fun run(vararg cmd: String, timeoutS: Long = 30): Out {
-        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
-        val text = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) {
+    fun run(vararg cmd: String, timeoutS: Long = 30): Out =
+        runProcess(ProcessBuilder(*cmd), timeoutS * 1000L, "timeout: ${cmd.joinToString(" ")}")
+
+    /**
+     * Runs [pb] with stdout+stderr drained on a background thread so [Process.waitFor]
+     * always enforces [timeoutMs] even if the child stalls or fills the pipe buffer.
+     */
+    fun runProcess(pb: ProcessBuilder, timeoutMs: Long, timeoutText: String = "timeout"): Out {
+        pb.redirectErrorStream(true)
+        val p = pb.start()
+        runCatching { p.outputStream.close() }
+        val buf = StringBuilder()
+        val drainer = Thread({
+            runCatching {
+                p.inputStream.bufferedReader().use { r ->
+                    val chunk = CharArray(4096)
+                    while (true) {
+                        val n = r.read(chunk)
+                        if (n < 0) break
+                        buf.append(chunk, 0, n)
+                    }
+                }
+            }
+        }, "proc-drain").apply { isDaemon = true; start() }
+        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
             p.destroyForcibly()
-            return Out(-1, "timeout: ${cmd.joinToString(" ")}")
+            runCatching { p.inputStream.close() }
+            runCatching { drainer.join(500) }
+            return Out(-1, timeoutText)
         }
-        return Out(p.exitValue(), text.trim())
+        runCatching { drainer.join(1000) }
+        return Out(p.exitValue(), buf.toString().trim())
     }
 
     fun check(vararg cmd: String): String {

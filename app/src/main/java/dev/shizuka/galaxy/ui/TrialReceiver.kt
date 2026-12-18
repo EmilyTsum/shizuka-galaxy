@@ -70,6 +70,11 @@ class TrialReceiver : BroadcastReceiver() {
         manager(context).notify(feature.hashCode(), started(context, feature, deadline))
     }
 
+    fun showApplyAvailable(context: Context, features: List<String>) {
+        if (features.isEmpty()) return
+        manager(context).notify(APPLY_ID, applyAvailable(context, features))
+    }
+
     private fun label(context: Context, feature: String) = FeatureLabels.title(context, feature)
 
     private fun applyAvailable(context: Context, features: List<String>): Notification {

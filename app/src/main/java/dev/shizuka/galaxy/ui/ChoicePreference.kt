@@ -17,8 +17,9 @@ class ChoicePreference(context: Context, private val onPick: (String) -> Unit) :
         isPersistent = false
         seslSetSummaryColor(valueColors(context))
         setOnPreferenceChangeListener { _, value ->
-            onPick(value as String)
-            notifyChanged() // puts the pop-up's check back on the real value
+            val picked = value as String
+            onPick(picked)
+            if (picked != this.value) notifyChanged() // puts the pop-up's check back on the real value
             false
         }
     }

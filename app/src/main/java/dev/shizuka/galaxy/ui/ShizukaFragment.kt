@@ -2,6 +2,9 @@
 package dev.shizuka.galaxy.ui
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.format.DateUtils
@@ -15,6 +18,7 @@ import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.stringOrNull
 import dev.shizuka.galaxy.ui.StatusHub.Busy
 
 /**
@@ -51,25 +55,58 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
 
     override fun onPause() {
         super.onPause()
+        uiHandler.removeCallbacks(flushFrame)
+        pendingFrame = null
         StatusHub.unsubscribe(this)
+    }
+
+    override fun onDestroyView() {
+        uiHandler.removeCallbacks(flushFrame)
+        pendingFrame = null
+        activeDialog?.dismiss()
+        activeDialog = null
+        super.onDestroyView()
     }
 
     /** True only for screens that render 10 Hz live graphs; other screens throttle steady frames to 2 Hz. */
     protected open val highRefreshRate: Boolean get() = false
+    private val uiHandler = Handler(Looper.getMainLooper())
     private var lastDrawMs = 0L
     private var lastDrawKey: String? = null
+    private var pendingFrame: Now? = null
+    private var activeDialog: AlertDialog? = null
+    private val flushFrame = Runnable {
+        val frame = pendingFrame ?: return@Runnable
+        pendingFrame = null
+        if (!isAdded) return@Runnable
+        lastDrawMs = SystemClock.elapsedRealtime()
+        show(frame)
+    }
 
     final override fun onStatus(now: Now?) {
         if (!isAdded) return
         if (now == null) {
+            uiHandler.removeCallbacks(flushFrame)
+            pendingFrame = null
             lastDrawKey = null
             showUnreachable()
             return
         }
         if (!highRefreshRate) {
-            val key = "${now.running}|${now.address}|${now.streaming}|${busy.size}|${busy.hashCode()}"
-            val t = android.os.SystemClock.elapsedRealtime()
-            if (key == lastDrawKey && t - lastDrawMs < 500L) return
+            val key = "${now.running}|${now.address}|${now.streaming}|${now.lePriority}|" +
+                "${now.codecSwitch?.stringOrNull("state")}|${now.codecSettling}|${now.recovering}|" +
+                "${now.transportSwitch?.stringOrNull("state")}|${now.h?.optBoolean("status_notification")}|" +
+                "${busy.size}|${busy.hashCode()}"
+            val t = SystemClock.elapsedRealtime()
+            val elapsed = t - lastDrawMs
+            if (key == lastDrawKey && elapsed < 500L) {
+                pendingFrame = now
+                uiHandler.removeCallbacks(flushFrame)
+                uiHandler.postDelayed(flushFrame, (500L - elapsed).coerceAtLeast(1L))
+                return
+            }
+            uiHandler.removeCallbacks(flushFrame)
+            pendingFrame = null
             lastDrawKey = key
             lastDrawMs = t
         }
@@ -126,6 +163,13 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
     /** A row whose summary is a value the user picks: in the accent colour, as One UI shows choices. */
     protected fun Preference.showsValue() = apply { seslSetSummaryColor(ChoicePreference.valueColors(requireContext())) }
 
+    private fun trackDialog(dialog: AlertDialog): AlertDialog {
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        return dialog
+    }
+
     // --- Features ---
 
     protected fun askToggle(f: FeatureLabels.Feature, on: Boolean) {
@@ -133,24 +177,26 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
         val app = requireContext().applicationContext // the answer may come after this screen is gone
         // Only a payload this phone has not kept before runs as a trial.
         val trial = on && now?.feature(f.key)?.optBoolean("confirmed_before") != true
-        AlertDialog.Builder(requireContext())
-            .setTitle(getString(if (on) R.string.toggle_on_title else R.string.toggle_off_title, title))
-            .setMessage(when {
-                !on -> R.string.toggle_off_message
-                trial -> R.string.toggle_on_trial_message
-                else -> R.string.toggle_on_message
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(if (on) R.string.toggle_on else R.string.toggle_off) { _, _ ->
-                StatusHub.request(Busy.feature(f.key), "feature", f.key, if (on) "on" else "off") { answer ->
-                    when {
-                        !on -> app.getString(R.string.feature_off_done, title)
-                        answer.optString("message").contains("trial") -> app.getString(R.string.feature_trial_started, title)
-                        else -> app.getString(R.string.feature_on_done, title)
+        trackDialog(
+            AlertDialog.Builder(requireContext())
+                .setTitle(getString(if (on) R.string.toggle_on_title else R.string.toggle_off_title, title))
+                .setMessage(when {
+                    !on -> R.string.toggle_off_message
+                    trial -> R.string.toggle_on_trial_message
+                    else -> R.string.toggle_on_message
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(if (on) R.string.toggle_on else R.string.toggle_off) { _, _ ->
+                    StatusHub.request(Busy.feature(f.key), "feature", f.key, if (on) "on" else "off") { answer ->
+                        when {
+                            !on -> app.getString(R.string.feature_off_done, title)
+                            answer.stringOrNull("message")?.contains("trial") == true -> app.getString(R.string.feature_trial_started, title)
+                            else -> app.getString(R.string.feature_on_done, title)
+                        }
                     }
                 }
-            }
-            .show()
+                .show(),
+        )
     }
 
     protected fun timeText(ms: Long): String = DateUtils.formatDateTime(requireContext(), ms,
@@ -167,14 +213,16 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
         val checked = options.indexOfFirst { it.value == current }
         val items = options.map { twoLines(it.label, it.note) }.toTypedArray<CharSequence>()
         var dialog: AlertDialog? = null
-        dialog = AlertDialog.Builder(requireContext())
-            .setTitle(title)
-            .setSingleChoiceItems(items, checked) { _, which ->
-                dialog?.dismiss()
-                if (which != checked || reselect) onPick(options[which].value)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        dialog = trackDialog(
+            AlertDialog.Builder(requireContext())
+                .setTitle(title)
+                .setSingleChoiceItems(items, checked) { _, which ->
+                    dialog?.dismiss()
+                    if (which != checked || reselect) onPick(options[which].value)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show(),
+        )
     }
 
     /** [label] with [note] under it, smaller and in the secondary text colour. */

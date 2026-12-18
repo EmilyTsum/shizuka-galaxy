@@ -33,6 +33,9 @@
     <string name="mode_switching">切り替え中…</string>
     <string name="mode_switching_to">%1$s に切り替え中…</string>
     <string name="mode_switch_failed">%1$s に切り替えられませんでした</string>
+    <string name="transport_switch_failed">切り替えに失敗しました: %1$s・タップして再試行</string>
+    <string name="transport_switch_failed_generic">切り替えに失敗しました・タップして再試行</string>
+    <string name="transport_switch_failed_short">切り替えに失敗</string>
     <string name="le_codec_working">Bluetooth を再起動しています…</string>
     <string name="now_connection">接続方式</string>
     <string name="connection_le">LE Audio</string>
@@ -143,6 +146,7 @@
     <!-- アプリ -->
     <string name="status_notify_title">再生中に通知で表示</string>
     <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
+    <string name="status_notify_disabled">先にシステム設定で Shizuka の通知を許可してください</string>
     <string name="now_helper">モジュール</string>
     <string name="helper_running">%1$s・ヘルパー実行中</string>
     <string name="helper_stopped">%1$s・ヘルパー停止中</string>
@@ -167,6 +171,10 @@
     <string name="section_codec_a2dp">A2DP のコーデック</string>
     <string name="section_codec_le">LE Audio のコーデック</string>
     <string name="codec_switching_title">切り替え中</string>
+    <string name="codec_settling_title">安定待ち</string>
+    <string name="codec_settling_summary">コーデック変更の完了を待っています…</string>
+    <string name="codec_recovering_title">コーデックを再取得中</string>
+    <string name="codec_recovering_summary">イヤホンの対応コーデックを再読み込みしています…</string>
     <string name="codec_family">コーデック</string>
     <string name="codec_mode">モード</string>
     <string name="codec_rate">サンプリングレート</string>
@@ -178,6 +186,7 @@
     <string name="codec_other">%1$s・タップして aptX を選択</string>
     <string name="codec_no_aptx_title">aptX を選べません</string>
     <string name="codec_no_aptx_feature">「機能」で aptX Adaptive をオンにしてください</string>
+    <string name="codec_no_aptx_pending">先に aptX Adaptive を適用してください</string>
     <string name="codec_no_aptx_earbuds">このイヤホンは A2DP の aptX Adaptive に対応していません</string>
     <string name="codec_a2dp_footer">変更するとすぐに切り替わり、音が一瞬途切れます。選んだ組み合わせでイヤホンが対応していない項目は、近い値に自動で合わせます。</string>
     <string name="codec_a2dp_footer_lossless">aptX Lossless は 44.1 kHz / 16 bit 固定です。変更するとすぐに切り替わり、音が一瞬途切れます。</string>
@@ -215,6 +224,8 @@
     <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
     <string name="signal_idle">再生中に表示します</string>
     <string name="signal_idle_title">再生していません</string>
+    <string name="link_error_status">取得できません（%1$s）</string>
+    <string name="signal_error_title">信号モニターを利用できません</string>
     <string name="section_signal_now">現在</string>
     <string name="section_signal_graph">直近 20 秒</string>
     <string name="signal_rssi">電波の強さ（RSSI）</string>

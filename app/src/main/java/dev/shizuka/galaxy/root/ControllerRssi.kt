@@ -2,7 +2,7 @@
 package dev.shizuka.galaxy.root
 
 import android.bluetooth.BluetoothAdapter
-import java.util.concurrent.TimeUnit
+import java.util.Locale
 
 /**
  * Reads classic BR/EDR raw RSSI (dBm) directly from the Qualcomm Bluetooth
@@ -39,12 +39,15 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
     @Synchronized
     fun close() {
         invalidateHandle()
+        runCatching { HciVendor.unregister() }
     }
 
     /** Returns raw RSSI in dBm on status 0, or null on error/timeout so caller can refresh handle. */
     private fun query(adapter: BluetoothAdapter, handle: Int): Int? {
         val payload = byteArrayOf(SUBOP_READ_RAW_RSSI, (handle and 0xff).toByte(), ((handle ushr 8) and 0xff).toByte())
-        val bytes = runCatching { HciVendor.command(adapter, OCF_RAW_RSSI, payload, TIMEOUT_MS) }.getOrNull() ?: return null
+        val bytes = runCatching { HciVendor.command(adapter, OCF_RAW_RSSI, payload, TIMEOUT_MS) }
+            .onFailure { close() }
+            .getOrNull() ?: return null
         return parseRawRssi(bytes, handle)
     }
 
@@ -54,16 +57,14 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
     }
 
     private fun resolveHandle(address: String, force: Boolean = false): Int? {
-        val norm = address.uppercase()
+        val norm = address.uppercase(Locale.ROOT)
         if (!force && cachedAddress == norm && cachedHandle != null) return cachedHandle
         val now = System.currentTimeMillis()
         if (!force && cachedAddress == norm && now - lastHandleLookupMs < HANDLE_RETRY_MS) return null
         lastHandleLookupMs = now
         val dump = runCatching {
-            val p = ProcessBuilder("/system/bin/dumpsys", "bluetooth_manager").redirectErrorStream(true).start()
-            val text = p.inputStream.bufferedReader().readText()
-            if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroyForcibly()
-            text
+            val out = Sys.runProcess(ProcessBuilder("/system/bin/dumpsys", "bluetooth_manager"), 3_000L)
+            if (out.code == -1) null else out.text
         }.getOrNull() ?: return null
         val found = parseAclHandle(dump, norm)
         cachedAddress = norm
@@ -91,17 +92,18 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         }
 
         /**
-         * Finds the active BR/EDR ACL handle for [address] in `dumpsys bluetooth_manager`,
+         * Finds the most recent active BR/EDR ACL handle for [address] in `dumpsys bluetooth_manager`,
          * matching `shim::acl remote_addr:xx:xx:xx:xx:ee:ff[public][BT_TRANSPORT_BR_EDR] handle:0x0003`.
          */
         fun parseAclHandle(dumpsys: String, address: String): Int? {
-            val parts = address.lowercase().split(":")
+            val parts = address.lowercase(Locale.ROOT).split(":")
             if (parts.size != 6) return null
             val tail = "${parts[4]}:${parts[5]}"
             val lineRegex = Regex(
                 """shim::acl\s+remote_addr:[^ \[]*${Regex.escape(tail)}\[[^\]]*]\[BT_TRANSPORT_BR_EDR\]\s+handle:0x([0-9a-fA-F]+)""",
+                RegexOption.IGNORE_CASE,
             )
-            return lineRegex.find(dumpsys)?.groupValues?.get(1)?.toIntOrNull(16)
+            return lineRegex.findAll(dumpsys).lastOrNull()?.groupValues?.get(1)?.toIntOrNull(16)
         }
     }
 }

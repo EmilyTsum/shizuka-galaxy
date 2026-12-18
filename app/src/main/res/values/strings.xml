@@ -34,6 +34,9 @@
     <string name="mode_switching">Switching…</string>
     <string name="mode_switching_to">Switching to %1$s…</string>
     <string name="mode_switch_failed">Could not switch to %1$s</string>
+    <string name="transport_switch_failed">Switch failed: %1$s · tap to retry</string>
+    <string name="transport_switch_failed_generic">Switch failed · tap to retry</string>
+    <string name="transport_switch_failed_short">Switch failed</string>
     <string name="le_codec_working">Restarting Bluetooth…</string>
     <string name="now_connection">Connection</string>
     <string name="connection_le">LE Audio</string>
@@ -144,6 +147,7 @@
     <!-- App -->
     <string name="status_notify_title">Show notification while playing</string>
     <string name="status_notify_summary">Codec, level, bitrate and RSSI in a silent notification, during playback only</string>
+    <string name="status_notify_disabled">Allow notifications for Shizuka in system settings first</string>
     <string name="now_helper">Module</string>
     <string name="helper_running">%1$s · helper running</string>
     <string name="helper_stopped">%1$s · helper stopped</string>
@@ -168,6 +172,10 @@
     <string name="section_codec_a2dp">A2DP codec</string>
     <string name="section_codec_le">LE Audio codec</string>
     <string name="codec_switching_title">Switching</string>
+    <string name="codec_settling_title">Settling</string>
+    <string name="codec_settling_summary">Waiting for the codec change to settle…</string>
+    <string name="codec_recovering_title">Refreshing codecs</string>
+    <string name="codec_recovering_summary">Re-reading supported codecs from the earbuds…</string>
     <string name="codec_family">Codec</string>
     <string name="codec_mode">Mode</string>
     <string name="codec_rate">Sample rate</string>
@@ -179,6 +187,7 @@
     <string name="codec_other">%1$s · tap to choose aptX</string>
     <string name="codec_no_aptx_title">aptX is not offered</string>
     <string name="codec_no_aptx_feature">Turn on aptX Adaptive under Features</string>
+    <string name="codec_no_aptx_pending">Apply aptX Adaptive first</string>
     <string name="codec_no_aptx_earbuds">These earbuds offer no aptX Adaptive over A2DP</string>
     <string name="codec_a2dp_footer">Each change switches the codec at once; the sound stops for a moment. A field the earbuds do not offer with the new choice moves to the nearest one.</string>
     <string name="codec_a2dp_footer_lossless">aptX Lossless is always 44.1 kHz / 16 bit. Each change switches the codec at once; the sound stops for a moment.</string>
@@ -216,6 +225,8 @@
     <string name="le_qhs3_lock_96k">QHS 3 · 1,030 kbps</string>
     <string name="signal_idle">Shown while playing</string>
     <string name="signal_idle_title">Not playing</string>
+    <string name="link_error_status">Unavailable (%1$s)</string>
+    <string name="signal_error_title">Signal monitor unavailable</string>
     <string name="section_signal_now">Now</string>
     <string name="section_signal_graph">Last 20 seconds</string>
     <string name="signal_rssi">Signal strength (RSSI)</string>

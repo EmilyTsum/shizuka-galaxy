@@ -8,6 +8,7 @@ import dev.shizuka.galaxy.core.booleanOrNull
 import dev.shizuka.galaxy.core.intOrNull
 import dev.shizuka.galaxy.core.longOrNull
 import dev.shizuka.galaxy.core.numbers
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -53,7 +54,14 @@ internal class SignalFragment : ShizukaFragment() {
         graphCategory.isVisible = link != null
         idleCategory.isVisible = link == null
         if (link == null) {
-            idleRow.setSummary(if (n.connected) R.string.signal_idle else R.string.quality_none_summary)
+            val err = n.linkError
+            if (err != null) {
+                idleRow.setTitle(R.string.signal_error_title)
+                idleRow.summary = FeatureLabels.humanize(requireContext(), err)
+            } else {
+                idleRow.setTitle(R.string.signal_idle_title)
+                idleRow.setSummary(if (n.connected) R.string.signal_idle else R.string.quality_none_summary)
+            }
             return
         }
         val q = link.optJSONObject("qlea")
@@ -65,8 +73,8 @@ internal class SignalFragment : ShizukaFragment() {
             bitrateRow.summary = kbps?.let {
                 if (payload != null) getString(R.string.signal_kbps_payload, it, payload) else getString(R.string.kbps, it)
             } ?: "–"
-            retransmitRow.summary = text.ears(q, "retransmit_pct") { "%.1f".format(it) }?.let { getString(R.string.signal_percent, it) } ?: "–"
-            lostRow.summary = text.ears(q, "lost_per_s") { "%.1f".format(it) }
+            retransmitRow.summary = text.ears(q, "retransmit_pct") { "%.1f".format(Locale.ROOT, it) }?.let { getString(R.string.signal_percent, it) } ?: "–"
+            lostRow.summary = text.ears(q, "lost_per_s") { "%.1f".format(Locale.ROOT, it) }
                 ?.let { getString(R.string.signal_lost_value, it, q.optLong("lost_total")) } ?: "–"
         } else {
             rssiRow.summary = link.intOrNull("rssi_dbm")?.let { getString(R.string.signal_dbm, it.toString()) } ?: noRssi

@@ -2,6 +2,7 @@
 package dev.shizuka.galaxy.patch
 
 import java.security.MessageDigest
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -34,10 +35,14 @@ data class QhsProfile(
         if (sha256(stock) == stockSha256) {
             val out = stock.copyOf()
             for (e in edits) {
-                require(e.offset in out.indices && out[e.offset] == e.before) { "unexpected byte at ${e.offset}" }
+                if (e.offset !in out.indices || out[e.offset] != e.before) {
+                    throw PatchException("unexpected byte at ${e.offset}")
+                }
                 out[e.offset] = e.after
             }
-            check(sha256(out) == patchedSha256) { "patched NVM does not match the profile" }
+            if (sha256(out) != patchedSha256) {
+                throw PatchException("patched NVM does not match the profile")
+            }
             return out
         }
         return QualcommNvm.enableQhs(stock)
@@ -61,7 +66,7 @@ data class QhsProfile(
     companion object {
         fun parse(text: String): QhsProfile {
             val j = JSONObject(text)
-            require(j.getInt("schema") == 1) { "unsupported qhs profile schema" }
+            if (j.getInt("schema") != 1) throw PatchException("unsupported qhs profile schema")
             val e = j.getJSONArray("edits")
             val fw = j.getJSONObject("firmware")
             val soc = j.getJSONObject("soc")
@@ -72,7 +77,11 @@ data class QhsProfile(
                 patchedSha256 = j.getString("patched_sha256"),
                 edits = (0 until e.length()).map { i ->
                     val o = e.getJSONObject(i)
-                    Edit(o.getInt("offset"), o.getString("before").toInt(16).toByte(), o.getString("after").toInt(16).toByte())
+                    Edit(
+                        o.getInt("offset"),
+                        parseHexByte(o.getString("before"), "edits[$i].before"),
+                        parseHexByte(o.getString("after"), "edits[$i].after"),
+                    )
                 },
                 firmwarePath = fw.getString("path"),
                 firmwareSha256 = fw.getString("sha256"),
@@ -85,7 +94,16 @@ data class QhsProfile(
             )
         }
 
+        private fun parseHexByte(raw: String, field: String): Byte {
+            val clean = raw.trim().removePrefix("0x").removePrefix("0X")
+            val v = clean.toIntOrNull(16)
+            if (v == null || v !in 0..0xff) {
+                throw PatchException("invalid hex byte for $field: '$raw'")
+            }
+            return v.toByte()
+        }
+
         fun sha256(b: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(b))
-        private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
     }
 }

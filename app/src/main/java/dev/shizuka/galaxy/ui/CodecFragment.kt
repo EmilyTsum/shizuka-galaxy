@@ -95,12 +95,31 @@ internal class CodecFragment : ShizukaFragment() {
     }
 
     override fun show(n: Now) {
-        setSubtitle(n.name)
-        connectionCategory.isVisible = n.running && n.connected && n.qleaOn
+        val ts = n.transportSwitch
+        val tsState = ts?.stringOrNull("state")
+        val tsPending = tsState == "pending"
+        val tsFailed = tsState == "failed"
+        val tsActive = tsPending || tsFailed
+
+        setSubtitle(n.name ?: ts?.stringOrNull("name") ?: ts?.stringOrNull("address"))
+        connectionCategory.isVisible = n.running && n.qleaOn && (n.connected || tsActive)
         if (connectionCategory.isVisible) {
-            connectionRow.isEnabled = !StatusHub.leBusy
-            connectionRow.summary = if (Busy.LE_CONNECTION in busy) getString(R.string.mode_switching)
-                else getString(if (n.leDev != null) R.string.connection_le else R.string.connection_a2dp)
+            connectionRow.isEnabled = !StatusHub.leBusy && !tsPending
+            connectionRow.summary = when {
+                Busy.LE_CONNECTION in busy || tsPending -> {
+                    when (ts?.stringOrNull("target")) {
+                        "le" -> getString(R.string.mode_switching_to, getString(R.string.connection_le))
+                        "a2dp" -> getString(R.string.mode_switching_to, getString(R.string.connection_a2dp))
+                        else -> getString(R.string.mode_switching)
+                    }
+                }
+                tsFailed -> {
+                    val err = ts?.stringOrNull("error")?.let { FeatureLabels.humanize(requireContext(), it) }
+                    if (err != null) getString(R.string.transport_switch_failed, err)
+                    else getString(R.string.transport_switch_failed_generic)
+                }
+                else -> getString(if (n.leDev != null) R.string.connection_le else R.string.connection_a2dp)
+            }
         }
         val a2dp = n.dev != null
         val le = n.leDev != null && n.qleaOn
@@ -108,10 +127,11 @@ internal class CodecFragment : ShizukaFragment() {
         a2dpFooter.isVisible = a2dp
         leCategory.isVisible = le
         leFooter.isVisible = le
-        emptyCategory.isVisible = !a2dp && !le
+        emptyCategory.isVisible = !a2dp && !le && !tsActive
         when {
             a2dp -> showA2dp(n, n.dev!!)
             le -> showLe(n)
+            tsActive -> Unit
             n.leDev != null -> {
                 emptyRow.setTitle(R.string.codec_le_lc3_title)
                 emptyRow.setSummary(R.string.codec_le_lc3_summary)
@@ -130,13 +150,30 @@ internal class CodecFragment : ShizukaFragment() {
         offered = A2dpCodecs.offered(dev)
         current = A2dpCodecs.current(dev)
         val cur = current
-        val sw = n.h?.optJSONObject("codec_switch")?.takeIf { it.optString("state") == "pending" }
-        val waiting = sw != null || Busy.CODEC in busy
+        val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
+        val settling = n.codecSettling
+        val recovering = n.recovering
+        val waiting = sw != null || settling || recovering || Busy.CODEC in busy
         switchingRow.isVisible = waiting
-        switchingRow.summary = sw?.let { A2dpCodecs.targetLabel(ctx, it) } ?: getString(R.string.mode_switching)
+        switchingRow.setTitle(when {
+            recovering -> R.string.codec_recovering_title
+            settling && sw == null -> R.string.codec_settling_title
+            else -> R.string.codec_switching_title
+        })
+        switchingRow.summary = when {
+            recovering -> getString(R.string.codec_recovering_summary)
+            sw != null -> A2dpCodecs.targetLabel(ctx, sw)
+            settling -> getString(R.string.codec_settling_summary)
+            else -> getString(R.string.mode_switching)
+        }
 
         noAptxRow.isVisible = offered.isEmpty()
-        noAptxRow.setSummary(if (n.phase("aptx") == "off") R.string.codec_no_aptx_feature else R.string.codec_no_aptx_earbuds)
+        val aptxPending = n.feature("aptx")?.optBoolean("pending_apply") == true
+        noAptxRow.setSummary(when {
+            n.phase("aptx") == "off" -> R.string.codec_no_aptx_feature
+            aptxPending -> R.string.codec_no_aptx_pending
+            else -> R.string.codec_no_aptx_earbuds
+        })
         family.isVisible = offered.isNotEmpty()
         family.isEnabled = n.running && !waiting
         // Another codec (SBC, AAC…) shows by name until aptX is picked.
@@ -210,14 +247,19 @@ internal class CodecFragment : ShizukaFragment() {
 
     private fun pickConnection() {
         val n = now?.takeIf { it.running && it.qleaOn } ?: return
-        val address = n.address ?: return
+        val address = n.address ?: n.transportSwitch?.stringOrNull("address") ?: return
         val options = listOf(
             Option("le", getString(R.string.connection_le), getString(R.string.connection_le_note)),
             Option("a2dp", getString(R.string.connection_a2dp), getString(
                 if (n.phase("aptx") == "on") R.string.connection_a2dp_note else R.string.connection_a2dp_stock_note)),
         )
+        val currentMode = when {
+            n.leDev != null -> "le"
+            n.dev != null -> "a2dp"
+            else -> n.transportSwitch?.stringOrNull("target")
+        }
         // Choosing LE Audio again repairs the policy, so the current entry can be picked too.
-        pick(R.string.now_connection, options, if (n.leDev != null) "le" else "a2dp", reselect = true) { mode ->
+        pick(R.string.now_connection, options, currentMode, reselect = true) { mode ->
             StatusHub.request(Busy.LE_CONNECTION, "qlea", "transport", mode, address) { null }
         }
     }

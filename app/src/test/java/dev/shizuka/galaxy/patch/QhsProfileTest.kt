@@ -98,4 +98,54 @@ class QhsProfileTest {
         }, fileExists = { false })
         assertNull(exynos)
     }
+
+    private fun qhsJson(schema: Int = 1, before: String = "02", after: String = "03", stockSha: String = "00", patchedSha: String = "11") = """
+        {
+          "schema": $schema,
+          "target": "test",
+          "stock_sha256": "$stockSha",
+          "patched_sha256": "$patchedSha",
+          "edits": [{"offset": 0, "before": "$before", "after": "$after"}],
+          "firmware": {"path": "/fw", "sha256": "aa"},
+          "soc": {"property": "p", "value": "v"},
+          "hal_service": "svc",
+          "controller_features": {"ocf": 1, "enabled_hex": "aa", "disabled_hex": "bb"}
+        }
+    """.trimIndent()
+
+    @Test(expected = PatchException::class)
+    fun parseRejectsUnsupportedSchemaWithPatchException() {
+        QhsProfile.parse(qhsJson(schema = 2))
+    }
+
+    @Test(expected = PatchException::class)
+    fun parseRejectsOutOfRangeHexByte() {
+        QhsProfile.parse(qhsJson(before = "1ff"))
+    }
+
+    @Test(expected = PatchException::class)
+    fun parseRejectsInvalidHexByte() {
+        QhsProfile.parse(qhsJson(after = "zz"))
+    }
+
+    @Test
+    fun parseAcceptsOptional0xPrefix() {
+        val p = QhsProfile.parse(qhsJson(before = "0x02", after = "0Xff"))
+        assertEquals(0x02.toByte(), p.edits[0].before)
+        assertEquals(0xff.toByte(), p.edits[0].after)
+    }
+
+    @Test(expected = PatchException::class)
+    fun patchThrowsPatchExceptionOnUnexpectedByte() {
+        val stock = byteArrayOf(0x99.toByte())
+        val p = QhsProfile.parse(qhsJson(before = "02", after = "03", stockSha = QhsProfile.sha256(stock), patchedSha = QhsProfile.sha256(byteArrayOf(0x03))))
+        p.patch(stock)
+    }
+
+    @Test(expected = PatchException::class)
+    fun patchThrowsPatchExceptionOnPatchedShaMismatch() {
+        val stock = byteArrayOf(0x02)
+        val p = QhsProfile.parse(qhsJson(before = "02", after = "03", stockSha = QhsProfile.sha256(stock), patchedSha = "deadbeef"))
+        p.patch(stock)
+    }
 }

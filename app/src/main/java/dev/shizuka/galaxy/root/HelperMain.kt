@@ -2,8 +2,11 @@
 package dev.shizuka.galaxy.root
 
 import android.bluetooth.BluetoothAdapter
+import android.os.DeadObjectException
 import android.os.Handler
 import android.os.Looper
+import android.os.RemoteException
+import android.system.Os
 import dev.shizuka.galaxy.BuildConfig
 import dev.shizuka.galaxy.core.AcceptorRecovery
 import dev.shizuka.galaxy.core.ActiveCodec
@@ -24,6 +27,8 @@ import dev.shizuka.galaxy.core.longOrNull
 import dev.shizuka.galaxy.ui.CodecLabels
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.channels.FileLock
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -45,7 +50,46 @@ import org.json.JSONObject
 object HelperMain {
     private const val TICK_MS = 1000L
     private const val RECONNECT_MS = 5000L
+    private const val TRANSPORT_SWITCH_TIMEOUT_MS = 20_000L
     val STATUS_FILE = File(Paths.STATE_DIR, "status.json")
+
+    internal data class TransportSwitchState(
+        val address: String,
+        val name: String?,
+        val target: String,
+        val state: String,
+        val error: String? = null,
+        val startedAtMs: Long = 0L,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("address", address)
+            .put("name", name ?: JSONObject.NULL)
+            .put("target", target)
+            .put("state", state)
+            .put("error", error ?: JSONObject.NULL)
+    }
+
+    private data class StatusSnapshot(
+        val codec: ActiveCodec? = null,
+        val leDevice: Pair<String, String?>? = null,
+        val decision: QualityLockController.Decision = QualityLockController.Decision(null, 0, 0),
+        val halPid: Int? = null,
+        val hook: QlockState? = null,
+        val guardCheck: String = GraphGuard.Check.NONE.name.lowercase(Locale.ROOT),
+        val guardRestarts: Int = 0,
+        val guardLiveUpdates: Int = 0,
+        val featuresJson: JSONObject = JSONObject(),
+        val qleaPriority: String = QleaPriority.LOSSLESS_48.key,
+        val qleaQuality: String = QleaQuality.DEFAULT.key,
+        val statusNotification: Boolean = false,
+        val codecSwitchJson: JSONObject? = null,
+        val transportSwitchJson: JSONObject? = null,
+        val recovering: Boolean = false,
+    )
+
+    // Keep strong references to helper.lock stream & lock so ART GC cannot release the lock.
+    private var helperLockStream: FileOutputStream? = null
+    private var helperLock: FileLock? = null
 
     private lateinit var handler: Handler
     private lateinit var profile: DeviceProfile
@@ -56,7 +100,7 @@ object HelperMain {
     private lateinit var features: FeatureManager
     private lateinit var qleaFeature: QleaFeature
     private lateinit var link: LinkObserver
-    private var bridge: BluetoothBridge? = null
+    @Volatile private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
     private var settingsStamp = -1L
     private var lastStatus: String? = null
@@ -67,16 +111,16 @@ object HelperMain {
     private var pendingModeOnlyRestart = false
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
+    private var transportSwitch: TransportSwitchState? = null
     private var lastQhsHciBtPid: Int? = null
     @Volatile private var lastCodec: ActiveCodec? = null
     @Volatile private var lastLeDevice: Pair<String, String?>? = null
-    @Volatile private var lastDecision = QualityLockController.Decision(null, 0, 0)
-    @Volatile private var lastHalPid: Int? = null
-    @Volatile private var lastHook: QlockState? = null
+    @Volatile private var statusSnapshot = StatusSnapshot()
     private val statusLock = Any()
     private val linkSampler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "link-sampler").apply { isDaemon = true } }
     private var fastLinkTask: ScheduledFuture<*>? = null
     private var lastPlayingMs = 0L
+    private var lastTransportKey: String? = null
     private var notifyShown = false
     private var lastNotified: PlaybackStatus? = null
     private const val NOTIFY_GRACE_MS = 4_000L
@@ -87,13 +131,24 @@ object HelperMain {
         // One helper only: two would both mount and restart services.
         val lock = runCatching {
             File(Paths.STATE_DIR).mkdirs()
-            FileOutputStream(File(Paths.STATE_DIR, "helper.lock")).channel.tryLock()
+            val fos = FileOutputStream(File(Paths.STATE_DIR, "helper.lock"))
+            val fl = fos.channel.tryLock()
+            if (fl != null) {
+                helperLockStream = fos
+                helperLock = fl
+            } else {
+                runCatching { fos.close() }
+            }
+            fl
         }.getOrNull()
         if (lock == null) {
             log("another shizuka-helper is running; exiting")
             return
         }
-        log("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir)")
+        runCatching {
+            RootFiles.writeAtomic(File(Paths.HELPER_PID), "${Os.getpid()}\n", 0b110_000_000)
+        }.onFailure { log("failed to write ${Paths.HELPER_PID}: ${it.message}") }
+        log("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir, pid=${Os.getpid()})")
         // app_process's default handler reports a crash to ActivityManager,
         // which has no app record for us and files it as a system_server
         // crash (One UI then shows "Serious software issue"). Log and exit.
@@ -129,7 +184,8 @@ object HelperMain {
             ::log,
             otherRequest = ::handleOtherRequest,
         )
-        link = LinkObserver(moduleDir, ::log, ControllerRssi(::adapter))
+        // Never call BluetoothBridge.connect() from link-rssi thread: read bridge?.adapter only.
+        link = LinkObserver(moduleDir, ::log, ControllerRssi { bridge?.adapter })
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         handler.post(::tick)
         Looper.loop()
@@ -166,29 +222,76 @@ object HelperMain {
             val now = Sys.elapsedMs()
             val b = bridge ?: if (now - lastConnectAttempt < RECONNECT_MS) null else {
                 lastConnectAttempt = now
-                runCatching { BluetoothBridge.connect() }
+                runCatching { BluetoothBridge.connect(::log) }
                     .onFailure { log("bluetooth not ready: ${it.message}") }
                     .getOrNull()?.also { bridge = it }
             }
             if (b == null) {
-                lastCodec = null; lastLeDevice = null; lastDecision = QualityLockController.Decision(null, 0, 0); lastHalPid = null; lastHook = null
+                lastCodec = null
+                lastLeDevice = null
+                guard.reset()
+                val emptyDecision = QualityLockController.Decision(null, 0, 0)
                 link.setStreaming(false)
-                updateStatusNotification(now, null, lastDecision, null)
-                writeStatus(null, lastDecision, null, null)
+                updateStatusNotification(now, null, emptyDecision, null)
+                val snap = buildSnapshot(now, null, emptyDecision, null, null)
+                statusSnapshot = snap
+                writeStatus(snap)
                 handler.postDelayed(::tick, TICK_MS)
                 return
             }
-            b.ensureProxy()
+            try {
+                b.ensureProxy()
+            } catch (t: Throwable) {
+                if (isDeadBluetooth(t)) {
+                    resetDeadBridge(b, t)
+                    handler.postDelayed(::tick, TICK_MS)
+                    return
+                }
+                throw t
+            }
             maybeSendQhsHci(b)
-            lastLeDevice = runCatching { b.activeLeAudioDevice() }.getOrNull()
-            val codec = runCatching { b.activeCodec() }.getOrElse { log("codec read failed: ${it.message}"); null }
-            if (switcher.state != CodecSwitch.State.PENDING && StreamRestart.phoneState() == 0 && acceptorRecovery.step(codec, now)) {
-                log("codec: selectable codecs missing SBC on ${codec?.address}; refreshing optional codecs")
-                recoveringUntilMs = now + 2_500L
-                if (runCatching { b.setOptionalCodecs(false) }.getOrDefault(false)) {
+            lastLeDevice = runCatching { b.activeLeAudioDevice() }
+                .onFailure { if (isDeadBluetooth(it)) resetDeadBridge(b, it) }
+                .getOrNull()
+            val codec = runCatching { b.activeCodec() }.getOrElse {
+                if (isDeadBluetooth(it)) {
+                    resetDeadBridge(b, it)
+                } else {
+                    log("codec read failed: ${it.message}")
+                }
+                null
+            }
+            if (bridge == null) {
+                lastCodec = null
+                lastLeDevice = null
+                guard.reset()
+                val emptyDecision = QualityLockController.Decision(null, 0, 0)
+                link.setStreaming(false)
+                updateStatusNotification(now, null, emptyDecision, null)
+                val snap = buildSnapshot(now, null, emptyDecision, null, null)
+                statusSnapshot = snap
+                writeStatus(snap)
+                handler.postDelayed(::tick, TICK_MS)
+                return
+            }
+            updateTransportSwitch(now, codec, lastLeDevice)
+            val inCall = StreamRestart.phoneState() != 0
+            if (switcher.state != CodecSwitch.State.PENDING && !inCall &&
+                acceptorRecovery.shouldRecover(codec, now, musicActive = b.musicActive())
+            ) {
+                val recoveryAddr = codec?.address
+                log("codec: selectable codecs missing SBC on $recoveryAddr; refreshing optional codecs")
+                if (recoveryAddr != null && runCatching { b.setOptionalCodecs(false) }.getOrDefault(false)) {
+                    acceptorRecovery.markAttempted()
+                    recoveringUntilMs = now + 2_500L
                     handler.postDelayed({
-                        runCatching { bridge?.setOptionalCodecs(true) }
-                            .onFailure { log("codec: enableOptionalCodecs failed: ${it.message}") }
+                        val activeAddr = runCatching { bridge?.activeCodec()?.address }.getOrNull()
+                        if (activeAddr != null && activeAddr.equals(recoveryAddr, ignoreCase = true)) {
+                            runCatching { bridge?.setOptionalCodecs(true) }
+                                .onFailure { log("codec: enableOptionalCodecs failed: ${it.message}") }
+                        } else {
+                            log("codec: active device changed ($recoveryAddr -> $activeAddr); skipping enableOptionalCodecs")
+                        }
                     }, 800L)
                 }
             }
@@ -196,7 +299,7 @@ object HelperMain {
                 pendingDecision = null
                 val needModeRestart = it == CodecSwitch.State.DONE && pendingModeOnlyRestart
                 pendingModeOnlyRestart = false
-                log("codec: switch to ${switcher.target} ${it.name.lowercase()}")
+                log("codec: switch to ${switcher.target} ${it.name.lowercase(Locale.ROOT)}")
                 if (needModeRestart) {
                     // Let sehUpdateAudioConfiguration settle, then cycle A2dpSuspended so
                     // AudioFlinger/PAL leaves AUDIO_STATE_STANDBY and opens the new HQ/LL graph.
@@ -224,15 +327,18 @@ object HelperMain {
             val hook = if (needHook) readHook(halPid!!) else null
             link.setDeviceAddress(codec?.address)
             link.setFeedbackCut(decision.level > 0 && hook?.initArmed == true)
-            if (switcher.state != CodecSwitch.State.PENDING && now >= recoveringUntilMs) {
-                when (guard.step(System.currentTimeMillis(), codec, decision, halPid, hook)) {
+            if (codec == null) {
+                // Switching to LE Audio or disconnecting: clear stale A2DP graph status immediately.
+                guard.reset()
+            } else if (switcher.state != CodecSwitch.State.PENDING && now >= recoveringUntilMs) {
+                when (guard.step(now, codec, decision, halPid, hook, inCall = inCall)) {
                     GraphGuard.Action.LIVE_UPDATE -> {
                         controller.apply(decision, force = true)
                         val res = liveLevel.apply(decision.level)
                         if (res.applied && halPid != null && hook != null) {
                             guard.recordLiveApplied(halPid, hook.inits, decision.level)
                             log("live level ${decision.level} applied (${res.detail})")
-                        } else if (codec?.playing == true) {
+                        } else if (codec.playing) {
                             if (StreamRestart.phoneState() != 0 || guard.fallbackRestart()) {
                                 restartStream("live level ${decision.level} failed (${res.detail})")
                             }
@@ -250,15 +356,64 @@ object HelperMain {
                     GraphGuard.Action.NONE -> {}
                 }
             }
-            lastCodec = codec; lastDecision = decision; lastHalPid = halPid; lastHook = hook
-            val lePlaying = codec == null && lastLeDevice != null && b.musicActive()
+            lastCodec = codec
+            val lePlaying = codec == null && lastLeDevice != null && b.isLeAudioMusicPlaying()
             link.setStreaming(codec?.playing == true || lePlaying)
             updateStatusNotification(now, codec, decision, hook, lePlaying)
-            writeStatus(codec, decision, halPid, hook)
+            val snap = buildSnapshot(now, codec, decision, halPid, hook)
+            statusSnapshot = snap
+            writeStatus(snap)
         } catch (t: Throwable) {
-            log("tick failed: $t")
+            if (isDeadBluetooth(t)) {
+                bridge?.let { resetDeadBridge(it, t) }
+            } else {
+                log("tick failed: $t")
+            }
         }
         handler.postDelayed(::tick, TICK_MS)
+    }
+
+    private fun isDeadBluetooth(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is DeadObjectException || cur is RemoteException || cur is NullPointerException) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun resetDeadBridge(b: BluetoothBridge, t: Throwable) {
+        log("bluetooth binder lost (${t.javaClass.simpleName}: ${t.message}); resetting bridge")
+        if (bridge === b) bridge = null
+        runCatching { b.close() }
+    }
+
+    private fun updateTransportSwitch(now: Long, codec: ActiveCodec?, leDevice: Pair<String, String?>?) {
+        val ts = transportSwitch ?: return
+        if (ts.state != "pending") {
+            val activeSame = codec?.address?.equals(ts.address, ignoreCase = true) == true ||
+                leDevice?.first?.equals(ts.address, ignoreCase = true) == true
+            val ttl = if (ts.state == "done") 5_000L else 30_000L
+            if (now - ts.startedAtMs >= ttl || (ts.state == "failed" && activeSame && now - ts.startedAtMs >= TRANSPORT_SWITCH_TIMEOUT_MS + 5_000L)) {
+                transportSwitch = null
+            }
+            return
+        }
+        when {
+            ts.target == "le" && leDevice?.first?.equals(ts.address, ignoreCase = true) == true && codec == null -> {
+                transportSwitch = ts.copy(name = leDevice.second ?: ts.name, state = "done", error = null)
+                log("transport: switch to le done (${ts.address})")
+            }
+            ts.target == "a2dp" && codec?.address?.equals(ts.address, ignoreCase = true) == true -> {
+                transportSwitch = ts.copy(name = codec.name ?: ts.name, state = "done", error = null)
+                log("transport: switch to a2dp done (${ts.address})")
+            }
+            now - ts.startedAtMs >= TRANSPORT_SWITCH_TIMEOUT_MS -> {
+                val err = "timed out waiting for ${ts.target}"
+                transportSwitch = ts.copy(state = "failed", error = err)
+                log("transport: switch to ${ts.target} failed (${ts.address}): $err")
+            }
+        }
     }
 
     /**
@@ -274,6 +429,11 @@ object HelperMain {
         lePlaying: Boolean = false,
     ) {
         val leDevice = lastLeDevice.takeIf { codec == null }
+        val transportKey = codec?.let { "a2dp:${it.address}" } ?: leDevice?.let { "le:${it.first}" }
+        if (transportKey != lastTransportKey) {
+            lastPlayingMs = 0L
+            lastTransportKey = transportKey
+        }
         val playing = codec?.playing == true || lePlaying
         if (playing) lastPlayingMs = now
         // Between tracks the stream pauses briefly: keep the notification for a few seconds.
@@ -308,14 +468,22 @@ object HelperMain {
         }
     }
 
-    /** LE Audio: aptX Adaptive LE's encoder state when it runs, else plain "LE Audio" (e.g. LC3). */
+    /** LE Audio: aptX Adaptive LE's encoder state when it runs, LC3/LC3 LL when configured, else plain "LE Audio". */
     private fun leStatus(name: String?, l: JSONObject?): PlaybackStatus {
         val q = l?.optJSONObject("qlea")
         val lost = q?.optJSONArray("ears")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.doubleOrNull("lost_per_s") } }
             ?.takeIf { it.isNotEmpty() }?.sum()
+        val prio = settings.qlea.priority
+        val qleaActive = features.isFeatureActive(FeatureId.QLEA)
+        val codecType = when {
+            q != null -> CodecLabels.QLEA
+            qleaActive && (prio == QleaPriority.LC3 || prio == QleaPriority.LC3_LL) -> 5 // LC3
+            else -> CodecLabels.LE_AUDIO
+        }
+        val spec1 = if (codecType == 5 && prio == QleaPriority.LC3_LL) BluetoothBridge.ADAPTIVE_LL else 0L
         return PlaybackStatus(
-            deviceName = name, codecType = if (q != null) CodecLabels.QLEA else CodecLabels.LE_AUDIO, spec1 = 0L,
-            rateHz = q?.optInt("sample_rate_hz") ?: 0,
+            deviceName = name, codecType = codecType, spec1 = spec1,
+            rateHz = q?.optInt("sample_rate_hz") ?: if (codecType == 5) 48000 else 0,
             level = q?.let { l.intOrNull("level") }, lossless = q != null && l.optBoolean("lossless"),
             locked = false, lockLevel = 0,
             bitrateKbps = q?.let { l.longOrNull("bitrate_bps") }?.let { it / 1000 },
@@ -330,7 +498,7 @@ object HelperMain {
         if (!link.isAppObserving() || !link.isStreaming()) return
         runCatching {
             link.sampleOnce()
-            writeStatus(lastCodec, lastDecision, lastHalPid, lastHook)
+            writeStatus(statusSnapshot)
         }
     }
 
@@ -356,7 +524,7 @@ object HelperMain {
                 handler.postDelayed({
                     runCatching { bridge?.connectLeAudio(preConnectedLe) }
                         .onFailure { log("qlea: reconnect LE Audio failed: ${it.message}") }
-                }, 1_500L)
+                }, 2_500L)
             }
         }
     }
@@ -426,7 +594,7 @@ object HelperMain {
 
     /** Reopens the LE Audio stream if it is playing, so a new encoder reads the config. True if it did. */
     private fun restartLeStream(why: String): Boolean {
-        if (lastLeDevice == null || lastCodec != null || bridge?.musicActive() != true) return false
+        if (lastLeDevice == null || lastCodec != null || bridge?.isLeAudioMusicPlaying() != true) return false
         return restartStream(why, StreamRestart.LE_AUDIO)
     }
 
@@ -444,21 +612,35 @@ object HelperMain {
     private fun transportPolicyRequest(req: JSONObject): JSONObject {
         val b = bridge ?: return fail("Bluetooth is not connected yet")
         b.ensureProxy()
-        val preferLe = when (req.optString("mode").lowercase()) {
+        val preferLe = when (req.optString("mode").lowercase(Locale.ROOT)) {
             "le", "le_audio", "qlea" -> true
             "a2dp", "classic" -> false
             else -> return fail("transport mode must be 'le' or 'a2dp'")
         }
+        val target = if (preferLe) "le" else "a2dp"
         val address = req.optString("address").ifEmpty { null }
             ?: lastLeDevice?.first
             ?: lastCodec?.address
             ?: return fail("no connected Bluetooth audio device")
+        val normAddr = address.uppercase(Locale.ROOT)
+        val name = lastLeDevice?.takeIf { it.first.equals(normAddr, ignoreCase = true) }?.second
+            ?: lastCodec?.takeIf { it.address.equals(normAddr, ignoreCase = true) }?.name
+            ?: b.deviceName(normAddr)
         if (preferLe && features.isFeatureActive(FeatureId.QLEA)) {
             runCatching { qleaFeature.sendQhsEnableHci(b.adapter, force = true) }
         }
-        return runCatching { b.setTransportPolicy(address, preferLe) }.fold(
-            { msg -> log("transport: $msg"); ok(msg) },
-            { e -> fail("transport switch failed: ${e.message}") },
+        val now = Sys.elapsedMs()
+        return runCatching { b.setTransportPolicy(normAddr, preferLe) }.fold(
+            { msg ->
+                transportSwitch = TransportSwitchState(normAddr, name, target, "pending", null, now)
+                log("transport: $msg")
+                ok(msg)
+            },
+            { e ->
+                val err = e.message ?: e.toString()
+                transportSwitch = TransportSwitchState(normAddr, name, target, "failed", err, now)
+                fail("transport switch failed: $err")
+            },
         )
     }
 
@@ -493,7 +675,7 @@ object HelperMain {
             {
                 pendingDecision = targetDecision
                 pendingModeOnlyRestart = modeOnlySwitch
-                switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis())
+                switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis(), currentAddress)
                 log("codec: asked for $family $mode $rate/$bits")
                 ok("asked Android for $family ${mode.uppercase()} $rate Hz / $bits bit")
             },
@@ -506,7 +688,7 @@ object HelperMain {
     }
 
     /** The shared Bluetooth connection's adapter, connecting if needed (main looper only). */
-    private fun adapter(): BluetoothAdapter? = (bridge ?: runCatching { BluetoothBridge.connect() }.getOrNull()?.also { bridge = it })?.adapter
+    private fun adapter(): BluetoothAdapter? = (bridge ?: runCatching { BluetoothBridge.connect(::log) }.getOrNull()?.also { bridge = it })?.adapter
 
     private fun settingsFileStamp(): Long = QualityLockSettings.FILE.let { if (it.isFile) it.lastModified() xor it.length() else 0L }
 
@@ -526,11 +708,36 @@ object HelperMain {
         settingsStamp = stamp
     }
 
-    private fun writeStatus(codec: ActiveCodec?, decision: QualityLockController.Decision, halPid: Int?, hal: QlockState?) = synchronized(statusLock) {
+    /** Captures all main-looper state into an immutable snapshot so [fastLinkTick] never races mutable maps/sets. */
+    private fun buildSnapshot(
+        now: Long,
+        codec: ActiveCodec?,
+        decision: QualityLockController.Decision,
+        halPid: Int?,
+        hal: QlockState?,
+    ): StatusSnapshot = StatusSnapshot(
+        codec = codec,
+        leDevice = lastLeDevice,
+        decision = decision,
+        halPid = halPid,
+        hook = hal,
+        guardCheck = guard.lastCheck.name.lowercase(Locale.ROOT),
+        guardRestarts = guard.restarts,
+        guardLiveUpdates = guard.liveUpdates,
+        featuresJson = features.statusJson(),
+        qleaPriority = settings.qlea.priority.key,
+        qleaQuality = settings.qlea.quality.key,
+        statusNotification = settings.statusNotification,
+        codecSwitchJson = switcher.toJson(now),
+        transportSwitchJson = transportSwitch?.toJson(),
+        recovering = now < recoveringUntilMs,
+    )
+
+    private fun writeStatus(snap: StatusSnapshot) = synchronized(statusLock) {
         val json = JSONObject()
             .put("schema", 1)
             .put("profile", profile.id)
-            .put("device", codec?.let {
+            .put("device", snap.codec?.let {
                 JSONObject().put("address", it.address).put("name", it.name ?: JSONObject.NULL)
                     .put("codec_type", it.type).put("sample_rate_hz", it.sampleRateHz)
                     .put("bits_per_sample", it.bitsPerSample).put("codec_specific1", it.specific1)
@@ -540,24 +747,27 @@ object HelperMain {
                     }))
             } ?: JSONObject.NULL)
             .put("quality_lock", JSONObject()
-                .put("mode", decision.mode?.key ?: JSONObject.NULL)
-                .put("level", decision.level)
-                .put("rate_code", decision.rateCode)
-                .put("graph", guard.lastCheck.name.lowercase())
-                .put("restarts", guard.restarts)
-                .put("live_updates", guard.liveUpdates))
-            .put("hal_pid", halPid ?: JSONObject.NULL)
-            .put("hal_hook", hal?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
-            .put("features", features.statusJson())
+                .put("mode", snap.decision.mode?.key ?: JSONObject.NULL)
+                .put("level", snap.decision.level)
+                .put("rate_code", snap.decision.rateCode)
+                .put("graph", snap.guardCheck)
+                .put("restarts", snap.guardRestarts)
+                .put("live_updates", snap.guardLiveUpdates))
+            .put("hal_pid", snap.halPid ?: JSONObject.NULL)
+            .put("hal_hook", snap.hook?.toJson()?.apply { remove("last_change_ns"); remove("sequence") } ?: JSONObject.NULL)
+            .put("features", snap.featuresJson)
             .put("qlea", JSONObject()
-                .put("priority", settings.qlea.priority.key)
-                .put("quality", settings.qlea.quality.key)
-                .put("le_device", lastLeDevice?.let { (addr, name) ->
+                .put("priority", snap.qleaPriority)
+                .put("quality", snap.qleaQuality)
+                .put("le_device", snap.leDevice?.let { (addr, name) ->
                     JSONObject().put("address", addr).put("name", name ?: JSONObject.NULL)
                 } ?: JSONObject.NULL))
             .put("link", link.statusJson() ?: JSONObject.NULL)
-            .put("status_notification", settings.statusNotification)
-            .put("codec_switch", switcher.toJson() ?: JSONObject.NULL)
+            .put("link_error", link.lastError ?: JSONObject.NULL)
+            .put("status_notification", snap.statusNotification)
+            .put("codec_switch", snap.codecSwitchJson ?: JSONObject.NULL)
+            .put("transport_switch", snap.transportSwitchJson ?: JSONObject.NULL)
+            .put("recovering", snap.recovering)
         val text = json.toString()
         if (text == lastStatus) return@synchronized
         lastStatus = text

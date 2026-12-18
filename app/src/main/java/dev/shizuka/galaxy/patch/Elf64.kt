@@ -53,8 +53,13 @@ class Elf64(val raw: ByteArray) {
         phnum = u16(0x38)
         shnum = u16(0x3c)
         shstrndx = u16(0x3e)
-        require(phoff + phnum.toLong() * PH_SIZE <= raw.size) { "truncated program headers" }
-        require(shoff + shnum.toLong() * SH_SIZE <= raw.size) { "truncated section headers" }
+        require(phoff >= 0 && phoff <= raw.size && phnum.toLong() * PH_SIZE <= raw.size - phoff) {
+            "truncated program headers"
+        }
+        require(shoff >= 0 && shoff <= raw.size && shnum.toLong() * SH_SIZE <= raw.size - shoff) {
+            "truncated section headers"
+        }
+        require(shnum == 0 || shstrndx < shnum) { "invalid section header string table index $shstrndx" }
         phdrs = (0 until phnum).map { i ->
             val o = (phoff + i * PH_SIZE).toInt()
             Phdr(u32(o).toInt(), u32(o + 4).toInt(), u64(o + 8), u64(o + 16), u64(o + 24),
@@ -71,7 +76,10 @@ class Elf64(val raw: ByteArray) {
     fun u32(o: Int): Long = buf.getInt(o).toLong() and 0xffffffffL
     fun u64(o: Int): Long = buf.getLong(o)
 
-    fun sectionName(s: Shdr): String = cString(sections[shstrndx].offset + s.name)
+    fun sectionName(s: Shdr): String {
+        require(shstrndx in sections.indices) { "invalid section header string table index $shstrndx" }
+        return cString(sections[shstrndx].offset + s.name)
+    }
 
     fun section(name: String): Shdr? = sections.firstOrNull { sectionName(it) == name }
 
@@ -79,8 +87,10 @@ class Elf64(val raw: ByteArray) {
         if (s.type == SHT_NOBITS) ByteArray(0) else raw.copyOfRange(s.offset.toInt(), (s.offset + s.size).toInt())
 
     fun cString(offset: Long): String {
+        require(offset >= 0 && offset < raw.size) { "string offset $offset out of bounds" }
         var end = offset.toInt()
-        while (raw[end] != 0.toByte()) end++
+        while (end < raw.size && raw[end] != 0.toByte()) end++
+        require(end < raw.size) { "unterminated string at offset $offset" }
         return String(raw, offset.toInt(), end - offset.toInt(), Charsets.US_ASCII)
     }
 

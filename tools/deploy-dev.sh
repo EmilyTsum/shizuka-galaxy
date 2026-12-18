@@ -73,8 +73,11 @@ log "module build $(sed -n 's/^build=//p' "$M/module.prop")"
 # service.sh installs the app (its APK differs from app.sha256), records it
 # and starts the helper. Its run-once guard is cleared first.
 pid=$(cat "$S/helper.pid" 2>/dev/null || true)
+sup=$(cat /dev/.shizuka_galaxy_service/pid 2>/dev/null || true)
+[ -n "$sup" ] && kill "$sup" 2>/dev/null || true
 [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-rmdir /dev/.shizuka_galaxy_service 2>/dev/null || true
+sleep 1
+rm -rf /dev/.shizuka_galaxy_service 2>/dev/null || true
 setsid sh "$M/service.sh" </dev/null >/dev/null 2>&1 &
 i=0
 while [ $i -lt 30 ]; do

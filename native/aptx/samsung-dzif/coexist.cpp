@@ -90,7 +90,7 @@ extern "C" void *s25_factory(int index, int priority) {
     if (index != s25::kPrivateAdaptive)
         return tramp_factory(index, priority);
     {
-        char text[128];
+        char text[128] = {};
         auto prop = (int (*)(const char *, char *, const char *))(base() + s25_lib[s25::lib::property_get]);
         prop("bluetooth.a2dp.source.aptx_adaptive_priority.config", text, "6001");
         unsigned v = 0;

@@ -47,6 +47,7 @@ internal class StatusText(private val c: Context) {
 
     /** The encoder's level and bitrate now, locked or not. */
     fun encoder(n: Now): String {
+        n.linkError?.let { return c.getString(R.string.link_error_status, FeatureLabels.humanize(c, it)) }
         val link = n.link ?: return c.getString(R.string.quality_reading)
         if (!link.optBoolean("active")) return c.getString(R.string.quality_idle)
         val level = link.intOrNull("level")
@@ -71,10 +72,10 @@ internal class StatusText(private val c: Context) {
         val level = q.optInt("level")
         if (level == 0) return c.getString(R.string.lock_off_for_mode, c.getString(lockModeTitle(mode)))
         if (h.optJSONObject("hal_hook") == null) return c.getString(R.string.lock_no_hook, level)
-        return when (q.optString("graph")) {
+        return when (q.stringOrNull("graph")) {
             "ok" -> c.getString(R.string.lock_applied, level)
             "none" -> c.getString(R.string.lock_waiting, level)
-            "init_failed" -> c.getString(R.string.lock_failed, level, h.optJSONObject("hal_hook")?.optString("last_result"))
+            "init_failed" -> c.getString(R.string.lock_failed, level, h.optJSONObject("hal_hook")?.stringOrNull("last_result") ?: "?")
             else -> c.getString(R.string.lock_reopening, level)
         }
     }
@@ -89,6 +90,7 @@ internal class StatusText(private val c: Context) {
 
     /** RSSI and bitrate in one line, for the main screen's signal row. */
     fun linkShort(n: Now): String {
+        n.linkError?.let { return c.getString(R.string.link_error_status, FeatureLabels.humanize(c, it)) }
         val link = n.link?.takeIf { n.streaming } ?: return c.getString(R.string.signal_idle)
         val q = link.optJSONObject("qlea")
         val rssi = if (q != null) ears(q, "rssi_dbm") { it.toInt().toString() }?.let { c.getString(R.string.link_rssi_ears, it) }

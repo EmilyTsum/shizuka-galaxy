@@ -38,8 +38,8 @@ enum class QleaPriority(val key: String) {
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
     /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */
     AUTO6("auto6", null, 6, null, legacy = "qhs6_adaptive"),
-    /** Starts at QHS 5 (1,740 kbps) and adapts up to it. Default. */
-    AUTO5("auto5", null, 5, 5, legacy = "qhs5"),
+    /** Adapts cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. Default. */
+    AUTO5("auto5", null, 5, null, legacy = "qhs5"),
     LOCK5("lock5", 5, 5, 5),
     LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
     LOCK3("lock3", 3, 3, 3, legacy = "qhs3");
@@ -75,9 +75,9 @@ data class QleaSettings(
         fun parse(j: JSONObject?): QleaSettings {
             if (j == null) return QleaSettings()
             return QleaSettings(
-                priority = QleaPriority.parse(j.optString("priority")) ?: QleaPriority.LOSSLESS_48,
+                priority = QleaPriority.parse(j.optStringOrNull("priority")) ?: QleaPriority.LOSSLESS_48,
                 // Legacy alias for "quality".
-                quality = QleaQuality.parse(j.optString("quality").ifEmpty { j.optString("qhs") }) ?: QleaQuality.DEFAULT,
+                quality = QleaQuality.parse(j.optStringOrNull("quality") ?: j.optStringOrNull("qhs")) ?: QleaQuality.DEFAULT,
             )
         }
     }

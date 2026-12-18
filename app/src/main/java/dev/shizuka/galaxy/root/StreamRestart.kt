@@ -34,7 +34,7 @@ object StreamRestart {
     fun phoneState(): Int = runCatching { audioSystem.getMethod("getPhoneState").invoke(null) as Int }.getOrDefault(0)
 
     /** Suspends the stream ([key]) for [holdMs] and always resumes it. Returns the two setParameters statuses. */
-    fun restart(holdMs: Long = 100, key: String = A2DP): Pair<Int, Int> {
+    fun restart(holdMs: Long = 300, key: String = A2DP): Pair<Int, Int> {
         var suspended = Int.MIN_VALUE
         var resumed = Int.MIN_VALUE
         try {

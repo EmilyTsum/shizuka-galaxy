@@ -12,12 +12,18 @@ object RootFiles {
     /** Writes [text] to a temp file, applies owner/mode/label, then renames over [file]. */
     fun writeAtomic(file: File, text: String, mode: Int, gid: Int = 0, label: String? = null) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.writeText(text)
-        Os.chown(tmp.path, 0, gid)
-        Os.chmod(tmp.path, mode)
-        if (label != null) setLabel(tmp, label)
-        if (!tmp.renameTo(file)) throw java.io.IOException("rename failed: $file")
+        val pid = runCatching { Os.getpid() }.getOrDefault(0)
+        val tmp = File(file.parentFile, ".${file.name}.$pid.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(text)
+            Os.chown(tmp.path, 0, gid)
+            Os.chmod(tmp.path, mode)
+            if (label != null) setLabel(tmp, label)
+            if (!tmp.renameTo(file)) throw java.io.IOException("rename failed: $file")
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
     }
 
     fun ensureDir(dir: File, mode: Int, gid: Int = 0, label: String? = null) {

@@ -2,6 +2,7 @@
 package dev.shizuka.galaxy.ui
 
 import android.content.Context
+import android.view.View
 import androidx.preference.Preference
 import androidx.preference.PreferenceViewHolder
 import dev.shizuka.galaxy.R
@@ -10,6 +11,12 @@ import dev.shizuka.galaxy.R
 class LinkGraphPreference(context: Context) : Preference(context) {
     private var view: LinkGraphView? = null
     private var apply: (LinkGraphView) -> Unit = {}
+    private val detachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {}
+        override fun onViewDetachedFromWindow(v: View) {
+            if (view === v) view = null
+        }
+    }
 
     init {
         layoutResource = R.layout.pref_link_graph
@@ -20,7 +27,21 @@ class LinkGraphPreference(context: Context) : Preference(context) {
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         holder.isDividerAllowedAbove = false
-        view = (holder.findViewById(R.id.link_graph) as LinkGraphView).also { apply(it); it.relayoutIfNeeded(); it.invalidate() }
+        val next = holder.findViewById(R.id.link_graph) as LinkGraphView
+        if (view !== next) {
+            view?.removeOnAttachStateChangeListener(detachListener)
+            view = next
+            next.addOnAttachStateChangeListener(detachListener)
+        }
+        apply(next)
+        next.relayoutIfNeeded()
+        next.invalidate()
+    }
+
+    override fun onDetached() {
+        view?.removeOnAttachStateChangeListener(detachListener)
+        view = null
+        super.onDetached()
     }
 
     fun update(block: (LinkGraphView) -> Unit) {
