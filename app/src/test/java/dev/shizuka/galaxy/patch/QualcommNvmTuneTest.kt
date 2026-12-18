@@ -49,7 +49,7 @@ class QualcommNvmTuneTest {
             this[0x20] = 0x05 // Entry 0 max_ft
             this[0x21] = 0x05 // Entry 0 nominal_ft
             this[0x22] = 0x05 // sentinel adjacent to Entry 0: must stay untouched
-            putU32Le(this, 0x2a, 982) // Entry 1 Max_PDU(QHS6): 982 (0x03d6) -> 880 (0x0370)
+            putU32Le(this, 0x2a, 982) // Entry 1 Max_PDU(QHS6): 982 (0x03d6) -> 856 (0x0358)
             this[0x49] = 0x05 // sentinel adjacent to Entry 1: must stay untouched
             this[0x4a] = 0x05 // Entry 1 max_ft
             this[0x4b] = 0x05 // Entry 1 nominal_ft
@@ -86,7 +86,7 @@ class QualcommNvmTuneTest {
         val expected248 = tag248.copyOf().apply {
             this[0x20] = 0x07
             this[0x21] = 0x07
-            putU32Le(this, 0x2a, 880)
+            putU32Le(this, 0x2a, 856)
             this[0x4a] = 0x07
             this[0x4b] = 0x07
         }
@@ -105,15 +105,15 @@ class QualcommNvmTuneTest {
         )
         assertArrayEquals(expected, out)
 
-        // Verify exact LE byte encoding for Tag 248 Max_PDU(QHS6) 880 (0x0370 -> 0x70, 0x03, 0x00, 0x00)
+        // Verify exact LE byte encoding for Tag 248 Max_PDU(QHS6) 856 (0x0358 -> 0x58, 0x03, 0x00, 0x00)
         // and Tags 161/162 PER threshold 2500 (0x09C4 -> 0xC4, 0x09).
         val parsed = QualcommNvm.entries(out).associateBy { it.tag }
         val e248 = parsed.getValue(QualcommNvm.TAG_ISO_QHS_FT)
-        assertEquals(0x70.toByte(), out[e248.valueOffset + 0x2a])
+        assertEquals(0x58.toByte(), out[e248.valueOffset + 0x2a])
         assertEquals(0x03.toByte(), out[e248.valueOffset + 0x2b])
         assertEquals(0x00.toByte(), out[e248.valueOffset + 0x2c])
         assertEquals(0x00.toByte(), out[e248.valueOffset + 0x2d])
-        assertEquals(880, getU32Le(out, e248.valueOffset + 0x2a))
+        assertEquals(856, getU32Le(out, e248.valueOffset + 0x2a))
 
         val e161 = parsed.getValue(QualcommNvm.TAG_QHS_CAP)
         assertEquals(0xC4.toByte(), out[e161.valueOffset + 0x6c])
@@ -125,10 +125,10 @@ class QualcommNvmTuneTest {
         assertEquals(0x09.toByte(), out[e162.valueOffset + 0x45])
         assertEquals(2500, getU16Le(out, e162.valueOffset + 0x44))
 
-        // Idempotent: second application produces identical bytes (Max_PDU stays 880).
+        // Idempotent: second application produces identical bytes (Max_PDU stays 856).
         val second = QualcommNvm.tuneQhsIso(out)
         assertArrayEquals(out, second)
-        assertEquals(880, getU32Le(second, e248.valueOffset + 0x2a))
+        assertEquals(856, getU32Le(second, e248.valueOffset + 0x2a))
     }
 
     @Test
@@ -155,7 +155,7 @@ class QualcommNvmTuneTest {
         val e248 = parsed.getValue(QualcommNvm.TAG_ISO_QHS_FT)
         assertEquals(0x07.toByte(), out[e248.valueOffset + 0x20])
         assertEquals(0x07.toByte(), out[e248.valueOffset + 0x21])
-        assertEquals(880, getU32Le(out, e248.valueOffset + 0x2a))
+        assertEquals(856, getU32Le(out, e248.valueOffset + 0x2a))
         assertEquals(0x07.toByte(), out[e248.valueOffset + 0x4a])
         assertEquals(0x07.toByte(), out[e248.valueOffset + 0x4b])
         assertEquals(2500, getU16Le(out, parsed.getValue(QualcommNvm.TAG_QHS_CAP).valueOffset + 0x6c))

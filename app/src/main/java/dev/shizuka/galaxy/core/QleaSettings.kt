@@ -33,7 +33,7 @@ enum class QleaPriority(val key: String) {
  * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs=5` with no
  * `min_qhs` or `force_qhs`, so the encoder starts at QHS 3 and adapts cleanly up
  * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. [LOCK6] locks at
- * QHS 6 (with tuned controller NVM Max_PDU=880 for zero-loss 1,880 kbps).
+ * QHS 6 (with tuned controller NVM Max_PDU=856 for zero-loss 1,826 kbps).
  *
  * `spf-aptx-adaptive3-ble-enc.so.1`'s `read_simple_config` uses `strtok` without
  * stripping spaces, so every entry must use strict `Key=Value` with zero spaces
@@ -43,6 +43,8 @@ enum class QleaPriority(val key: String) {
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
     /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */
     AUTO6("auto6", null, 6, null, legacy = "qhs6_adaptive"),
+    /** Starts in HQ5_LOSSLESS (min_qhs=5) and adapts smoothly HQ5_LOSSLESS <-> HQ6_LOSSLESS without QHS4->QHS5 glitches. */
+    AUTO56("auto56", 5, 6, null),
     /** Adapts cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. Default. */
     AUTO5("auto5", null, 5, null, legacy = "qhs5"),
     LOCK6("lock6", 6, 6, 6),
@@ -50,13 +52,15 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
     LOCK3("lock3", 3, 3, 3, legacy = "qhs3");
 
-    val locked get() = minQhs != null
+    val locked get() = minQhs != null && minQhs == maxQhs
 
     /** Content of aptxble-config.cfg (strict `Key=Value`, no spaces around `=`). */
     fun configText(): String = buildString {
         appendLine("# shizuka")
         appendLine("global_settings.dynamic_ft=0")
-        if (this@QleaQuality == AUTO6) appendLine("global_settings.rolling_instant_threshold=100")
+        if (this@QleaQuality == AUTO6 || this@QleaQuality == AUTO56) {
+            appendLine("global_settings.rolling_instant_threshold=100")
+        }
         if (minQhs != null) appendLine("global_settings.min_qhs=$minQhs")
         appendLine("global_settings.max_qhs=$maxQhs")
         if (startQhs != null) appendLine("global_settings.force_qhs=$startQhs")
@@ -64,7 +68,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             AUTO5 -> {
                 for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
             }
-            AUTO6 -> {
+            AUTO6, AUTO56 -> {
                 for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
                 for (line in AUTO6_HQ6) appendLine(line)
             }
@@ -75,22 +79,27 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     companion object {
         val DEFAULT = AUTO5
 
+        // In lossless states, ADSP checks `down->instPer != 0` (0x123d4) and compares
+        // quadratic `(Inst-Err * Avg-Err) / 50` against `up->avgPer` (`<=`) and `down->avgPer` (`>`).
+        // `down->instPer=0` disables the lossless instPer DOWN check, `down->avgPer=10000` clears
+        // worst-case FT=7 `(700*700)/50 = 9800` bursts while keeping RSSI fallback intact, and
+        // `up->avgPer=200` prevents transient Inst-Err spikes from resetting the UP timer.
         private val AUTO_CLIMB_TO_HQ5 = listOf(
             "HQ3_UP.hold_ms=3000",
             "HQ3_UP.avgPer=60",
             "HQ4_LOSSLESS_UP.hold_ms=5000",
             "HQ4_LOSSLESS_UP.instPer=60",
-            "HQ4_LOSSLESS_UP.avgPer=60",
+            "HQ4_LOSSLESS_UP.avgPer=200",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-78",
             "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ4_LOSSLESS_DOWN.instPer=120",
-            "HQ4_LOSSLESS_DOWN.avgPer=120",
+            "HQ4_LOSSLESS_DOWN.instPer=0",
+            "HQ4_LOSSLESS_DOWN.avgPer=10000",
             "HQ4_LOSSLESS_DOWN.longPer=0",
             "HQ4_LOSSLESS_DOWN.rssi=-95",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=120",
-            "HQ5_LOSSLESS_DOWN.avgPer=120",
+            "HQ5_LOSSLESS_DOWN.instPer=0",
+            "HQ5_LOSSLESS_DOWN.avgPer=10000",
             "HQ5_LOSSLESS_DOWN.longPer=0",
             "HQ5_LOSSLESS_DOWN.rssi=-92",
         )
@@ -98,10 +107,10 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
         private val AUTO6_HQ6 = listOf(
             "HQ5_LOSSLESS_UP.hold_ms=5000",
             "HQ5_LOSSLESS_UP.instPer=60",
-            "HQ5_LOSSLESS_UP.avgPer=60",
+            "HQ5_LOSSLESS_UP.avgPer=200",
             "HQ6_LOSSLESS_DOWN.hold_ms=3000",
-            "HQ6_LOSSLESS_DOWN.instPer=120",
-            "HQ6_LOSSLESS_DOWN.avgPer=120",
+            "HQ6_LOSSLESS_DOWN.instPer=0",
+            "HQ6_LOSSLESS_DOWN.avgPer=10000",
             "HQ6_LOSSLESS_DOWN.longPer=0",
             "HQ6_LOSSLESS_DOWN.rssi=-83",
         )

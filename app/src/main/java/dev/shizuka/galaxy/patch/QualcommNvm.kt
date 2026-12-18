@@ -107,9 +107,10 @@ object QualcommNvm {
      * Applies QHS6 / ISO flush-timeout (FT=7) and Max_PDU tuning to a Hamilton-family TLV NVM:
      * - Tag 248 (ISO / QHS FT table, length >= 0x4c):
      *   - Raises Entry 0 (+0x20/+0x21) and Entry 1 (+0x4a/+0x4b) max_ft / nominal_ft from 0x05 to 0x07.
-     *   - Lowers Entry 1 Max_PDU(QHS6) at +0x2a..+0x2d (u32 LE) from 982 (0x03d6) to 880 (0x0370):
-     *     8 × 880 B frees 1,088 µs in 15 ms -> 87.6% duty, eliminating 94.9% 2-ear airtime saturation
-     *     (verified 0-loss ~1,880 kbps stereo on WCN7850 + QCC3091).
+     *   - Lowers Entry 1 Max_PDU(QHS6) at +0x2a..+0x2d (u32 LE) from 982 (0x03d6) to 856 (0x0358):
+     *     856 B (1,712 B/ch ≈ 1,826 kbps stereo) frees 1,869–2,109 µs (2.99–3.37 slots) across
+     *     Hamilton FW's eClk/sClk anchor phases, clearing the 3-slot (1,875 µs) cliff that caused
+     *     intermittent 1/3 drop walls at 880 B.
      * - Tag 161 (+0x6c..+0x6d, length >= 0x6e) and Tag 162 (+0x44..+0x45, length >= 0x46):
      *   raises QHS6 PER step-down threshold from 1670 (16.7%) to 2500 (25.0%) uint16 LE.
      *
@@ -125,8 +126,8 @@ object QualcommNvm {
                         val idx = e.valueOffset + rel
                         if (out[idx] == 0x05.toByte()) out[idx] = 0x07.toByte()
                     }
-                    // Entry 1 Max_PDU(QHS6): 982 -> 880 B (8 × 880 B frees 1,088 µs in 15 ms -> 87.6% duty).
-                    patchU32Le(out, e.valueOffset + 0x2a, 982, 880)
+                    // Entry 1 Max_PDU(QHS6): 982 -> 856 B (1,712 B/ch ≈ 1,826 kbps stereo; clears 3-slot 1,875 µs eClk/sClk margin).
+                    patchU32Le(out, e.valueOffset + 0x2a, 982, 856)
                 }
                 TAG_QHS_CAP -> if (e.valueLen >= 0x6e) {
                     patchU16Le(out, e.valueOffset + 0x6c, 1670, 2500)

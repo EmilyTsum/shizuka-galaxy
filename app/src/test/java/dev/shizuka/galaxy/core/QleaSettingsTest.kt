@@ -97,21 +97,49 @@ class QleaSettingsTest {
                 "HQ3_UP.avgPer=60",
                 "HQ4_LOSSLESS_UP.hold_ms=5000",
                 "HQ4_LOSSLESS_UP.instPer=60",
-                "HQ4_LOSSLESS_UP.avgPer=60",
+                "HQ4_LOSSLESS_UP.avgPer=200",
                 "HQ4_LOSSLESS_UP.longPer=0",
                 "HQ4_LOSSLESS_UP.rssi=-78",
                 "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ4_LOSSLESS_DOWN.instPer=120",
-                "HQ4_LOSSLESS_DOWN.avgPer=120",
+                "HQ4_LOSSLESS_DOWN.instPer=0",
+                "HQ4_LOSSLESS_DOWN.avgPer=10000",
                 "HQ4_LOSSLESS_DOWN.longPer=0",
                 "HQ4_LOSSLESS_DOWN.rssi=-95",
                 "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ5_LOSSLESS_DOWN.instPer=120",
-                "HQ5_LOSSLESS_DOWN.avgPer=120",
+                "HQ5_LOSSLESS_DOWN.instPer=0",
+                "HQ5_LOSSLESS_DOWN.avgPer=10000",
                 "HQ5_LOSSLESS_DOWN.longPer=0",
                 "HQ5_LOSSLESS_DOWN.rssi=-92",
             ),
             QleaSettings(quality = QleaQuality.AUTO5).renderConfig().lines().filter { it.isNotEmpty() },
+        )
+
+        val expectedAuto6Tail = listOf(
+            "HQ3_UP.hold_ms=3000",
+            "HQ3_UP.avgPer=60",
+            "HQ4_LOSSLESS_UP.hold_ms=5000",
+            "HQ4_LOSSLESS_UP.instPer=60",
+            "HQ4_LOSSLESS_UP.avgPer=200",
+            "HQ4_LOSSLESS_UP.longPer=0",
+            "HQ4_LOSSLESS_UP.rssi=-78",
+            "HQ4_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ4_LOSSLESS_DOWN.instPer=0",
+            "HQ4_LOSSLESS_DOWN.avgPer=10000",
+            "HQ4_LOSSLESS_DOWN.longPer=0",
+            "HQ4_LOSSLESS_DOWN.rssi=-95",
+            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ5_LOSSLESS_DOWN.instPer=0",
+            "HQ5_LOSSLESS_DOWN.avgPer=10000",
+            "HQ5_LOSSLESS_DOWN.longPer=0",
+            "HQ5_LOSSLESS_DOWN.rssi=-92",
+            "HQ5_LOSSLESS_UP.hold_ms=5000",
+            "HQ5_LOSSLESS_UP.instPer=60",
+            "HQ5_LOSSLESS_UP.avgPer=200",
+            "HQ6_LOSSLESS_DOWN.hold_ms=3000",
+            "HQ6_LOSSLESS_DOWN.instPer=0",
+            "HQ6_LOSSLESS_DOWN.avgPer=10000",
+            "HQ6_LOSSLESS_DOWN.longPer=0",
+            "HQ6_LOSSLESS_DOWN.rssi=-83",
         )
 
         assertEquals(
@@ -120,36 +148,30 @@ class QleaSettingsTest {
                 "global_settings.dynamic_ft=0",
                 "global_settings.rolling_instant_threshold=100",
                 "global_settings.max_qhs=6",
-                "HQ3_UP.hold_ms=3000",
-                "HQ3_UP.avgPer=60",
-                "HQ4_LOSSLESS_UP.hold_ms=5000",
-                "HQ4_LOSSLESS_UP.instPer=60",
-                "HQ4_LOSSLESS_UP.avgPer=60",
-                "HQ4_LOSSLESS_UP.longPer=0",
-                "HQ4_LOSSLESS_UP.rssi=-78",
-                "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ4_LOSSLESS_DOWN.instPer=120",
-                "HQ4_LOSSLESS_DOWN.avgPer=120",
-                "HQ4_LOSSLESS_DOWN.longPer=0",
-                "HQ4_LOSSLESS_DOWN.rssi=-95",
-                "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ5_LOSSLESS_DOWN.instPer=120",
-                "HQ5_LOSSLESS_DOWN.avgPer=120",
-                "HQ5_LOSSLESS_DOWN.longPer=0",
-                "HQ5_LOSSLESS_DOWN.rssi=-92",
-                "HQ5_LOSSLESS_UP.hold_ms=5000",
-                "HQ5_LOSSLESS_UP.instPer=60",
-                "HQ5_LOSSLESS_UP.avgPer=60",
-                "HQ6_LOSSLESS_DOWN.hold_ms=3000",
-                "HQ6_LOSSLESS_DOWN.instPer=120",
-                "HQ6_LOSSLESS_DOWN.avgPer=120",
-                "HQ6_LOSSLESS_DOWN.longPer=0",
-                "HQ6_LOSSLESS_DOWN.rssi=-83",
-            ),
+            ) + expectedAuto6Tail,
             QleaSettings(quality = QleaQuality.AUTO6).renderConfig().lines().filter { it.isNotEmpty() },
         )
 
-        assertTrue(QleaQuality.AUTO6.configText().contains("global_settings.rolling_instant_threshold=100"))
+        assertEquals(QleaQuality.AUTO56, QleaQuality.parse("auto56"))
+        assertEquals(QleaQuality.AUTO56, QleaQuality.parse("AUTO56"))
+        assertFalse(QleaQuality.AUTO56.locked)
+        assertEquals(5, QleaQuality.AUTO56.minQhs)
+        assertEquals(6, QleaQuality.AUTO56.maxQhs)
+        assertNull(QleaQuality.AUTO56.startQhs)
+        assertEquals(
+            listOf(
+                "# shizuka",
+                "global_settings.dynamic_ft=0",
+                "global_settings.rolling_instant_threshold=100",
+                "global_settings.min_qhs=5",
+                "global_settings.max_qhs=6",
+            ) + expectedAuto6Tail,
+            QleaSettings(quality = QleaQuality.AUTO56).renderConfig().lines().filter { it.isNotEmpty() },
+        )
+
+        for (withRolling in listOf(QleaQuality.AUTO6, QleaQuality.AUTO56)) {
+            assertTrue(withRolling.configText().contains("global_settings.rolling_instant_threshold=100"))
+        }
         for (other in listOf(QleaQuality.AUTO5, QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             assertFalse(other.configText().contains("rolling_instant_threshold"))
         }

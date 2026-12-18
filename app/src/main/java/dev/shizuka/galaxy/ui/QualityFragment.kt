@@ -212,7 +212,7 @@ internal class QualityFragment : ShizukaFragment() {
         val locked = key.startsWith("lock")
         val level = key.removePrefix("lock").removePrefix("auto")
         if (locked && level in setOf("3", "4", "5", "6")) lastLockLeLevel = level
-        else if (!locked && level in setOf("5", "6")) lastAutoLeLevel = level
+        else if (!locked && level in setOf("5", "56", "6")) lastAutoLeLevel = level
         val enabled = n.running && !StatusHub.leBusy
         val working = Busy.LE_QUALITY in busy
         leMode.isEnabled = enabled
@@ -240,7 +240,11 @@ internal class QualityFragment : ShizukaFragment() {
                 }
                 opts.map { it.first to getString(it.second) }
             } else {
-                listOf("5" to R.string.le_qhs5_auto, "6" to R.string.le_qhs6_auto).map { it.first to getString(it.second) }
+                listOf(
+                    "5" to R.string.le_qhs5_auto,
+                    "56" to R.string.le_qhs56_auto,
+                    "6" to R.string.le_qhs6_auto,
+                ).map { it.first to getString(it.second) }
             },
             level,
             summary = if (working) getString(R.string.mode_switching) else null,

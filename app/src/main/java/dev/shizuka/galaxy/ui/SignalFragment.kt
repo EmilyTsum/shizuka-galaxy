@@ -87,14 +87,22 @@ internal class SignalFragment : ShizukaFragment() {
             val bn = q.intOrNull("bn")
             val qualKey = n.qlea?.stringOrNull("quality") ?: "auto5"
             val isLocked = qualKey.startsWith("lock")
-            val cfgLevel = qualKey.removePrefix("lock").removePrefix("auto").toIntOrNull()
+            val suffix = qualKey.removePrefix("lock").removePrefix("auto")
+            val range = if (!isLocked && suffix.length == 2 && suffix[0].isDigit() && suffix[1].isDigit()) {
+                (suffix[0] - '0') to (suffix[1] - '0')
+            } else {
+                null
+            }
+            val cfgLevel = if (range == null) suffix.toIntOrNull() else null
             val qhsBase = when {
+                activeQhs != null && range != null -> getString(R.string.signal_qhs_range, activeQhs, range.first, range.second)
                 activeQhs != null && cfgLevel != null -> if (isLocked) {
                     getString(R.string.signal_qhs_locked, activeQhs)
                 } else {
                     getString(R.string.signal_qhs_auto, activeQhs, cfgLevel)
                 }
                 activeQhs != null -> getString(R.string.link_qhs, activeQhs)
+                range != null -> getString(R.string.signal_qhs_cfg_range, range.first, range.second)
                 cfgLevel != null -> getString(
                     if (isLocked) R.string.signal_qhs_cfg_locked else R.string.signal_qhs_cfg_auto,
                     cfgLevel,

@@ -221,6 +221,7 @@
     <string name="le_quality_ceiling">Up to</string>
     <string name="le_quality_level">Level</string>
     <string name="le_qhs5_auto">QHS 5 · up to 1,740 kbps (recommended)</string>
+    <string name="le_qhs56_auto">Auto 5–6 · QHS 5–6 (starts at 5, up to ~1.9 Mbps)</string>
     <string name="le_qhs6_auto">QHS 6 · up to 2.1 Mbps</string>
     <string name="le_qhs6_lock">QHS 6 · Lossless ~1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5 · Lossless 1,740 kbps</string>
@@ -246,6 +247,8 @@
     <string name="signal_qhs_locked">QHS %1$d (locked)</string>
     <string name="signal_qhs_cfg_auto">– / max %1$d</string>
     <string name="signal_qhs_cfg_locked">– (locked %1$d)</string>
+    <string name="signal_qhs_range">QHS %1$d (%2$d–%3$d)</string>
+    <string name="signal_qhs_cfg_range">– (%1$d–%2$d)</string>
     <string name="signal_qhs_with_bn">%1$s · BN %2$d</string>
     <string name="signal_retransmit">Retransmits (long-term)</string>
     <string name="signal_lost">Lost packets</string>
