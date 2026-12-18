@@ -86,10 +86,12 @@ fi
       until nsenter -t 1 -m -- pm path android >/dev/null 2>&1; do sleep 2; done
       continue
     fi
-    if [ "$code" = 0 ]; then
-      log "helper exited cleanly (0)"
-      break
-    fi
+    case "$code" in
+      0|130|143)
+        log "helper stopped cleanly ($code)"
+        break
+        ;;
+    esac
     now=$(date +%s)
     if [ $((now - window_start)) -ge 300 ]; then
       window_start=$now

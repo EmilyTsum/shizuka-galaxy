@@ -215,10 +215,9 @@ internal object LinkTelemetry {
         }
     }
 
-    /** Nominal LE Audio transport latency in ms for low-latency modes, or null for standard modes. */
+    /** Nominal LE Audio transport latency in ms for low-latency mode, or null for standard modes. */
     fun estimatedLatencyMs(priority: QleaPriority, ft: Int? = null): Int? = when {
-        priority == QleaPriority.LC3_LL -> 8
-        priority == QleaPriority.APTX_LL -> 29
+        priority == QleaPriority.LC3_LL -> 14
         ft != null && ft in 1..2 -> 29
         else -> null
     }

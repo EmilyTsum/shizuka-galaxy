@@ -15,7 +15,7 @@ import org.junit.Test
 class UiStateTest {
     @Test
     fun parsesQleaStatePrioritiesAndQualities() {
-        val auto56AptxLl = QleaState.parse(
+        val auto56LegacyLl = QleaState.parse(
             JSONObject(
                 """{
                     "priority": "aptx_ll",
@@ -25,9 +25,9 @@ class UiStateTest {
             ),
             a2dpActive = false,
         )
-        assertEquals(QleaPriority.APTX_LL, auto56AptxLl.priority)
-        assertEquals(QleaQuality.AUTO56, auto56AptxLl.quality)
-        assertEquals("Air6 Pro", auto56AptxLl.leDevice?.displayName)
+        assertEquals(QleaPriority.LC3_LL, auto56LegacyLl.priority)
+        assertEquals(QleaQuality.AUTO56, auto56LegacyLl.quality)
+        assertEquals("Air6 Pro", auto56LegacyLl.leDevice?.displayName)
 
         val lock6Lc3Ll = QleaState.parse(
             JSONObject("""{"priority": "lc3_ll", "quality": "lock6"}"""),
@@ -140,14 +140,13 @@ class UiStateTest {
         assertEquals("QHS 4 / max 5", LinkTelemetry.formatQhsLabel(4, QleaQuality.AUTO5))
         assertEquals("– / max 6", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO6))
 
-        assertEquals(29, LinkTelemetry.estimatedLatencyMs(QleaPriority.APTX_LL))
-        assertEquals(8, LinkTelemetry.estimatedLatencyMs(QleaPriority.LC3_LL))
+        assertEquals(14, LinkTelemetry.estimatedLatencyMs(QleaPriority.LC3_LL))
         assertEquals(29, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 2))
         assertNull(LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 4))
     }
 
     @Test
-    fun nowExposesTypedAptxLowLatencyFlags() {
+    fun nowExposesTypedGameModeFlagsAndMigratesLegacyAptxLl() {
         val frame = JSONObject(
             """{
                 "helper_running": true,
@@ -162,12 +161,11 @@ class UiStateTest {
             }""",
         )
         val n = Now(frame)
-        assertEquals(QleaPriority.APTX_LL, n.lePriorityEnum)
-        assertEquals("aptx_ll", n.lePriority)
+        assertEquals(QleaPriority.LC3_LL, n.lePriorityEnum)
+        assertEquals("lc3_ll", n.lePriority)
         assertEquals(QleaQuality.AUTO56, n.leQuality)
-        assertTrue(n.leAptxLowLatency)
-        assertTrue(n.leUsesAptx)
-        assertFalse(n.leGameMode)
+        assertFalse(n.leUsesAptx)
+        assertTrue(n.leGameMode)
     }
 
     @Test

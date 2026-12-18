@@ -304,11 +304,13 @@ hook_guard_empty_cap:
 .Lguard_skip:
     b   orig_guard_533520
 
-/* Hook 11 @ 0xa79cb8: btsnd_hcic_ble_set_cig_params -> 0x2063 (runtime-dynamic via persist.bluetooth.shizuka_cig_*)
- * Fast guard: param_len >= 24, SDU_Interval_C_To_P == 15000 us, CIS_Count in 1..4.
+/* Hook 11 @ 0xa79cb8: btsnd_hcic_ble_set_cig_params -> 0x2063 for 7.5 ms LC3 low-latency (lc3_ll).
+ * QLEA (15000 us) is intentionally untouched: WCN7850 0x2063 rejects QHS PHY (0x11) and Max_PDU > 251 (0x12),
+ * and without QHS PHY the BT SoC never sends a BN Table to ADSP so libaptXAdaptiveEnc3 cannot encode.
+ * Standard LC3 (7500 us, Max_SDU <= 251) needs no BN Table and drops transport latency from ~34 ms to ~11 ms.
  * Runtime properties (osi_property_get_int32):
- *   shizuka_cig_en (default 1; 0 disables), shizuka_cig_ll_max (35, 1..200),
- *   shizuka_cig_ft (2, 1..7), shizuka_cig_pdu (251, 251..982), shizuka_cig_nse (4, 2..6). */
+ *   shizuka_cig_en (default 1; 0 disables), shizuka_cig_ll_max (45, 1..200),
+ *   shizuka_cig_ft (2, 1..7), shizuka_cig_nse (3, 1..6). */
 .balign 4
 .global hook_cig_test
 hook_cig_test:
@@ -316,7 +318,7 @@ hook_cig_test:
     b.lo .Lcig_orig
     ldr w4, [x1]
     lsr w4, w4, #8              /* SDU_Interval_C_To_P (bytes 1..3, 24-bit LE) */
-    mov w5, #0x3a98             /* 15000 us */
+    mov w5, #0x1d4c             /* 7500 us (7.5 ms LC3 low-latency) */
     cmp w4, w5
     b.ne .Lcig_orig
     ldrb w6, [x1, #14]          /* CIS_Count (N) */
@@ -340,7 +342,7 @@ hook_cig_test:
     cbz w0, .Lcig_restore_orig
 
     adr x0, .Lprop_cig_ll_max
-    mov w1, #35
+    mov w1, #45
     bl  osi_property_get_int32_df51b8
     mov w4, #1
     cmp w0, w4
@@ -352,6 +354,20 @@ hook_cig_test:
     cmp w4, w0
     b.hi .Lcig_restore_orig
 
+    /* Verify every CIS has Max_SDU <= 251 before rewriting to 0x2063. */
+    add x7, x20, #15
+    ldrb w15, [x20, #14]
+.Lcig_check_sdu:
+    ldrh w9, [x7, #1]
+    ldrh w10, [x7, #3]
+    cmp w9, #251
+    b.hi .Lcig_restore_orig
+    cmp w10, #251
+    b.hi .Lcig_restore_orig
+    add x7, x7, #9
+    subs w15, w15, #1
+    b.ne .Lcig_check_sdu
+
     adr x0, .Lprop_cig_ft
     mov w1, #2
     bl  osi_property_get_int32_df51b8
@@ -362,42 +378,32 @@ hook_cig_test:
     cmp w0, w4
     csel w23, w4, w0, gt        /* w23 = FT (1..7) */
 
-    adr x0, .Lprop_cig_pdu
-    mov w1, #251
-    bl  osi_property_get_int32_df51b8
-    mov w4, #251
-    cmp w0, w4
-    csel w0, w4, w0, lt
-    mov w4, #982
-    cmp w0, w4
-    csel w24, w4, w0, gt        /* w24 = Max_PDU cap (251..982) */
-
     adr x0, .Lprop_cig_nse
-    mov w1, #4
+    mov w1, #3
     bl  osi_property_get_int32_df51b8
-    mov w4, #2
+    mov w4, #1
     cmp w0, w4
     csel w0, w4, w0, lt
     mov w4, #6
     cmp w0, w4
-    csel w12, w4, w0, gt        /* w12 = QLEA NSE (2..6) */
+    csel w12, w4, w0, gt        /* w12 = NSE (1..6) */
 
     /* Copy bytes 0..6 (CIG_ID, SDU_Interval_C_To_P, SDU_Interval_P_To_C).
-     * 0x2063 requires SDU_Interval_P_To_C in 0x0000FF..0x0FFFFF; mirror 15000 us when 0. */
+     * 0x2063 requires SDU_Interval_P_To_C in 0x0000FF..0x0FFFFF; mirror 7500 us when 0. */
     ldr x4, [x20]
     str x4, [sp]
     ldrh w4, [sp, #4]
     ldrb w5, [sp, #6]
     orr w4, w4, w5, lsl #16
     cbnz w4, .Lcig_ptc_ok
-    mov w4, #0x3a98
+    mov w4, #0x1d4c
     strh w4, [sp, #4]
     strb wzr, [sp, #6]
 .Lcig_ptc_ok:
     strb w23, [sp, #7]          /* FT_C_To_P */
     strb w23, [sp, #8]          /* FT_P_To_C */
-    mov w4, #12
-    strb w4, [sp, #9]           /* ISO_Interval = 12 (15 ms) lo */
+    mov w4, #6
+    strb w4, [sp, #9]           /* ISO_Interval = 6 (7.5 ms) lo */
     strb wzr, [sp, #10]         /* ISO_Interval hi */
     ldrb w4, [x20, #7]
     strb w4, [sp, #11]          /* SCA */
@@ -414,57 +420,23 @@ hook_cig_test:
 .Lcig_loop:
     ldrb w11, [x7]
     strb w11, [x8]              /* CIS_ID */
-    ldrh w9, [x7, #1]           /* max_sdu_m */
-    ldrh w10, [x7, #3]          /* max_sdu_s */
-    cmp w9, #251
-    mov w11, #2
-    csel w11, w11, w12, ls      /* NSE = max_sdu_m <= 251 ? 2 : qlea_nse */
-    strb w11, [x8, #1]
-
-    cmp w9, #251
-    b.hi .Lcig_m_split
-    mov w11, w9
-    cmp w9, #0
-    cset w13, ne
-    b   .Lcig_m_done
-.Lcig_m_split:
-    add w11, w9, #1
-    lsr w11, w11, #1
-    cmp w11, w24
-    csel w11, w11, w24, ls
-    mov w13, #2
-    lsl w4, w11, #1             /* clamp Max_SDU_C_To_P <= Max_PDU * BN */
-    cmp w9, w4
-    csel w9, w9, w4, ls
-.Lcig_m_done:
+    strb w12, [x8, #1]          /* NSE */
+    ldrh w9, [x7, #1]           /* Max_SDU_C_To_P (<= 251) */
+    ldrh w10, [x7, #3]          /* Max_SDU_P_To_C (<= 251) */
     strh w9, [x8, #2]           /* Max_SDU_C_To_P */
-    strh w11, [x8, #6]          /* Max_PDU_C_To_P */
-    strb w13, [x8, #12]         /* BN_C_To_P */
-
-    cmp w10, #251
-    b.hi .Lcig_s_split
-    mov w11, w10
-    cmp w10, #0
-    cset w13, ne
-    b   .Lcig_s_done
-.Lcig_s_split:
-    add w11, w10, #1
-    lsr w11, w11, #1
-    cmp w11, w24
-    csel w11, w11, w24, ls
-    mov w13, #2
-    lsl w4, w11, #1
-    cmp w10, w4
-    csel w10, w10, w4, ls
-.Lcig_s_done:
     strh w10, [x8, #4]          /* Max_SDU_P_To_C */
-    strh w11, [x8, #8]          /* Max_PDU_P_To_C */
-    strb w13, [x8, #13]         /* BN_P_To_C */
-
+    strh w9, [x8, #6]           /* Max_PDU_C_To_P */
+    strh w10, [x8, #8]          /* Max_PDU_P_To_C */
     ldrb w11, [x7, #5]
     strb w11, [x8, #10]         /* PHY_C_To_P */
     ldrb w11, [x7, #6]
     strb w11, [x8, #11]         /* PHY_P_To_C */
+    cmp w9, #0
+    cset w13, ne
+    strb w13, [x8, #12]         /* BN_C_To_P (1 if sdu>0 else 0) */
+    cmp w10, #0
+    cset w13, ne
+    strb w13, [x8, #13]         /* BN_P_To_C (1 if sdu>0 else 0) */
 
     add x7, x7, #9
     add x8, x8, #14
@@ -503,8 +475,6 @@ hook_cig_test:
 .Lprop_cig_ll_max: .asciz "persist.bluetooth.shizuka_cig_ll_max"
 .balign 4
 .Lprop_cig_ft:     .asciz "persist.bluetooth.shizuka_cig_ft"
-.balign 4
-.Lprop_cig_pdu:    .asciz "persist.bluetooth.shizuka_cig_pdu"
 .balign 4
 .Lprop_cig_nse:    .asciz "persist.bluetooth.shizuka_cig_nse"
 .balign 4

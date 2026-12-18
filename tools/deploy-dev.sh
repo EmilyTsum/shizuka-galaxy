@@ -71,7 +71,14 @@ sup=$(cat "$S/service.pid" 2>/dev/null || true)
 pid=$(cat "$S/helper.pid" 2>/dev/null || true)
 kill_if_match "$sup" 'service\.sh'
 kill_if_match "$pid" 'shizuka-helper'
-sleep 1
+for hp in $(pidof shizuka-helper 2>/dev/null || true); do
+  kill_if_match "$hp" 'shizuka-helper'
+done
+i=0
+while [ $i -lt 20 ] && pidof shizuka-helper >/dev/null 2>&1; do
+  sleep 0.2 2>/dev/null || sleep 1
+  i=$((i + 1))
+done
 rm -f "$S/helper.pid" "$S/service.pid"
 rm -rf /dev/.shizuka_galaxy_service 2>/dev/null || true
 

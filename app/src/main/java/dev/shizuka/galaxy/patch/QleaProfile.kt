@@ -97,14 +97,12 @@ class QleaProfile(
         )
         val qosEntries = listOf(
             QosSpec(QOS_R15_L110, retransmissionNumber = 15, maxTransportLatency = 110),
-            QosSpec(QOS_R3_L30, retransmissionNumber = 3, maxTransportLatency = 30, targetLatency = "LOW"),
             QosSpec(QOS_R3_L8, retransmissionNumber = 3, maxTransportLatency = 8, targetLatency = "LOW"),
             QosSpec(QOS_R3_L15, retransmissionNumber = 3, maxTransportLatency = 15, targetLatency = "LOW"),
         ).map(QosSpec::toJson)
         val configEntries = listOf(
             SetConfigSpec(CFG_48, CODEC_48, QOS_R15_L110),
             SetConfigSpec(CFG_96, CODEC_96, QOS_R15_L110),
-            SetConfigSpec(CFG_48_LL, CODEC_48, QOS_R3_L30),
             SetConfigSpec(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
             SetConfigSpec(CFG_LC3_LL_155_R3_L15, CODEC_LC3_48_3_155, QOS_R3_L15),
             SetConfigSpec(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
@@ -125,7 +123,6 @@ class QleaProfile(
         val managedMedia = setOf(
             CFG_48,
             CFG_96,
-            CFG_48_LL,
             CFG_LC3_LL_155_R3_L8,
             CFG_LC3_LL_155_R3_L15,
             CFG_LC3_LL_155,
@@ -152,7 +149,6 @@ class QleaProfile(
                     val ordered = when (priority) {
                         QleaPriority.LOSSLESS_48 -> listOf(CFG_48, CFG_96) + kept
                         QleaPriority.HQ_96 -> listOf(CFG_96, CFG_48) + kept
-                        QleaPriority.APTX_LL -> listOf(CFG_48_LL, CFG_48, CFG_96) + kept
                         QleaPriority.LC3_LL -> gameTop + kept.filterNot { it in gameTop }
                         QleaPriority.LC3 -> kept
                     }
@@ -219,13 +215,11 @@ class QleaProfile(
         const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
         const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
         const val QOS_R15_L110 = "VND_QoS_Config_R15_L110"
-        const val QOS_R3_L30 = "VND_QoS_Config_R3_L30"
         const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
         const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
         const val QOS_LOW_LATENCY = "QoS_Config_Low_Latency"
         const val CFG_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_High_Reliability"
         const val CFG_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96_High_Reliability"
-        const val CFG_48_LL = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48_Low_Latency"
         const val CFG_LC3_LL_155_R3_L8 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L8"
         const val CFG_LC3_LL_155_R3_L15 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_R3_L15"
         const val CFG_LC3_LL_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs_Low_Latency"

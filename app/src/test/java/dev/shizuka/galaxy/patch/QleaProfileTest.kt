@@ -82,26 +82,17 @@ class QleaProfileTest {
         assertEquals("VND_QoS_Config_R15_L110", qleaQos.getString("name"))
         assertEquals(15, qleaQos.getInt("retransmission_number"))
         assertEquals(110, qleaQos.getInt("max_transport_latency"))
-        val qleaLlQos = cfgPatched.getJSONArray("qos_configurations").getJSONObject(1)
-        assertEquals(QleaProfile.QOS_R3_L30, qleaLlQos.getString("name"))
-        assertEquals("LOW", qleaLlQos.getString("target_latency"))
-        assertEquals(3, qleaLlQos.getInt("retransmission_number"))
-        assertEquals(30, qleaLlQos.getInt("max_transport_latency"))
-        assertEquals(QleaProfile.QOS_R3_L8, cfgPatched.getJSONArray("qos_configurations").getJSONObject(2).getString("name"))
-        assertEquals(QleaProfile.QOS_R3_L15, cfgPatched.getJSONArray("qos_configurations").getJSONObject(3).getString("name"))
+        assertEquals(QleaProfile.QOS_R3_L8, cfgPatched.getJSONArray("qos_configurations").getJSONObject(1).getString("name"))
+        assertEquals(QleaProfile.QOS_R3_L15, cfgPatched.getJSONArray("qos_configurations").getJSONObject(2).getString("name"))
         val cfg48 = cfgPatched.getJSONArray("configurations").getJSONObject(0)
         val cfg96 = cfgPatched.getJSONArray("configurations").getJSONObject(1)
-        val cfg48Ll = cfgPatched.getJSONArray("configurations").getJSONObject(2)
         assertEquals(QleaProfile.CFG_48, cfg48.getString("name"))
         assertEquals(QleaProfile.QOS_R15_L110, cfg48.getJSONArray("qos_config_name").getString(0))
         assertEquals(QleaProfile.CFG_96, cfg96.getString("name"))
         assertEquals(QleaProfile.QOS_R15_L110, cfg96.getJSONArray("qos_config_name").getString(0))
-        assertEquals(QleaProfile.CFG_48_LL, cfg48Ll.getString("name"))
-        assertEquals(QleaProfile.CODEC_48, cfg48Ll.getString("codec_config_name"))
-        assertEquals(QleaProfile.QOS_R3_L30, cfg48Ll.getJSONArray("qos_config_name").getString(0))
-        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L8, cfgPatched.getJSONArray("configurations").getJSONObject(3).getString("name"))
-        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L15, cfgPatched.getJSONArray("configurations").getJSONObject(4).getString("name"))
-        assertEquals(QleaProfile.CFG_LC3_LL_155, cfgPatched.getJSONArray("configurations").getJSONObject(5).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L8, cfgPatched.getJSONArray("configurations").getJSONObject(2).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155_R3_L15, cfgPatched.getJSONArray("configurations").getJSONObject(3).getString("name"))
+        assertEquals(QleaProfile.CFG_LC3_LL_155, cfgPatched.getJSONArray("configurations").getJSONObject(4).getString("name"))
 
         val scnStock = JSONObject().put("scenarios", JSONArray()
             .put(JSONObject().put("name", "Media").put("configurations", JSONArray().put("LC3_Media_1")))
@@ -118,10 +109,6 @@ class QleaProfileTest {
         }
         assertEquals(listOf(QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"), scnList("Media", QleaPriority.LOSSLESS_48))
         assertEquals(listOf(QleaProfile.CFG_96, QleaProfile.CFG_48, "LC3_Media_1"), scnList("Media", QleaPriority.HQ_96))
-        assertEquals(
-            listOf(QleaProfile.CFG_48_LL, QleaProfile.CFG_48, QleaProfile.CFG_96, "LC3_Media_1"),
-            scnList("Media", QleaPriority.APTX_LL),
-        )
         assertEquals(
             listOf(
                 QleaProfile.CFG_LC3_LL_155_R3_L8,
@@ -147,13 +134,10 @@ class QleaProfileTest {
         )
         assertTrue(QleaPriority.LOSSLESS_48.isAptx)
         assertTrue(QleaPriority.HQ_96.isAptx)
-        assertTrue(QleaPriority.APTX_LL.isAptx)
-        assertTrue(QleaPriority.APTX_LL.isLowLatency)
-        assertTrue(QleaPriority.APTX_LL.needsDspConfig)
         assertFalse(QleaPriority.LC3_LL.isAptx)
         assertTrue(QleaPriority.LC3_LL.isLowLatency)
         assertFalse(QleaPriority.LC3.isAptx)
-        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("aptx_ll"))
+        assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("aptx_ll"))
         assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("lc3_ll"))
     }
 

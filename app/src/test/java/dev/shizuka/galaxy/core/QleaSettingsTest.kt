@@ -11,8 +11,9 @@ import org.junit.Test
 class QleaSettingsTest {
     @Test
     fun priorityMetadataAndParsing() {
-        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("aptx_ll"))
-        assertEquals(QleaPriority.APTX_LL, QleaPriority.parse("APTX_LL"))
+        assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("lc3_ll"))
+        assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("aptx_ll"))
+        assertEquals(QleaPriority.LC3_LL, QleaPriority.parse("APTX_LL"))
         assertNull(QleaPriority.parse("unknown"))
 
         assertTrue(QleaPriority.LOSSLESS_48.isAptx)
@@ -22,10 +23,6 @@ class QleaSettingsTest {
         assertTrue(QleaPriority.HQ_96.isAptx)
         assertFalse(QleaPriority.HQ_96.isLowLatency)
         assertTrue(QleaPriority.HQ_96.needsDspConfig)
-
-        assertTrue(QleaPriority.APTX_LL.isAptx)
-        assertTrue(QleaPriority.APTX_LL.isLowLatency)
-        assertTrue(QleaPriority.APTX_LL.needsDspConfig)
 
         assertFalse(QleaPriority.LC3_LL.isAptx)
         assertTrue(QleaPriority.LC3_LL.isLowLatency)

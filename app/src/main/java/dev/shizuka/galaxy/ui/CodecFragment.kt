@@ -200,7 +200,6 @@ internal class CodecFragment : ShizukaFragment() {
         val allModes = listOf(
             QleaPriority.LOSSLESS_48,
             QleaPriority.HQ_96,
-            QleaPriority.APTX_LL,
             QleaPriority.LC3_LL,
             QleaPriority.LC3,
         )
@@ -219,13 +218,10 @@ internal class CodecFragment : ShizukaFragment() {
             n.leUsesAptx && activeRate == null -> getString(R.string.codec_le_fallback_lc3)
             priority == QleaPriority.HQ_96 && activeRate != null && activeRate != 96000 ->
                 getString(R.string.codec_le_fallback_rate, CodecLabels.khz(96000), CodecLabels.khz(activeRate))
-            (priority == QleaPriority.LOSSLESS_48 || priority == QleaPriority.APTX_LL) &&
-                activeRate != null && activeRate != 48000 ->
+            priority == QleaPriority.LOSSLESS_48 && activeRate != null && activeRate != 48000 ->
                 getString(R.string.codec_le_fallback_rate, CodecLabels.khz(48000), CodecLabels.khz(activeRate))
             priority == QleaPriority.LOSSLESS_48 && activeRate == 48000 && !activeLossless ->
                 getString(R.string.codec_le_fallback_lossy)
-            priority == QleaPriority.APTX_LL && q?.ft != null && q.ft > 2 ->
-                getString(R.string.codec_le_fallback_ft, q.ft)
             !n.leUsesAptx && activeRate != null -> getString(R.string.codec_le_fallback_aptx)
             else -> null
         }

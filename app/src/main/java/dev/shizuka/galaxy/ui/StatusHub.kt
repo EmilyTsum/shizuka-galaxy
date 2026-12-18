@@ -44,7 +44,6 @@ internal class Now(s: JSONObject) {
     val lePriority: String = lePriorityEnum.key
     val leQuality: QleaQuality = qleaState.quality
     val leGameMode: Boolean = qleaOn && lePriorityEnum == QleaPriority.LC3_LL
-    val leAptxLowLatency: Boolean = qleaOn && lePriorityEnum == QleaPriority.APTX_LL
     val leUsesAptx: Boolean = qleaOn && lePriorityEnum.isAptx
     val connected = dev != null || leDev != null
     val streaming = linkState?.active == true
@@ -86,7 +85,7 @@ internal object StatusHub {
     /** Requests in flight (see [Busy]), refcounted so overlapping requests never clear early. */
     val busy: Set<String> get() = busyCounts.keys
     val leBusy get() = busy.any { it.startsWith("le-") }
-    /** Last non-game LE Audio priority ("48k", "96k", or "aptx_ll"). */
+    /** Last non-game LE Audio priority ("48k" or "96k"). */
     var lastNonGameLePriority: String = QleaPriority.LOSSLESS_48.key
     /** Last selected Auto and Lock LE quality modes, preserved across mode toggles and restarts. */
     var lastAutoLeQuality: QleaQuality = QleaQuality.AUTO5

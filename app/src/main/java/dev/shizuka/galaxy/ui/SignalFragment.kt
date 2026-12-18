@@ -90,6 +90,11 @@ internal class SignalFragment : ShizukaFragment() {
             } else {
                 link.level?.let { add(LinkHeroPreference.Pill(getString(R.string.quality_level, it))) }
                 if (link.lossless) add(LinkHeroPreference.Pill(getString(R.string.pill_lossless)))
+                if (n.leGameMode) {
+                    LinkTelemetry.estimatedLatencyMs(n.lePriorityEnum)?.let { ms ->
+                        add(LinkHeroPreference.Pill(getString(R.string.pill_latency_ms, ms)))
+                    }
+                }
             }
         }
         hero.update(

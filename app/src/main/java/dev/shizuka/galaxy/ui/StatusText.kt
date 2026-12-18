@@ -21,7 +21,6 @@ internal class StatusText(private val c: Context) {
             !n.qleaOn -> c.getString(R.string.now_le_lc3)
             n.lePriorityEnum == QleaPriority.LC3_LL -> c.getString(R.string.now_le_lc3_ll)
             n.lePriorityEnum == QleaPriority.LC3 -> c.getString(R.string.now_le_lc3)
-            n.lePriorityEnum == QleaPriority.APTX_LL -> c.getString(R.string.now_qlea_ll)
             n.lePriorityEnum == QleaPriority.HQ_96 -> c.getString(R.string.now_qlea, CodecLabels.khz(96000))
             else -> c.getString(R.string.now_qlea_lossless, CodecLabels.khz(48000))
         }
@@ -31,9 +30,6 @@ internal class StatusText(private val c: Context) {
             !n.leUsesAptx -> R.string.now_le_lc3
             else -> R.string.now_le_audio
         })
-        if (n.leAptxLowLatency) {
-            return c.getString(R.string.now_qlea_ll_rate, CodecLabels.khz(rate))
-        }
         return c.getString(if (link.lossless) R.string.now_qlea_lossless else R.string.now_qlea, CodecLabels.khz(rate))
     }
 
@@ -116,7 +112,6 @@ internal class StatusText(private val c: Context) {
     fun leModeLabel(priority: QleaPriority): String = c.getString(when (priority) {
         QleaPriority.LOSSLESS_48 -> R.string.codec_le_mode_48k
         QleaPriority.HQ_96 -> R.string.codec_le_mode_96k
-        QleaPriority.APTX_LL -> R.string.codec_le_mode_aptx_ll
         QleaPriority.LC3_LL -> R.string.codec_le_lc3_ll
         QleaPriority.LC3 -> R.string.codec_le_lc3
     })

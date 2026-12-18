@@ -125,7 +125,7 @@ class QleaFeature(
         qlea?.jni?.takeIf { target == jniPath }?.namespaces ?: throw Unsupported("not a shared target: $target")
 
     override fun wantsSharedPatch(target: String): Boolean =
-        target == jniPath && settingsProvider().priority.isAptx
+        target == jniPath && settingsProvider().priority != QleaPriority.LC3
 
     override fun ownContributionSha256(target: String): String {
         val q = qlea?.takeIf { target == jniPath } ?: throw Unsupported("not a shared target: $target")

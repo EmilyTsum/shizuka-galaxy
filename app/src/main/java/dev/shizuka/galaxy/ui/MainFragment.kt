@@ -105,7 +105,6 @@ internal class MainFragment : ShizukaFragment() {
             val primaryModes = listOf(
                 QleaPriority.LOSSLESS_48,
                 QleaPriority.HQ_96,
-                QleaPriority.APTX_LL,
                 QleaPriority.LC3_LL,
             )
             val modes = if (n.lePriorityEnum == QleaPriority.LC3) primaryModes + QleaPriority.LC3 else primaryModes
