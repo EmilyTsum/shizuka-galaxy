@@ -68,9 +68,11 @@ class QleaLinkStats {
             TX_SUMMARY.find(text)?.let { m ->
                 val bytes = m.groupValues[1].toLongOrNull()?.takeIf { it >= 0 } ?: return true
                 val frames = m.groupValues[2].toIntOrNull()?.takeIf { it >= 0 } ?: return true
-                if (txChunks.isNotEmpty() && time < txChunks.last().time) return true
+                if (txChunks.isNotEmpty() && (time < txChunks.last().time || time - txChunks.last().time > TX_GAP_RESET_S)) {
+                    txChunks.clear()
+                }
                 txChunks.addLast(TxChunk(time, bytes, frames))
-                lastTxS = if (lastTxS.isNaN()) time else maxOf(lastTxS, time)
+                lastTxS = time
                 while (txChunks.size > 1 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
             }
             return true
@@ -83,7 +85,14 @@ class QleaLinkStats {
             if (context != null) reset()
             context = ctx
         }
-        lastS = if (lastS.isNaN()) time else maxOf(lastS, time)
+        if (!lastS.isNaN() && (time - lastS > STALE_GAP_RESET_S || time < lastS)) {
+            for (e in ears) {
+                e.counts.clear()
+                e.unackedCounts.clear()
+            }
+            txChunks.clear()
+        }
+        lastS = time
         if (qIdx >= 0) {
             val after = qIdx + 6
             if (after < text.length) {
@@ -306,6 +315,8 @@ class QleaLinkStats {
     companion object {
         const val LOSS_WINDOW_S = 2.0
         const val TX_WINDOW_S = 1.5
+        const val TX_GAP_RESET_S = 0.5
+        private const val STALE_GAP_RESET_S = 5.0
         private const val ASYMMETRIC_FLUSH_MIN_PKT_S = 5.0
         private const val ASYMMETRIC_FLUSH_RATIO = 3.0
         private val CONTEXT = Regex("^([0-9a-f]+):[0-9a-f]{2}:")

@@ -114,6 +114,7 @@ object HelperMain {
     private var recoveringUntilMs = 0L
     private var transportSwitch: TransportSwitchState? = null
     private var lastQhsHciBtPid: Int? = null
+    private var qhsCycledBtPid: Int? = null
     private var qhsHciAttemptBtPid: Int? = null
     private var qhsHciAttempts = 0
     private var qhsHciNextRetryMs = 0L
@@ -243,6 +244,7 @@ object HelperMain {
                     .getOrNull()?.also { bridge = it }
             }
             if (b == null) {
+                resetQhsHciState()
                 lastCodec = null
                 lastLeDevice = null
                 guard.reset()
@@ -266,9 +268,14 @@ object HelperMain {
                 throw t
             }
             maybeSendQhsHci(b, now)
+            val prevLeDevice = lastLeDevice
             lastLeDevice = runCatching { b.activeLeAudioDevice() }
                 .onFailure { if (isDeadBluetooth(it)) resetDeadBridge(b, it) }
                 .getOrNull()
+            if (prevLeDevice == null && lastLeDevice != null && qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS) {
+                qhsHciAttempts = 0
+                qhsHciNextRetryMs = 0L
+            }
             val codec = runCatching { b.activeCodec() }.getOrElse {
                 if (isDeadBluetooth(it)) {
                     resetDeadBridge(b, it)
@@ -278,6 +285,7 @@ object HelperMain {
                 null
             }
             if (bridge == null) {
+                resetQhsHciState()
                 lastCodec = null
                 lastLeDevice = null
                 guard.reset()
@@ -401,6 +409,7 @@ object HelperMain {
     private fun resetDeadBridge(b: BluetoothBridge, t: Throwable) {
         log("bluetooth binder lost (${t.javaClass.simpleName}: ${t.message}); resetting bridge")
         if (bridge === b) bridge = null
+        resetQhsHciState()
         transportSwitch?.takeIf { it.state == "pending" }?.let { ts ->
             val err = "Bluetooth binder lost"
             transportSwitch = ts.copy(state = "failed", error = err, updatedAtMs = Sys.elapsedMs())
@@ -526,15 +535,20 @@ object HelperMain {
         }
     }
 
+    private fun resetQhsHciState() {
+        lastQhsHciBtPid = null
+        qhsCycledBtPid = null
+        qhsHciAttemptBtPid = null
+        qhsHciAttempts = 0
+        qhsHciNextRetryMs = 0L
+        qleaFeature.resetQhsHciCache()
+    }
+
     /** Sends BTM_ConfigQHS (fc51 01 00/01/02 03) once per com.android.bluetooth lifetime when QLEA is active. */
     private fun maybeSendQhsHci(b: BluetoothBridge, now: Long) {
         val btPid = Sys.bluetoothPid()
         if (btPid == null || !b.adapter.isEnabled) {
-            lastQhsHciBtPid = null
-            qleaFeature.resetQhsHciCache()
-            qhsHciAttemptBtPid = null
-            qhsHciAttempts = 0
-            qhsHciNextRetryMs = 0L
+            resetQhsHciState()
             return
         }
         if (!features.isFeatureActive(FeatureId.QLEA)) return
@@ -558,21 +572,20 @@ object HelperMain {
                 }
                 return
             }
-            QleaFeature.QhsHciResult.ALREADY_SENT -> {
+            QleaFeature.QhsHciResult.ALREADY_SENT,
+            QleaFeature.QhsHciResult.SENT,
+            -> {
                 lastQhsHciBtPid = btPid
                 qhsHciAttempts = 0
                 qhsHciNextRetryMs = 0L
-                return
-            }
-            QleaFeature.QhsHciResult.SENT -> {
-                lastQhsHciBtPid = btPid
-                qhsHciAttempts = 0
-                qhsHciNextRetryMs = 0L
+                runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality) }
+                    .onFailure { log("qlea: aptxble-config.cfg sync failed: ${it.message}") }
             }
         }
         // If an LE Audio device auto-reconnected before QHS HCI was sent, its ACL handle
         // does not have QHS enabled; cycle the LE profile once so CIS establishment succeeds.
-        if (preConnectedLe != null && StreamRestart.phoneState() == 0) {
+        if (preConnectedLe != null && qhsCycledBtPid != btPid && StreamRestart.phoneState() == 0) {
+            qhsCycledBtPid = btPid
             log("qlea: $preConnectedLe connected before QHS HCI; cycling LE Audio once")
             val tsAtSchedule = transportSwitch?.startedAtMs
             if (b.disconnectLeAudio(preConnectedLe)) {

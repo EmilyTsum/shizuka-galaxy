@@ -212,4 +212,45 @@ class QleaLinkStatsTest {
         assertTrue(ears.getJSONObject(1).isNull("unacked_per_s"))
         assertEquals(0L, ears.getJSONObject(1).getLong("unacked_total"))
     }
+
+    @Test
+    fun txGapResetPreventsBitrateDipAndStaleGapClearsRollingWindows() {
+        val s = LinkStats()
+        // Steady 1.74 Mbps stream: 15 ms frames @ 1632 B/ch * 2 ch = 3264 B/frame; 10 frames / 0.15 s.
+        for (i in 0..6) {
+            val t = 800.0 + i * 0.15
+            block(s, t, "HQ5_LOSSLESS", 1_740_000L, (i.toLong()) to 0L)
+            s.feed(t, "${q}BN- 2")
+            s.feed(t, "SHZ_QLEA_TX bytes=32640 frames=10")
+        }
+        // Simulate a 0.8 s dsplog rollover gap (> 0.5 s), then resume steady TX chunks.
+        for (i in 0..4) {
+            val t = 801.7 + i * 0.15
+            block(s, t, "HQ5_LOSSLESS", 1_740_000L, (7L + i) to 0L)
+            s.feed(t, "${q}BN- 2")
+            s.feed(t, "SHZ_QLEA_TX bytes=32640 frames=10")
+        }
+        val postGapBps = s.bitrateBps(801.7 + 4 * 0.15)!!
+        assertTrue("post-gap bitrate $postGapBps should stay near 1.74 Mbps", postGapBps in 1_650_000L..1_800_000L)
+
+        // Simulate a > 5.0 s pause under the same ADSP context: rolling rate windows clear, totals persist.
+        val totalBeforePause = s.qlea.lostTotal()
+        val unackedBeforePause = s.qlea.unackedTotal()
+        assertTrue(totalBeforePause > 0L)
+        assertTrue(unackedBeforePause > 0L)
+        block(s, 809.0, "HQ5_LOSSLESS", 1_740_000L, 11L to 0L)
+        val resumeQl = s.qlea.toJson(809.0)
+        assertEquals(totalBeforePause, resumeQl.getLong("lost_total"))
+        assertEquals(unackedBeforePause, resumeQl.getLong("unacked_total"))
+        assertTrue(resumeQl.getJSONArray("ears").getJSONObject(0).isNull("lost_per_s"))
+        assertTrue(resumeQl.getJSONArray("ears").getJSONObject(0).isNull("unacked_per_s"))
+
+        // After >= 0.5 s of new samples, fresh rates are computed cleanly.
+        for (i in 1..6) {
+            block(s, 809.0 + i * 0.1, "HQ5_LOSSLESS", 1_740_000L, (11L + i) to 0L)
+        }
+        val freshEar0 = s.qlea.toJson(809.6).getJSONArray("ears").getJSONObject(0)
+        assertEquals(10.0, freshEar0.getDouble("lost_per_s"), 0.2)
+        assertEquals(10.0, freshEar0.getDouble("unacked_per_s"), 0.2)
+    }
 }

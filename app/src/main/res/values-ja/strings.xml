@@ -221,9 +221,11 @@
     <string name="le_quality_level">レベル</string>
     <string name="le_qhs5_auto">QHS 5・最大 1,740 kbps（推奨）</string>
     <string name="le_qhs6_auto">QHS 6・最大 2.1 Mbps</string>
+    <string name="le_qhs6_lock">QHS 6・Lossless 約 1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5・Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4・Lossless 1,390 kbps</string>
     <string name="le_qhs3_lock">QHS 3・非可逆</string>
+    <string name="le_qhs6_lock_96k">QHS 6・約 1.9 Mbps</string>
     <string name="le_qhs5_lock_96k">QHS 5・1,740 kbps</string>
     <string name="le_qhs4_lock_96k">QHS 4・1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
@@ -243,6 +245,7 @@
     <string name="signal_qhs_locked">QHS %1$d（固定）</string>
     <string name="signal_qhs_cfg_auto">– / 上限 %1$d</string>
     <string name="signal_qhs_cfg_locked">–（固定 %1$d）</string>
+    <string name="signal_qhs_with_bn">%1$s・BN %2$d</string>
     <string name="signal_retransmit">再送率（長期）</string>
     <string name="signal_lost">欠落パケット</string>
     <string name="signal_asym_lost_title">左右で欠落に偏りがあります</string>
@@ -254,6 +257,8 @@
     <string name="signal_kbps_payload">%1$d kbps・1 パケット %2$d バイト</string>
     <string name="signal_percent">%1$s%%</string>
     <string name="signal_lost_value">毎秒 %1$s・累計 %2$d（左右合計）</string>
+    <string name="signal_unacked_value">未確認: 毎秒 %1$s・累計 %2$d（左右合計）</string>
+    <string name="signal_unacked_total">未確認: 累計 %1$d（左右合計）</string>
     <string name="group_a2dp">A2DP（Classic）</string>
     <string name="group_controller">Bluetooth コントローラ</string>
     <string name="group_le">LE Audio</string>

@@ -222,9 +222,11 @@
     <string name="le_quality_level">Level</string>
     <string name="le_qhs5_auto">QHS 5 · up to 1,740 kbps (recommended)</string>
     <string name="le_qhs6_auto">QHS 6 · up to 2.1 Mbps</string>
+    <string name="le_qhs6_lock">QHS 6 · Lossless ~1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5 · Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4 · Lossless 1,390 kbps</string>
     <string name="le_qhs3_lock">QHS 3 · not lossless</string>
+    <string name="le_qhs6_lock_96k">QHS 6 · ~1.9 Mbps</string>
     <string name="le_qhs5_lock_96k">QHS 5 · 1,740 kbps</string>
     <string name="le_qhs4_lock_96k">QHS 4 · 1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3 · 1,030 kbps</string>
@@ -244,6 +246,7 @@
     <string name="signal_qhs_locked">QHS %1$d (locked)</string>
     <string name="signal_qhs_cfg_auto">– / max %1$d</string>
     <string name="signal_qhs_cfg_locked">– (locked %1$d)</string>
+    <string name="signal_qhs_with_bn">%1$s · BN %2$d</string>
     <string name="signal_retransmit">Retransmits (long-term)</string>
     <string name="signal_lost">Lost packets</string>
     <string name="signal_asym_lost_title">Uneven packet loss (L/R)</string>
@@ -255,6 +258,8 @@
     <string name="signal_kbps_payload">%1$d kbps · %2$d bytes per packet</string>
     <string name="signal_percent">%1$s%%</string>
     <string name="signal_lost_value">%1$s per second · %2$d in total (L+R)</string>
+    <string name="signal_unacked_value">Unacked: %1$s/s · %2$d in total (L+R)</string>
+    <string name="signal_unacked_total">Unacked: %1$d in total (L+R)</string>
     <string name="group_a2dp">A2DP (Classic)</string>
     <string name="group_controller">Bluetooth controller</string>
     <string name="group_le">LE Audio</string>

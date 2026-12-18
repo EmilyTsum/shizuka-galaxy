@@ -15,6 +15,7 @@ import dev.shizuka.galaxy.patch.BtaoQleaPatcher
 import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import org.json.JSONObject
 
@@ -362,11 +363,19 @@ class QleaFeature(
         val st = Os.stat(dir.path)
         val label = Sys.label(dir)
         val tmp = File(dir, ".${dst.name}.tmp")
-        tmp.writeText(quality.configText())
-        Os.chown(tmp.path, st.st_uid, st.st_gid)
-        Os.chmod(tmp.path, 0b110_100_100)
-        RootFiles.setLabel(tmp, label)
-        if (!tmp.renameTo(dst)) throw IOException("rename failed: ${dst.path}")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(quality.configText().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Os.chown(tmp.path, st.st_uid, st.st_gid)
+            Os.chmod(tmp.path, 0b110_100_100)
+            RootFiles.setLabel(tmp, label)
+            if (!tmp.renameTo(dst)) throw IOException("rename failed: ${dst.path}")
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
     }
 
     /** Rewrites /data/vendor/audio_dsp/aptxble-config.cfg only when missing or different from [quality]. */

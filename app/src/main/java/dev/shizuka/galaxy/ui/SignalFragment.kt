@@ -84,10 +84,11 @@ internal class SignalFragment : ShizukaFragment() {
             targetRow.setTitle(R.string.signal_target_le)
             targetRow.summary = targetKbps?.let { getString(R.string.kbps, it) } ?: "–"
             val activeQhs = q.intOrNull("qhs_level")
+            val bn = q.intOrNull("bn")
             val qualKey = n.qlea?.stringOrNull("quality") ?: "auto5"
             val isLocked = qualKey.startsWith("lock")
             val cfgLevel = qualKey.removePrefix("lock").removePrefix("auto").toIntOrNull()
-            qhsRow.summary = when {
+            val qhsBase = when {
                 activeQhs != null && cfgLevel != null -> if (isLocked) {
                     getString(R.string.signal_qhs_locked, activeQhs)
                 } else {
@@ -100,9 +101,23 @@ internal class SignalFragment : ShizukaFragment() {
                 )
                 else -> "–"
             }
+            qhsRow.summary = if (bn != null && qhsBase != "–") {
+                getString(R.string.signal_qhs_with_bn, qhsBase, bn)
+            } else {
+                qhsBase
+            }
             retransmitRow.summary = text.ears(q, "retransmit_pct") { "%.1f".format(Locale.ROOT, it) }?.let { getString(R.string.signal_percent, it) } ?: "–"
-            lostRow.summary = text.ears(q, "lost_per_s") { "%.1f".format(Locale.ROOT, it) }
+            val lostBase = text.ears(q, "lost_per_s") { "%.1f".format(Locale.ROOT, it) }
                 ?.let { getString(R.string.signal_lost_value, it, q.optLong("lost_total")) } ?: "–"
+            val unackedTotal = q.optLong("unacked_total")
+            val unackedLine = if (unackedTotal > 0L) {
+                text.ears(q, "unacked_per_s") { "%.1f".format(Locale.ROOT, it) }
+                    ?.let { getString(R.string.signal_unacked_value, it, unackedTotal) }
+                    ?: getString(R.string.signal_unacked_total, unackedTotal)
+            } else {
+                null
+            }
+            lostRow.summary = listOfNotNull(lostBase, unackedLine).joinToString("\n")
             val asym = q.optBoolean("lost_asymmetric")
             asymLostRow.isVisible = asym
             if (asym) {

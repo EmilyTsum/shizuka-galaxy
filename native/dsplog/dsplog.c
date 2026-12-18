@@ -652,6 +652,8 @@ int main(int argc, char **argv) {
             last = next;
             decoder.used = 0;
             decoder.skip = 1;
+            memset(qlea_prev_val, 0, sizeof(qlea_prev_val));
+            memset(qlea_last, 0, sizeof(qlea_last));
             qlea_tx_bytes = 0;
             qlea_tx_frames = 0;
             qlea_tx_last = monotonic();

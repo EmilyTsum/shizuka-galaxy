@@ -76,8 +76,8 @@ commands:
   qlea       show QLEA (aptX Adaptive LE) settings and LE Audio device
   qlea priority <48k|96k|lc3_ll|lc3>
              set LE Audio Media codec priority (restarts Bluetooth when QLEA is on)
-  qlea quality <auto6|auto5|lock5|lock4|lock3>
-             LE quality: adapt up to QHS 6 or 5, or lock at QHS 5, 4 or 3
+  qlea quality <auto6|auto5|lock6|lock5|lock4|lock3>
+             LE quality: adapt up to QHS 6 or 5, or lock at QHS 6, 5, 4 or 3
              (no Bluetooth restart; a playing LE stream reopens to apply it)
   qlea transport <le|a2dp> [address]
              switch Dual Mode earbuds between LE Audio and A2DP connection policy

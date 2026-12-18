@@ -128,7 +128,7 @@ class LinkObserver(
         val p = synchronized(procLock) { process }
         if (p != null) {
             p.destroy()
-            if (!runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
                 p.destroyForcibly()
                 runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }
             }
@@ -137,7 +137,10 @@ class LinkObserver(
             }
         }
         stopRssi()
-        synchronized(lock) { stats.clearHistory() }
+        synchronized(lock) {
+            stats.clearHistory()
+            lastLoggedMode = null
+        }
     }
 
     private fun runRssi(reader: ControllerRssi) {

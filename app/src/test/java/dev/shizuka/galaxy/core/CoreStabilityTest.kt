@@ -79,7 +79,7 @@ class CoreStabilityTest {
         assertTrue(auto6Cfg.contains("global_settings.max_qhs=6"))
         assertFalse(auto6Cfg.contains("force_qhs"))
 
-        for (locked in listOf(QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
+        for (locked in listOf(QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             val cfg = locked.configText()
             assertTrue(cfg.contains("global_settings.dynamic_ft=0"))
             assertTrue(cfg.contains("global_settings.min_qhs=${locked.minQhs}"))

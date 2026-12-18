@@ -32,8 +32,8 @@ enum class QleaPriority(val key: String) {
  *
  * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs=5` with no
  * `min_qhs` or `force_qhs`, so the encoder starts at QHS 3 and adapts cleanly up
- * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. QHS 6 (982 B PDUs)
- * loses packets with the Air6 Pro, so no lock at 6 is offered.
+ * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. [LOCK6] locks at
+ * QHS 6 (with tuned controller NVM Max_PDU=880 for zero-loss 1,880 kbps).
  *
  * `spf-aptx-adaptive3-ble-enc.so.1`'s `read_simple_config` uses `strtok` without
  * stripping spaces, so every entry must use strict `Key=Value` with zero spaces
@@ -45,6 +45,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     AUTO6("auto6", null, 6, null, legacy = "qhs6_adaptive"),
     /** Adapts cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. Default. */
     AUTO5("auto5", null, 5, null, legacy = "qhs5"),
+    LOCK6("lock6", 6, 6, 6),
     LOCK5("lock5", 5, 5, 5),
     LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
     LOCK3("lock3", 3, 3, 3, legacy = "qhs3");
@@ -55,6 +56,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     fun configText(): String = buildString {
         appendLine("# shizuka")
         appendLine("global_settings.dynamic_ft=0")
+        if (this@QleaQuality == AUTO6) appendLine("global_settings.rolling_instant_threshold=100")
         if (minQhs != null) appendLine("global_settings.min_qhs=$minQhs")
         appendLine("global_settings.max_qhs=$maxQhs")
         if (startQhs != null) appendLine("global_settings.force_qhs=$startQhs")
@@ -63,11 +65,10 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
                 for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
             }
             AUTO6 -> {
-                appendLine("global_settings.rolling_instant_threshold=75")
                 for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
                 for (line in AUTO6_HQ6) appendLine(line)
             }
-            LOCK5, LOCK4, LOCK3 -> Unit
+            LOCK6, LOCK5, LOCK4, LOCK3 -> Unit
         }
     }
 
@@ -82,6 +83,11 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             "HQ4_LOSSLESS_UP.avgPer=60",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-78",
+            "HQ4_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ4_LOSSLESS_DOWN.instPer=120",
+            "HQ4_LOSSLESS_DOWN.avgPer=120",
+            "HQ4_LOSSLESS_DOWN.longPer=0",
+            "HQ4_LOSSLESS_DOWN.rssi=-95",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
             "HQ5_LOSSLESS_DOWN.instPer=120",
             "HQ5_LOSSLESS_DOWN.avgPer=120",

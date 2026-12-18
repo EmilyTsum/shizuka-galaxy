@@ -211,7 +211,7 @@ internal class QualityFragment : ShizukaFragment() {
         val key = n.qlea?.stringOrNull("quality") ?: "auto5"
         val locked = key.startsWith("lock")
         val level = key.removePrefix("lock").removePrefix("auto")
-        if (locked && level in setOf("3", "4", "5")) lastLockLeLevel = level
+        if (locked && level in setOf("3", "4", "5", "6")) lastLockLeLevel = level
         else if (!locked && level in setOf("5", "6")) lastAutoLeLevel = level
         val enabled = n.running && !StatusHub.leBusy
         val working = Busy.LE_QUALITY in busy
@@ -224,9 +224,19 @@ internal class QualityFragment : ShizukaFragment() {
         leLevel.offer(
             if (locked) {
                 val opts = if (is96k) {
-                    listOf("5" to R.string.le_qhs5_lock_96k, "4" to R.string.le_qhs4_lock_96k, "3" to R.string.le_qhs3_lock_96k)
+                    listOf(
+                        "6" to R.string.le_qhs6_lock_96k,
+                        "5" to R.string.le_qhs5_lock_96k,
+                        "4" to R.string.le_qhs4_lock_96k,
+                        "3" to R.string.le_qhs3_lock_96k,
+                    )
                 } else {
-                    listOf("5" to R.string.le_qhs5_lock, "4" to R.string.le_qhs4_lock, "3" to R.string.le_qhs3_lock)
+                    listOf(
+                        "6" to R.string.le_qhs6_lock,
+                        "5" to R.string.le_qhs5_lock,
+                        "4" to R.string.le_qhs4_lock,
+                        "3" to R.string.le_qhs3_lock,
+                    )
                 }
                 opts.map { it.first to getString(it.second) }
             } else {

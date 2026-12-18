@@ -100,6 +100,11 @@ class QleaSettingsTest {
                 "HQ4_LOSSLESS_UP.avgPer=60",
                 "HQ4_LOSSLESS_UP.longPer=0",
                 "HQ4_LOSSLESS_UP.rssi=-78",
+                "HQ4_LOSSLESS_DOWN.hold_ms=5000",
+                "HQ4_LOSSLESS_DOWN.instPer=120",
+                "HQ4_LOSSLESS_DOWN.avgPer=120",
+                "HQ4_LOSSLESS_DOWN.longPer=0",
+                "HQ4_LOSSLESS_DOWN.rssi=-95",
                 "HQ5_LOSSLESS_DOWN.hold_ms=5000",
                 "HQ5_LOSSLESS_DOWN.instPer=120",
                 "HQ5_LOSSLESS_DOWN.avgPer=120",
@@ -113,8 +118,8 @@ class QleaSettingsTest {
             listOf(
                 "# shizuka",
                 "global_settings.dynamic_ft=0",
+                "global_settings.rolling_instant_threshold=100",
                 "global_settings.max_qhs=6",
-                "global_settings.rolling_instant_threshold=75",
                 "HQ3_UP.hold_ms=3000",
                 "HQ3_UP.avgPer=60",
                 "HQ4_LOSSLESS_UP.hold_ms=5000",
@@ -122,6 +127,11 @@ class QleaSettingsTest {
                 "HQ4_LOSSLESS_UP.avgPer=60",
                 "HQ4_LOSSLESS_UP.longPer=0",
                 "HQ4_LOSSLESS_UP.rssi=-78",
+                "HQ4_LOSSLESS_DOWN.hold_ms=5000",
+                "HQ4_LOSSLESS_DOWN.instPer=120",
+                "HQ4_LOSSLESS_DOWN.avgPer=120",
+                "HQ4_LOSSLESS_DOWN.longPer=0",
+                "HQ4_LOSSLESS_DOWN.rssi=-95",
                 "HQ5_LOSSLESS_DOWN.hold_ms=5000",
                 "HQ5_LOSSLESS_DOWN.instPer=120",
                 "HQ5_LOSSLESS_DOWN.avgPer=120",
@@ -139,7 +149,15 @@ class QleaSettingsTest {
             QleaSettings(quality = QleaQuality.AUTO6).renderConfig().lines().filter { it.isNotEmpty() },
         )
 
-        for (locked in listOf(QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
+        assertTrue(QleaQuality.AUTO6.configText().contains("global_settings.rolling_instant_threshold=100"))
+        for (other in listOf(QleaQuality.AUTO5, QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
+            assertFalse(other.configText().contains("rolling_instant_threshold"))
+        }
+
+        assertEquals(QleaQuality.LOCK6, QleaQuality.parse("lock6"))
+        assertEquals(QleaQuality.LOCK6, QleaQuality.parse("LOCK6"))
+
+        for (locked in listOf(QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             val n = locked.maxQhs
             assertEquals(
                 listOf(
