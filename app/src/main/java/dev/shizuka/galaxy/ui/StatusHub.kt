@@ -149,18 +149,39 @@ internal object StatusHub {
         }
     }
 
+    private var pendingLePriority: QleaPriority? = null
+    private var pendingLeQuality: QleaQuality? = null
+    private var pendingLeLatency: dev.shizuka.galaxy.core.QleaLatency? = null
+
     fun setLePriority(priority: QleaPriority, onError: (() -> Unit)? = null) {
-        if (priority == last?.lePriorityEnum) return
-        if (priority.isAptx) rememberLeFormat(priority.key)
-        request(Busy.LE_PRIORITY, *ShizukaClient.lePriorityArgs(priority), onError = onError) {
+        val current = pendingLePriority ?: last?.lePriorityEnum
+        if (priority == current) return
+        pendingLePriority = priority
+        request(
+            Busy.LE_PRIORITY,
+            *ShizukaClient.lePriorityArgs(priority),
+            onError = {
+                if (pendingLePriority == priority) pendingLePriority = null
+                onError?.invoke()
+            },
+        ) {
+            if (pendingLePriority == priority) pendingLePriority = null
+            if (priority.isAptx) rememberLeFormat(priority.key)
             refresh()
             null
         }
     }
 
     fun setLeQuality(quality: QleaQuality, done: (JSONObject) -> String?) {
-        if (quality == last?.leQuality) return
-        request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality)) { answer ->
+        val current = pendingLeQuality ?: last?.leQuality
+        if (quality == current) return
+        pendingLeQuality = quality
+        request(
+            Busy.LE_QUALITY,
+            *ShizukaClient.leQualityArgs(quality),
+            onError = { if (pendingLeQuality == quality) pendingLeQuality = null },
+        ) { answer ->
+            if (pendingLeQuality == quality) pendingLeQuality = null
             rememberLeQuality(quality)
             refresh()
             done(answer)
@@ -168,8 +189,15 @@ internal object StatusHub {
     }
 
     fun setLeLatency(latency: dev.shizuka.galaxy.core.QleaLatency, done: (JSONObject) -> String?) {
-        if (latency == last?.leLatency) return
-        request(Busy.LE_LATENCY, *ShizukaClient.leLatencyArgs(latency)) { answer ->
+        val current = pendingLeLatency ?: last?.leLatency
+        if (latency == current) return
+        pendingLeLatency = latency
+        request(
+            Busy.LE_LATENCY,
+            *ShizukaClient.leLatencyArgs(latency),
+            onError = { if (pendingLeLatency == latency) pendingLeLatency = null },
+        ) { answer ->
+            if (pendingLeLatency == latency) pendingLeLatency = null
             refresh()
             done(answer)
         }
@@ -268,78 +296,106 @@ internal object StatusHub {
         Toasts.show(app, app.getString(R.string.mode_switch_failed, A2dpCodecs.targetLabel(app, sw)))
     }
 
+    private val watchLock = Any()
+    private var watchGen = 0L
+
     private fun startWatch() {
         main.removeCallbacks(retryWatch)
-        if (watchThread?.isAlive == true) return
-        val t = Thread({
-            var gotFrame = false
-            var p: Process? = null
-            try {
-                p = RootShell.start("--json", "status", "--observe", "--watch")
-                if (watchThread !== Thread.currentThread()) return@Thread
-                watchProcess = p
-                val proc = p
-                Thread({
-                    runCatching {
-                        proc.errorStream.use { s ->
-                            val buf = ByteArray(1024)
-                            while (s.read(buf) != -1) Unit
-                        }
-                    }
-                }, "status-watch-err").apply {
-                    isDaemon = true
-                    start()
-                }
-                // Keep p.outputStream open so CliMain.watchStatus() stays alive until stopWatchNow() closes it.
-                p.inputStream.bufferedReader().useLines { lines ->
-                    for (line in lines) {
-                        if (watchThread !== Thread.currentThread()) break
-                        val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                        gotFrame = true
-                        main.post { publish(Now(obj)) }
-                    }
-                }
-                p.waitFor()
-            } catch (_: Throwable) {
-                // Handled below if still active.
-            } finally {
-                runCatching { p?.outputStream?.close() }
-                runCatching { p?.inputStream?.close() }
-                runCatching { p?.errorStream?.close() }
-                p?.destroyForcibly()
-                if (watchProcess === p) watchProcess = null
-                if (watchThread === Thread.currentThread()) {
-                    watchThread = null
-                    main.post {
-                        if (gotFrame) {
-                            watchRetryDelayMs = POLL_MS
+        val gen: Long
+        val t: Thread
+        synchronized(watchLock) {
+            if (watchThread?.isAlive == true) return
+            gen = ++watchGen
+            t = Thread({
+                var gotFrame = false
+                var p: Process? = null
+                try {
+                    p = RootShell.start("--json", "status", "--observe", "--watch")
+                    val stillCurrent = synchronized(watchLock) {
+                        if (watchGen != gen) {
+                            false
                         } else {
-                            publish(null)
+                            watchProcess = p
+                            true
                         }
-                        if (listeners.isNotEmpty()) {
-                            val delay = watchRetryDelayMs
-                            if (!gotFrame) watchRetryDelayMs = (watchRetryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
-                            main.postDelayed(retryWatch, delay)
+                    }
+                    if (!stillCurrent) return@Thread
+                    val proc = p
+                    Thread({
+                        runCatching {
+                            proc.errorStream.use { s ->
+                                val buf = ByteArray(1024)
+                                while (s.read(buf) != -1) Unit
+                            }
+                        }
+                    }, "status-watch-err").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    // Keep p.outputStream open so CliMain.watchStatus() stays alive until stopWatchNow() closes it.
+                    p.inputStream.bufferedReader().useLines { lines ->
+                        for (line in lines) {
+                            if (synchronized(watchLock) { watchGen != gen }) break
+                            val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                            gotFrame = true
+                            main.post {
+                                if (synchronized(watchLock) { watchGen == gen }) publish(Now(obj))
+                            }
+                        }
+                    }
+                    p.waitFor()
+                } catch (_: Throwable) {
+                    // Handled below if still active.
+                } finally {
+                    closeProcess(p)
+                    val isCurrent = synchronized(watchLock) {
+                        if (watchProcess === p) watchProcess = null
+                        val cur = watchGen == gen
+                        if (cur) watchThread = null
+                        cur
+                    }
+                    if (isCurrent) {
+                        main.post {
+                            if (synchronized(watchLock) { watchGen != gen }) return@post
+                            if (gotFrame) {
+                                watchRetryDelayMs = POLL_MS
+                            } else {
+                                publish(null)
+                            }
+                            if (listeners.isNotEmpty()) {
+                                val delay = watchRetryDelayMs
+                                if (!gotFrame) watchRetryDelayMs = (watchRetryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
+                                main.postDelayed(retryWatch, delay)
+                            }
                         }
                     }
                 }
-            }
-        }, "status-watch").apply { isDaemon = true }
-        watchThread = t
+            }, "status-watch").apply { isDaemon = true }
+            watchThread = t
+        }
         t.start()
     }
 
     private fun stopWatchNow() {
         main.removeCallbacks(retryWatch)
-        val p = watchProcess
-        watchProcess = null
-        watchThread = null
-        if (p != null) {
-            runCatching { p.outputStream.close() }
-            runCatching { p.inputStream.close() }
-            runCatching { p.errorStream.close() }
-            p.destroyForcibly()
+        val p = synchronized(watchLock) {
+            watchGen++
+            val proc = watchProcess
+            watchProcess = null
+            watchThread = null
+            proc
         }
+        if (p != null) {
+            Thread({ closeProcess(p) }, "status-watch-stop").apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun closeProcess(p: Process?) {
+        if (p == null) return
+        runCatching { p.outputStream.close() }
+        runCatching { p.inputStream.close() }
+        runCatching { p.errorStream.close() }
+        runCatching { p.destroyForcibly() }
     }
 
     private const val POLL_MS = 2000L

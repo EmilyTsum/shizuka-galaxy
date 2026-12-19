@@ -34,7 +34,7 @@ internal object A2dpCodecs {
         val list = dev.optJSONArray("choices") ?: return emptyMap()
         val out = linkedMapOf<String, Caps>()
         for (i in 0 until list.length()) {
-            val c = list.getJSONObject(i)
+            val c = list.optJSONObject(i) ?: continue
             val rates = c.optJSONArray("sample_rates_hz").numbers().mapNotNull { it?.toInt() }.distinct().sortedDescending()
             val bits = c.optJSONArray("bits_per_sample").numbers().mapNotNull { it?.toInt() }.distinct().sortedDescending()
             if (rates.isEmpty() || bits.isEmpty()) continue

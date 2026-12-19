@@ -7,7 +7,7 @@ enum class QleaRecoveryReason(val label: String) {
     BILATERAL_ANCHOR("bad CIS anchor"),
     /** Unilateral / asymmetric L/R CIS flush desync at strong RSSI (e.g. post-dropout phase slip). */
     ASYMMETRIC_FLUSH("asymmetric L/R flush desync"),
-    /** Sustained unilateral retransmit / unacked skew at strong RSSI (e.g. FT=7 L/R delivery lag without flush). */
+    /** Sustained unilateral retransmit / unacked skew at strong RSSI (e.g. L/R delivery lag without flush). */
     ASYMMETRIC_RETRANSMIT("asymmetric L/R retransmit skew"),
 }
 
@@ -62,7 +62,7 @@ data class QleaHealthSnapshot(
 
     /**
      * True when both ears show strong RSSI while one CIS has heavy retransmission or unacked
-     * packet skew relative to the other (causing 30-90 ms differential L/R delivery at FT=7
+     * packet skew relative to the other (causing differential L/R delivery lag
      * even before packets reach flush timeout).
      */
     fun isAsymmetricRetransmit(): Boolean {

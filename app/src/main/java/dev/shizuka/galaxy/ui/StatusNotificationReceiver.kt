@@ -29,13 +29,15 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_CLEAR -> nm.cancel(NOTIFICATION_ID)
             ACTION_UPDATE -> {
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
-                        setShowBadge(false)
-                        setSound(null, null)
-                        enableVibration(false)
-                    },
-                )
+                if (nm.getNotificationChannel(CHANNEL) == null) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                            setShowBadge(false)
+                            setSound(null, null)
+                            enableVibration(false)
+                        },
+                    )
+                }
                 nm.notify(NOTIFICATION_ID, build(context, intent))
             }
         }

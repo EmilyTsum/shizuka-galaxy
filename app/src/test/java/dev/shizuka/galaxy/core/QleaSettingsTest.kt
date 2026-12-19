@@ -223,7 +223,7 @@ class QleaSettingsTest {
     fun lowAndUltraLatencyCapQhs6AndEnablePerStepDown() {
         for (lat in listOf(QleaLatency.LOW, QleaLatency.ULTRA)) {
             assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO6.cappedFor(lat))
-            assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO56.cappedFor(lat))
+            assertEquals(QleaQuality.LOCK5, QleaQuality.AUTO56.cappedFor(lat))
             assertEquals(QleaQuality.LOCK5, QleaQuality.LOCK6.cappedFor(lat))
             assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO5.cappedFor(lat))
             assertEquals(QleaQuality.LOCK5, QleaQuality.LOCK5.cappedFor(lat))

@@ -29,7 +29,11 @@ class AptxPortTest {
         profile = AptxProfile.parse(File(native, "aptx.json").readText())
     }
 
-    private fun payload(t: AppendTarget) = File(native, t.payload).readBytes()
+    private fun payload(t: AppendTarget): ByteArray {
+        val f = File(native, t.payload)
+        assumeTrue("missing ${t.payload}; run tools/build-aptx.sh first", f.isFile)
+        return f.readBytes()
+    }
 
     private fun stock(t: AppendTarget): ByteArray {
         val f = stockDir?.let { File(it, t.path.substringAfterLast('/')) }

@@ -97,8 +97,9 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
             return
         }
         if (!highRefreshRate) {
-            val key = "${now.running}|${now.address}|${now.streaming}|${now.lePriorityEnum}|${now.leQuality}|${now.leLatency}|" +
+            val key = "${now.running}|${now.address}|${now.streaming}|${now.qleaOn}|${now.lePriorityEnum}|${now.leQuality}|${now.leLatency}|" +
                 "${now.dev?.optInt("codec_type")}|${now.dev?.optInt("sample_rate_hz")}|" +
+                "${now.dev?.optInt("bits_per_sample")}|${now.dev?.optLong("codec_specific1")}|" +
                 "${now.linkState?.lossless}|${now.linkState?.level}|${now.linkError}|" +
                 "${now.h?.optJSONObject("quality_lock")?.stringOrNull("graph")}|" +
                 "${now.codecSwitch?.stringOrNull("state")}|${now.codecSettling}|${now.recovering}|" +

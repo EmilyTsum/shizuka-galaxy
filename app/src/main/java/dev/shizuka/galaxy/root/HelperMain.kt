@@ -637,13 +637,22 @@ object HelperMain {
             QleaFeature.QhsHciResult.ALREADY_SENT,
             QleaFeature.QhsHciResult.SENT,
             -> {
-                lastQhsHciBtPid = btPid
-                qhsHciAttempts = 0
-                qhsHciNextRetryMs = 0L
-                runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, btPid = btPid) }
+                val latRes = runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, btPid = btPid) }
                     .onFailure { log("qlea: Tag 248 latency apply failed: ${it.message}") }
-                runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
+                    .getOrDefault(QleaFeature.QhsHciResult.FAILED)
+                val dspOk = runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
                     .onFailure { log("qlea: aptxble-config.cfg sync failed: ${it.message}") }
+                    .isSuccess
+                if (latRes != QleaFeature.QhsHciResult.FAILED && dspOk) {
+                    lastQhsHciBtPid = btPid
+                    qhsHciAttempts = 0
+                    qhsHciNextRetryMs = 0L
+                } else {
+                    qhsHciNextRetryMs = now + QHS_HCI_RETRY_MS
+                    if (qhsHciAttempts >= QHS_HCI_MAX_ATTEMPTS) {
+                        log("qlea: post-QHS setup gave up after $QHS_HCI_MAX_ATTEMPTS attempts for btPid=$btPid")
+                    }
+                }
             }
         }
         // Only cycle when QHS HCI was actually sent AFTER the LE device was already connected
@@ -740,9 +749,16 @@ object HelperMain {
             if (!res.optBoolean("ok")) {
                 saveSettings(settings.withQlea(cur))
                 runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                resetQhsHciState()
                 return res
             }
-            resetQhsHciState()
+            // QleaFeature.isLive() already sent 0xFC51 and Tag 248 for the new Bluetooth PID;
+            // keep its cache intact so the next tick does not duplicate HCI sends or cycle LE Audio.
+            lastQhsHciBtPid = Sys.bluetoothPid()
+            qhsCycledBtPid = null
+            qhsHciAttemptBtPid = lastQhsHciBtPid
+            qhsHciAttempts = 0
+            qhsHciNextRetryMs = 0L
             return ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
                 .put("applied_now", true)
         }
@@ -753,26 +769,30 @@ object HelperMain {
             saveSettings(settings.withQlea(cur))
             return fail("Bluetooth is not ready")
         }
+        // Apply Tag 248 HCI BEFORE suspending LE Audio: Tag 248 takes effect on the next
+        // LE_Create_CIS (on resume), and doing HCI outside whileSuspended avoids holding
+        // LeAudioSuspended=true across up to ~19 s of HCI retries/rollback on timeout.
+        if (latencyChanged) {
+            val a = adapter()
+            val hciRes = if (a != null) {
+                qleaFeature.applyLatencyHci(a, next.latency, force = true)
+            } else {
+                QleaFeature.QhsHciResult.FAILED
+            }
+            if (hciRes == QleaFeature.QhsHciResult.FAILED) {
+                saveSettings(settings.withQlea(cur))
+                adapter()?.let { ad -> runCatching { qleaFeature.applyLatencyHci(ad, cur.latency, force = true) } }
+                return fail("could not apply Tag 248 latency=${next.latency.key} via HCI 0xFC0B")
+            }
+        }
         var applyError: String? = null
-        val applyLiveConfig = {
+        val applyDspConfig = {
             runCatching { qleaFeature.writeDspConfig(next.quality, next.latency) }
                 .onFailure { applyError = "could not write aptxble-config.cfg: ${it.message}" }
             if (applyError == null) {
                 log("qlea: aptxble-config.cfg set to ${effQuality.key}/${next.latency.key}" +
                     if (qualityCapped) " (requested ${next.quality.key})" else "")
-                if (latencyChanged) {
-                    val a = adapter()
-                    val hciRes = if (a != null) {
-                        qleaFeature.applyLatencyHci(a, next.latency, force = true)
-                    } else {
-                        QleaFeature.QhsHciResult.FAILED
-                    }
-                    if (hciRes == QleaFeature.QhsHciResult.FAILED) {
-                        applyError = "could not apply Tag 248 latency=${next.latency.key} via HCI 0xFC0B"
-                    }
-                }
-            }
-            if (applyError != null) {
+            } else {
                 saveSettings(settings.withQlea(cur))
                 runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
                 if (latencyChanged) {
@@ -784,9 +804,9 @@ object HelperMain {
         val lePlayingAptx = needsLiveRestart && next.priority.isAptx &&
             lastLeDevice != null && lastCodec == null && bridge?.isLeAudioMusicPlaying() == true
         val appliedNow = if (lePlayingAptx) {
-            restartLeStream("qlea: live config change during LE playback", whileSuspended = applyLiveConfig)
+            restartLeStream("qlea: live config change during LE playback", whileSuspended = applyDspConfig)
         } else {
-            applyLiveConfig()
+            applyDspConfig()
             false
         }
         if (applyError != null) {
@@ -908,7 +928,9 @@ object HelperMain {
             ?: b.deviceName(normAddr)
         if (preferLe && features.isFeatureActive(FeatureId.QLEA)) {
             runCatching { qleaFeature.sendQhsEnableHci(b.adapter, force = true) }
+                .onFailure { log("transport: QHS HCI pre-apply failed: ${it.message}") }
             runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, force = true) }
+                .onFailure { log("transport: Tag 248 latency pre-apply failed: ${it.message}") }
         }
         val now = Sys.elapsedMs()
         return runCatching { b.setTransportPolicy(normAddr, preferLe) }.fold(

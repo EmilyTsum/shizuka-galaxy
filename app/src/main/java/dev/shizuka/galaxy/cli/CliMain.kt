@@ -139,7 +139,20 @@ developer:
         if (watch && json) return watchStatus(observe)
         if (observe) runCatching { RootFiles.writeAtomic(LinkObserver.REQUEST, "", 0b110_000_000) }
         val s = ModuleStatus.read()
-        val h = helperStatus()
+        var h = helperStatus()
+        if (observe && s.helperRunning && h != null && h.optJSONObject("link") == null &&
+            (h.optJSONObject("device") != null || h.optJSONObject("qlea")?.optJSONObject("le_device") != null)
+        ) {
+            val deadline = System.nanoTime() + 2_500_000_000L
+            while (System.nanoTime() < deadline) {
+                runCatching { Thread.sleep(200L) }
+                val fresh = helperStatus()
+                if (fresh != null) {
+                    h = fresh
+                    if (fresh.optJSONObject("link") != null || fresh.optStringOrNull("link_error") != null) break
+                }
+            }
+        }
         if (json) {
             println(s.toJson().put("helper_status", h ?: JSONObject.NULL).toString())
             return 0
@@ -253,16 +266,20 @@ developer:
             // without suffering from File.lastModified()'s 1-second resolution.
             val ino = runCatching { Os.stat(path).st_ino }.getOrDefault(0L)
             if (ino != lastIno || moduleTick || lastLine == null) {
-                lastIno = ino
-                val rawHelper = runCatching { JSONObject(HelperMain.STATUS_FILE.readText()).toString() }
-                    .getOrDefault("null")
-                val modJson = mod.toJson().toString()
-                val line = modJson.dropLast(1) + ",\"helper_status\":" + rawHelper + "}"
-                if (line != lastLine) {
-                    lastLine = line
-                    println(line)
-                    System.out.flush()
-                    if (System.out.checkError()) return 0
+                val parsedHelper = runCatching { JSONObject(HelperMain.STATUS_FILE.readText()).toString() }.getOrNull()
+                if (parsedHelper == null && lastLine != null && HelperMain.STATUS_FILE.isFile) {
+                    // Transient read/parse race during atomic swap; retry on the next tick.
+                } else {
+                    lastIno = ino
+                    val rawHelper = parsedHelper ?: "null"
+                    val modJson = mod.toJson().toString()
+                    val line = modJson.dropLast(1) + ",\"helper_status\":" + rawHelper + "}"
+                    if (line != lastLine) {
+                        lastLine = line
+                        println(line)
+                        System.out.flush()
+                        if (System.out.checkError()) return 0
+                    }
                 }
             }
             if (stopped.get()) break
@@ -297,12 +314,16 @@ developer:
     /** Sends a request to the helper, which owns mounts and restarts. */
     private fun request(body: JSONObject, json: Boolean): Int {
         if (!ModuleStatus.read().helperRunning) {
-            System.err.println("shizuka: the helper is not running")
+            val msg = "the helper is not running"
+            if (json) println(JSONObject().put("ok", false).put("message", msg).toString())
+            System.err.println("shizuka: $msg")
             return 1
         }
         // Patching Bluetooth.apk and restarting Bluetooth can take a minute or two.
         val answer = Requests.call(body, timeoutMs = 300_000) ?: run {
-            System.err.println("shizuka: no answer from the helper")
+            val msg = "no answer from the helper"
+            if (json) println(JSONObject().put("ok", false).put("message", msg).toString())
+            System.err.println("shizuka: $msg")
             return 1
         }
         if (json) println(answer.toString()) else println(answer.optString("message"))
@@ -451,7 +472,16 @@ developer:
             val s = loadSettings(json)?.qlea ?: return 1
             val leDev = helperStatus()?.optJSONObject("qlea")?.optJSONObject("le_device")
             if (json) {
-                println(s.toJson().put("le_device", leDev ?: JSONObject.NULL).toString())
+                val eff = s.effectiveQuality()
+                println(
+                    s.toJson()
+                        .put("effective_quality", eff.key)
+                        .put("ft", s.latency.ft)
+                        .put("nse", s.latency.nse)
+                        .put("nominal_ms", s.latency.nominalMs)
+                        .put("le_device", leDev ?: JSONObject.NULL)
+                        .toString(),
+                )
             } else {
                 val eff = s.effectiveQuality()
                 val effNote = if (eff != s.quality) " -> effective ${eff.key}" else ""
@@ -609,12 +639,17 @@ developer:
                 else { println(state.toJson().toString()); 0 }
             }
             (cmd == "a2dp-restart" || cmd == "le-restart") && args.size <= 2 -> {
-                val holdMs = if (args.size == 2) {
+                val holdMs: Long? = if (args.size == 2) {
                     args[1].toLongOrNull()?.takeIf { it in 0L..MAX_RESTART_HOLD_MS } ?: run {
                         System.err.println("shizuka: hold-ms must be an integer in 0..$MAX_RESTART_HOLD_MS")
                         return 64
                     }
-                } else 300L
+                } else null
+                val phoneState = StreamRestart.phoneState()
+                if (phoneState != 0) {
+                    System.err.println("shizuka: refusing stream restart during call (phone_state $phoneState)")
+                    return 1
+                }
                 val key = if (cmd == "le-restart") StreamRestart.LE_AUDIO else StreamRestart.A2DP
                 val (s, r) = StreamRestart.restart(holdMs, key)
                 println("suspend $s resume $r phone_state ${StreamRestart.phoneState()}")

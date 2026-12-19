@@ -63,13 +63,15 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
     val locked get() = minQhs != null && minQhs == maxQhs
 
-    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires NORMAL latency (FT=7). */
+    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires NORMAL latency (FT=5). */
     val usesQhs6: Boolean get() = maxQhs >= 6
 
-    /** Caps QHS 6 profiles to QHS 5 when [latency] is LOW or ULTRA (FT <= 2). */
-    fun cappedFor(latency: QleaLatency): QleaQuality =
-        if (latency == QleaLatency.NORMAL || !usesQhs6) this
-        else if (locked) LOCK5 else AUTO5
+    /** Caps QHS 6 profiles to QHS 5 when [latency] is LOW or ULTRA (FT <= 2), preserving min_qhs=5 for AUTO56. */
+    fun cappedFor(latency: QleaLatency): QleaQuality = when {
+        latency == QleaLatency.NORMAL || !usesQhs6 -> this
+        locked || this == AUTO56 -> LOCK5
+        else -> AUTO5
+    }
 
     /** Content of aptxble-config.cfg (strict `Key=Value`, no spaces around `=`). */
     fun configText(latency: QleaLatency = QleaLatency.NORMAL): String {
@@ -105,7 +107,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
         // In lossless states, ADSP checks `down->instPer != 0` (0x123d4) and compares
         // quadratic `(Inst-Err * Avg-Err) / 50` against `up->avgPer` (`<=`) and `down->avgPer` (`>`).
-        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, NORMAL (FT=7)
+        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, NORMAL (FT=5)
         // requires `avgPer=10000` on DOWN transitions so the 1 s PHY switchover (HQ4->HQ5, HQ5->HQ6)
         // settles cleanly with zero packet loss instead of triggering a 1-second collapse loop.
         // Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
@@ -122,7 +124,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             "HQ5_LOSSLESS_DOWN.rssi=-88",
         )
 
-        // At LOW (FT=2) / ULTRA (FT=1), packet flush bursts are much shorter than FT=7 and
+        // At LOW (FT=2) / ULTRA (FT=1), packet flush bursts are much shorter than FT=5 and
         // asymmetric L/R loss causes audible glitches unless PER-based step-down is active.
         // Wide UP/DOWN deadbands (instPer 80 vs 130, avgPer 250 vs 1250, RSSI -74 vs -85)
         // clear healthy 1-7% retransmit and brief PHY switchover spikes without oscillating.

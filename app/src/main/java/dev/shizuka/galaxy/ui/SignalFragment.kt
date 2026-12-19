@@ -4,6 +4,7 @@ package dev.shizuka.galaxy.ui
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.numbers
 import java.util.Locale
 import org.json.JSONObject
@@ -80,7 +81,7 @@ internal class SignalFragment : ShizukaFragment() {
                 add(LinkHeroPreference.Pill(formatLocalizedQhs(q.qhsLevel, n.leQuality.cappedFor(n.leLatency))))
                 if (link.lossless) add(LinkHeroPreference.Pill(getString(R.string.pill_lossless)))
                 q.bn?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_bn, it))) }
-                val effectiveFt = q.ft ?: n.leLatency.ft
+                val effectiveFt = q.ft ?: if (n.lePriorityEnum == QleaPriority.LC3_LL) 2 else n.leLatency.ft
                 add(LinkHeroPreference.Pill(getString(R.string.pill_ft, effectiveFt)))
                 LinkTelemetry.estimatedLatencyMs(n.lePriorityEnum, q.ft, n.leLatency)?.let { ms ->
                     add(LinkHeroPreference.Pill(getString(R.string.pill_latency_ms, ms)))

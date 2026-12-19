@@ -37,6 +37,7 @@ class ConnectionTile : TileService() {
     @Volatile private var watchProcess: Process? = null
     @Volatile private var activeTask: Future<*>? = null
     private var switching = false
+    private var clickGen = 0L
 
     override fun onStartListening() {
         listening = true
@@ -58,6 +59,7 @@ class ConnectionTile : TileService() {
         if (switching || now.pending) return
         switching = true
         val target = if (now.le) "a2dp" else "le"
+        val myGen = ++clickGen
         show(State(now.address, now.le, now.codec, pending = true, target = target))
         activeTask = io.submit {
             var result: Result<JSONObject>? = null
@@ -78,6 +80,7 @@ class ConnectionTile : TileService() {
                 val finalResult = result
                 val finalState = s
                 main.post {
+                    if (myGen != clickGen) return@post
                     switching = false
                     if (destroyed || !listening) return@post
                     finalResult?.exceptionOrNull()?.let { err ->
@@ -101,8 +104,9 @@ class ConnectionTile : TileService() {
     }
 
     private fun cancelPending() {
+        clickGen++
         switching = false
-        stopWatchProcess(watchProcess)
+        stopWatchProcessAsync(watchProcess)
         watchProcess = null
         activeTask?.cancel(true)
         activeTask = null
@@ -114,7 +118,7 @@ class ConnectionTile : TileService() {
         val p = runCatching { RootShell.start("--json", "status", "--watch") }.getOrNull()
             ?: return read()
         watchProcess = p
-        val timeout = Runnable { stopWatchProcess(p) }
+        val timeout = Runnable { stopWatchProcessAsync(p) }
         main.postDelayed(timeout, timeoutMs)
         var latest: State? = null
         val errDrainer = Thread({ runCatching { p.errorStream.use { it.copyTo(java.io.OutputStream.nullOutputStream()) } } }, "tile-watch-err")
@@ -140,6 +144,11 @@ class ConnectionTile : TileService() {
             if (watchProcess === p) watchProcess = null
         }
         return latest ?: if (!destroyed && listening) read() else null
+    }
+
+    private fun stopWatchProcessAsync(p: Process?) {
+        if (p == null) return
+        Thread({ stopWatchProcess(p) }, "tile-watch-stop").apply { isDaemon = true }.start()
     }
 
     private fun stopWatchProcess(p: Process?) {
