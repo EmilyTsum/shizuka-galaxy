@@ -231,7 +231,7 @@ internal class QualityFragment : ShizukaFragment() {
     // --- LE Audio ---
 
     private fun showLe(n: Now) {
-        val allowQhs6 = n.leLatency == QleaLatency.NORMAL
+        val allowQhs6 = n.leLatency.allowsQhs6
         val quality = n.leQuality.cappedFor(n.leLatency)
         val capped = quality != n.leQuality
         val locked = quality.locked
@@ -285,6 +285,7 @@ internal class QualityFragment : ShizukaFragment() {
         leLatency.offer(
             listOf(
                 QleaLatency.NORMAL.key to getString(R.string.le_latency_normal),
+                QleaLatency.BALANCED.key to getString(R.string.le_latency_balanced),
                 QleaLatency.LOW.key to getString(R.string.le_latency_low),
                 QleaLatency.ULTRA.key to getString(R.string.le_latency_ultra),
             ),

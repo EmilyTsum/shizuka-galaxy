@@ -80,9 +80,9 @@ commands:
   qlea quality <auto6|auto56|auto5|lock6|lock5|lock4|lock3>
              LE quality: adapt up to QHS 6 or 5 (or 5–6 only), or lock at QHS 6, 5, 4 or 3
              (no Bluetooth restart; a playing LE stream reopens to apply it)
-  qlea latency <normal|low|ultra>
+  qlea latency <normal|balanced|low|ultra>
              aptX LE transport latency via controller Tag 248 (normal ~104 ms / FT 7,
-             low ~29 ms / FT 2 zero-loss at QHS 5, ultra ~14 ms / FT 1; no BT restart)
+             balanced ~74 ms / FT 5, low ~29 ms / FT 2, ultra ~14 ms / FT 1; no BT restart)
   qlea transport <le|a2dp> [address]
              switch Dual Mode earbuds between LE Audio and A2DP connection policy
   apply      apply the features that are on but not applied since the phone

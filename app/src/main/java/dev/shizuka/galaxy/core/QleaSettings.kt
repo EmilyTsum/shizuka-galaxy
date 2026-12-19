@@ -63,12 +63,12 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
     val locked get() = minQhs != null && minQhs == maxQhs
 
-    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires NORMAL latency (FT=5). */
+    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires FT >= 5 (NORMAL or BALANCED). */
     val usesQhs6: Boolean get() = maxQhs >= 6
 
     /** Caps QHS 6 profiles to QHS 5 when [latency] is LOW or ULTRA (FT <= 2), preserving min_qhs=5 for AUTO56. */
     fun cappedFor(latency: QleaLatency): QleaQuality = when {
-        latency == QleaLatency.NORMAL || !usesQhs6 -> this
+        latency.allowsQhs6 || !usesQhs6 -> this
         locked || this == AUTO56 -> LOCK5
         else -> AUTO5
     }
@@ -87,7 +87,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             if (eff.startQhs != null) appendLine("global_settings.force_qhs=${eff.startQhs}")
             when (eff) {
                 AUTO5 -> {
-                    val lines = if (latency == QleaLatency.NORMAL) AUTO_CLIMB_TO_HQ5 else AUTO_CLIMB_TO_HQ5_LOW_LATENCY
+                    val lines = if (latency.allowsQhs6) AUTO_CLIMB_TO_HQ5 else AUTO_CLIMB_TO_HQ5_LOW_LATENCY
                     for (line in lines) appendLine(line)
                 }
                 AUTO56 -> {
@@ -169,14 +169,19 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
  * zero Bluetooth restart. Takes effect on the next LE_Create_CIS.
  *
  * Verified on SM-S931Z (WCN7850) + Air6 Pro (48 kHz / 24-bit, ISO_Interval = 15 ms, NSE = 4):
- *  - [NORMAL]: FT=7, NSE=4 -> 104.01 ms transport (pd 144 ms), full QHS 6 headroom.
- *  - [LOW]:    FT=2, NSE=4 -> 29.01 ms transport (pd 69 ms), zero packet loss at QHS 5 (1,730 kbps).
- *  - [ULTRA]:  FT=1, NSE=4 -> 14.01 ms transport (pd 54 ms), physical single-interval floor.
+ *  - [NORMAL]:   FT=7, NSE=4 -> 104.01 ms transport (pd 144 ms), full QHS 6 headroom.
+ *  - [BALANCED]: FT=5, NSE=4 -> 74.01 ms transport (pd 114 ms), stock Hamilton NVM default.
+ *  - [LOW]:      FT=2, NSE=4 -> 29.01 ms transport (pd 69 ms), zero packet loss at QHS 5 (1,730 kbps).
+ *  - [ULTRA]:    FT=1, NSE=4 -> 14.01 ms transport (pd 54 ms), physical single-interval floor.
  */
 enum class QleaLatency(val key: String, val ft: Int, val nse: Int, val nominalMs: Int) {
     NORMAL("normal", ft = 7, nse = 4, nominalMs = 104),
+    BALANCED("balanced", ft = 5, nse = 4, nominalMs = 74),
     LOW("low", ft = 2, nse = 4, nominalMs = 29),
     ULTRA("ultra", ft = 1, nse = 4, nominalMs = 14);
+
+    /** True when FT is high enough (>= 5) to permit QHS 6 and normal adaptive step-down thresholds. */
+    val allowsQhs6: Boolean get() = ft >= 5
 
     companion object {
         val DEFAULT = NORMAL
