@@ -107,11 +107,10 @@ object QualcommNvm {
     }
 
     /**
-     * Applies QHS6 Max_PDU and PER tuning to a Hamilton-family TLV NVM:
+     * Applies QHS6 / ISO flush-timeout (FT=7), Max_PDU, and PER tuning to a Hamilton-family TLV NVM:
      * - Tag 248 (ISO / QHS FT table, length >= 0x4c):
-     *   - Preserves stock Entry 0 (+0x20/+0x21) and Entry 1 (+0x4a/+0x4b) FT=5 (0x05):
-     *     FT=7 triggers WCN7850's unilateral 0x0658 flag=1 / 260 TX/s L/R skew lock-in,
-     *     and FT=6 collapses under QHS 6 (13-14% flush), while stock FT=5 runs 0% loss at QHS 5/6.
+     *   - Raises Entry 0 (+0x20/+0x21) and Entry 1 (+0x4a/+0x4b) max_ft / nominal_ft from 0x05 to 0x07
+     *     (live latency profiles override Tag 248 at runtime between FT=7 / 5 / 2 / 1 via HCI 0xFC0B).
      *   - Lowers Entry 1 Max_PDU(QHS6) at +0x2a..+0x2d (u32 LE) from 982 (0x03d6) to 856 (0x0358):
      *     856 B (1,712 B/ch ≈ 1,826 kbps stereo) frees 1,869–2,109 µs (2.99–3.37 slots) across
      *     Hamilton FW's eClk/sClk anchor phases, clearing the 3-slot (1,875 µs) cliff that caused

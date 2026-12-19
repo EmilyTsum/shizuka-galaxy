@@ -15,7 +15,7 @@ aptX Adaptive LE（LE Audio）を使えるようにし、エンコーダの品�
 | 品質固定 | A2DP の aptX Adaptive の品質レベルをイヤホン×モードごとに固定する |
 | コントローラのファームウェア | 同じチップ向けの新しい Bluetooth ファームウェアに差し替える（QHS も有効になる） |
 | QHS | 純正ファームウェアのまま QHS（コントローラの高速リンク）だけを有効にする |
-| aptX Adaptive LE | LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）や低遅延ゲームモード（LC3 7.5 ms、`lc3_ll`）を使えるようにする。品質は「自動・QHS 5 まで」などから選ぶ |
+| aptX Adaptive LE | LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）や低遅延ゲームモード（LC3 7.5 ms、`lc3_ll`）を使えるようにする。品質（QHS 3〜6 の自動／固定）、伝送遅延（標準 ~104 ms・バランス ~74 ms・低遅延 ~29 ms・超低遅延 ~14 ms）、CIS の再確立（`shizuka qlea restart`）を Bluetooth 再起動なしで切り替えられる |
 
 ほかに、LE Audio / A2DP を切り替えるクイック設定タイル、再生中のステータス通知、同じ操作ができる CLI（`shizuka help`）があります。
 
@@ -79,7 +79,7 @@ It enables aptX Adaptive / aptX Lossless over A2DP and aptX Adaptive LE over LE 
 
 Features (each turned on and off in the app; the first time runs as a trial that is undone unless you keep it):
 aptX Adaptive (including aptX Lossless and aptX HD), quality lock (A2DP, per earbuds and mode), controller firmware (newer Bluetooth firmware for the same chip, with QHS),
-QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with a quality setting and a low-latency LC3 7.5 ms `lc3_ll` game mode).
+QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with QHS quality profiles, 4-step transport latency — ~104 / 74 / 29 / 14 ms — manual CIS reopen via `shizuka qlea restart`, and a low-latency LC3 7.5 ms `lc3_ll` game mode).
 Also a quick settings tile to switch between LE Audio and A2DP, a playback status notification, and a CLI (`shizuka help`).
 
 > **Work in progress**: there is no working release yet. See [docs/design-decisions.md](docs/design-decisions.md) (Japanese).

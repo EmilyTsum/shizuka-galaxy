@@ -107,10 +107,10 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
         // In lossless states, ADSP checks `down->instPer != 0` (0x123d4) and compares
         // quadratic `(Inst-Err * Avg-Err) / 50` against `up->avgPer` (`<=`) and `down->avgPer` (`>`).
-        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, NORMAL (FT=5)
-        // requires `avgPer=10000` on DOWN transitions so the 1 s PHY switchover (HQ4->HQ5, HQ5->HQ6)
-        // settles cleanly with zero packet loss instead of triggering a 1-second collapse loop.
-        // Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
+        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, FT >= 5
+        // (NORMAL / BALANCED) requires `avgPer=10000` on DOWN transitions so the 1 s PHY switchover
+        // (HQ4->HQ5, HQ5->HQ6) settles cleanly with zero packet loss instead of triggering a 1-second
+        // collapse loop. Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
         private val AUTO_CLIMB_TO_HQ5 = listOf(
             "HQ4_LOSSLESS_UP.hold_ms=3000",
             "HQ4_LOSSLESS_UP.instPer=90",
