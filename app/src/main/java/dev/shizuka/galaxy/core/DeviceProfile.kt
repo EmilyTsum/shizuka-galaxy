@@ -99,15 +99,37 @@ data class DeviceProfile(
                 if (match.length() == 0) continue
                 val matched = runCatching {
                     match.keys().asSequence().all { k ->
-                        val expected = match.optStringOrNull(k) ?: return@all false
-                        property(k) == expected
+                        matchesRule(property(k), match.opt(k))
                     }
                 }.getOrDefault(false)
                 if (matched) {
-                    runCatching { parse(text) }.getOrNull()?.let { return it }
+                    runCatching { parse(text) }.getOrNull()?.let { parsed ->
+                        val fallback = resolveFallbackId(moduleDir).takeIf { it != parsed.id }
+                        return parsed.copy(fallbackId = fallback)
+                    }
                 }
             }
             return detectGenericQcom(moduleDir, property, fileExists)
+        }
+
+        private fun matchesPattern(actual: String, pattern: String): Boolean =
+            if (pattern.endsWith("*")) actual.startsWith(pattern.dropLast(1)) else actual == pattern
+
+        private fun matchesRule(actual: String, rule: Any?): Boolean = when (rule) {
+            is String -> matchesPattern(actual, rule)
+            is org.json.JSONArray -> (0 until rule.length()).any { i ->
+                val item = rule.opt(i) as? String ?: return@any false
+                matchesPattern(actual, item)
+            }
+            else -> false
+        }
+
+        private fun resolveFallbackId(moduleDir: File): String? {
+            if (File(moduleDir, "profiles/$DEFAULT_FALLBACK_ID/device.json").isFile) return DEFAULT_FALLBACK_ID
+            return File(moduleDir, "profiles").listFiles()
+                ?.sortedBy { it.name }
+                ?.firstOrNull { File(it, "device.json").isFile }
+                ?.name
         }
 
         private fun detectGenericQcom(
@@ -127,8 +149,7 @@ data class DeviceProfile(
                 property("init.svc.vendor.audio-hal").isNotEmpty() -> "vendor.audio-hal"
                 else -> "vendor.audio-hal-aidl"
             }
-            val fallback = File(moduleDir, "profiles/$DEFAULT_FALLBACK_ID/device.json")
-                .takeIf { it.isFile }?.let { DEFAULT_FALLBACK_ID }
+            val fallback = resolveFallbackId(moduleDir)
             return DeviceProfile(
                 id = GENERIC_QCOM_ID,
                 audioHalService = audioHal,

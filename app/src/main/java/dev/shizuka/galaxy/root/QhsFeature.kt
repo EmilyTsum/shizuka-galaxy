@@ -7,6 +7,7 @@ import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.QhsProfile
+import dev.shizuka.galaxy.patch.QualcommBtSoc
 import java.io.File
 import java.io.IOException
 
@@ -35,22 +36,52 @@ class QhsFeature(
     private val qhs: QhsProfile? = runCatching { QhsProfile.parse(profileFile.readText()) }.getOrNull()
     private val radio = RadioCycle(adapter)
 
+    private data class ResolvedSoc(
+        val socName: String,
+        val firmwarePaths: List<String>,
+        val nvmTargets: List<String>,
+        val nvmDir: String,
+    )
+
+    private fun resolveSoc(q: QhsProfile): ResolvedSoc? {
+        val current = RootFiles.systemProperty(q.socProperty).trim()
+        if (current.equals(q.socValue, ignoreCase = true)) {
+            return ResolvedSoc(
+                socName = current,
+                firmwarePaths = listOf(q.firmwarePath),
+                nvmTargets = RadioCycle.nvmTargets(q.target),
+                nvmDir = File(q.target).parent ?: "/vendor/firmware",
+            )
+        }
+        val soc = QualcommBtSoc.parse(current) ?: return null
+        val fwDir = Sys.initView("/vendor/firmware")
+        return ResolvedSoc(
+            socName = soc.socName,
+            firmwarePaths = QualcommBtSoc.findFirmware(soc, fwDir),
+            nvmTargets = QualcommBtSoc.findNvms(soc, fwDir),
+            nvmDir = "/vendor/firmware",
+        )
+    }
+
     override fun unsupportedReason(): String? {
         val q = qhs ?: return if (profileFile.isFile) "qhs.json is unreadable" else "no QHS profile for this device"
-        if (RootFiles.systemProperty(q.socProperty) != q.socValue) return "not a ${q.socValue} Bluetooth controller"
+        val resolved = resolveSoc(q) ?: return "unsupported Bluetooth controller (${RootFiles.systemProperty(q.socProperty).ifEmpty { "unknown" }})"
         // controller_fw swaps in firmware and an NVM that already has QHS on.
-        if (Sys.mountedInInit(q.firmwarePath)) return "already on with controller_fw (its NVM turns QHS on)"
-        val fw = Sys.initView(q.firmwarePath)
-        if (!fw.isFile) return "${q.firmwarePath} not found"
-        val targets = RadioCycle.nvmTargets(q.target)
-        if (targets.none { Sys.initView(it).isFile }) return "${q.target} not found"
+        if (resolved.firmwarePaths.any { Sys.mountedInInit(it) }) {
+            return "already on with controller_fw (its NVM turns QHS on)"
+        }
+        if (resolved.firmwarePaths.none { Sys.initView(it).isFile }) {
+            return "no ${resolved.socName} Bluetooth firmware found in ${resolved.nvmDir}"
+        }
+        val targets = resolved.nvmTargets
+        if (targets.none { Sys.initView(it).isFile }) return "no ${resolved.socName} NVM found in ${resolved.nvmDir}"
         if (targets.any { Sys.mountedInInit(it) }) return null // ours while applied
         // Verify at least one stock NVM parses cleanly and can have QHS enabled.
         val anyPatchable = targets.any { path ->
             val f = Sys.initView(path)
             f.isFile && runCatching { q.patch(f.readBytes()) }.isSuccess
         }
-        if (!anyPatchable) return "no patchable Qualcomm TLV NVM found in ${File(q.target).parent}"
+        if (!anyPatchable) return "no patchable Qualcomm TLV NVM found in ${resolved.nvmDir}"
         return null
     }
 
@@ -58,7 +89,8 @@ class QhsFeature(
 
     override fun build(outDir: File): List<FeatureMount> {
         val q = qhs ?: throw Unsupported("no QHS profile for this device")
-        val targets = RadioCycle.nvmTargets(q.target)
+        val resolved = resolveSoc(q) ?: throw Unsupported("unsupported Bluetooth controller")
+        val targets = resolved.nvmTargets
         for (t in targets) if (Sys.mountedInInit(t)) throw Unsupported("$t already has a mount")
         val mounts = mutableListOf<FeatureMount>()
         for (t in targets) {

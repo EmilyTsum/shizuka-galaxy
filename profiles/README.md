@@ -16,4 +16,6 @@
 
 どの置換も純正の sha（またはバイトパターンの一意一致）を確かめてから当て、結果の sha が記録どおりかを確かめます。
 
-現在の機種: `samsung-sm-s931z-dzif`（Galaxy S25 SM-S931Z、S931ZSCU1DZIF）。
+現在の検証済み機種: `samsung-sm-s931z-dzif`（Galaxy S25 SM-S931Z、S931ZSCU1DZIF）。
+
+これ以外の Snapdragon 版 Samsung Galaxy では自動で `samsung-qcom-generic` にフォールバックし、各機能の動的解析（`AptxPort` / `GslAnalyzer` / `BtaoQleaPatcher` / `QleaJniPatcher` / `QualcommBtSoc`）で移植を試みます。他機種の事前診断（`shizuka dev probe`）や専用プロファイルの追加手順は [docs/adding-a-device.md](../docs/adding-a-device.md) を参照してください。

@@ -3,7 +3,11 @@
 aptX Adaptive が無効化された Snapdragon 版 Galaxy で、aptX Adaptive / aptX Lossless（A2DP）と
 aptX Adaptive LE（LE Audio）を使えるようにし、エンコーダの品質を固定する root モジュール＋操作アプリです。
 
-開発中でリリースはまだありません。設計メモは [docs/design-decisions.md](docs/design-decisions.md) にあります。
+開発中でリリースはまだありません。設計メモは [docs/design-decisions.md](docs/design-decisions.md)、他機種での対応・診断手順は [docs/adding-a-device.md](docs/adding-a-device.md) にあります。
+
+## 対応機種
+
+実機検証済みは Galaxy S25（`SM-S931Z`）ですが、**他の Snapdragon 版 Samsung Galaxy（S23 / S24 / S25 Ultra / Z Fold / Z Flip / Tab S 等）** でも、専用プロファイルがなければ汎用プロファイル（`samsung-qcom-generic`）へ自動フォールバックし、端末上のバイナリを動的解析してパッチを移植します（`shizuka dev probe` で事前に互換性を診断可能）。詳しくは [docs/adding-a-device.md](docs/adding-a-device.md) を参照してください。
 
 ## 機能
 
@@ -82,7 +86,9 @@ aptX Adaptive (including aptX Lossless and aptX HD), quality lock (A2DP, per ear
 QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with QHS quality profiles, 4-step transport latency — ~104 / 74 / 29 / 14 ms — manual CIS reopen via `shizuka qlea restart`, and a low-latency LC3 7.5 ms `lc3_ll` game mode).
 Also a quick settings tile to switch between LE Audio and A2DP, a playback status notification, and a CLI (`shizuka help`).
 
-> **Work in progress**: there is no working release yet. See [docs/design-decisions.md](docs/design-decisions.md) (Japanese).
+> **Work in progress**: there is no working release yet. See [docs/design-decisions.md](docs/design-decisions.md) (Japanese) and [docs/adding-a-device.md](docs/adding-a-device.md) (multi-device support & `shizuka dev probe`).
+
+Verified on Galaxy S25 (`SM-S931Z`), and designed to auto-port across other Snapdragon Samsung Galaxy devices via `samsung-qcom-generic` dynamic binary/NVM analysis (`AptxPort`, `GslAnalyzer`, `BtaoQleaPatcher`, `QleaJniPatcher`, and `QualcommBtSoc`).
 
 - `app/`: Android app (Kotlin + OneUI). The same APK also runs the root helper and the CLI through `app_process`.
 - `module/`: KernelSU / APatch / Magisk module (ID `shizuka_galaxy`).

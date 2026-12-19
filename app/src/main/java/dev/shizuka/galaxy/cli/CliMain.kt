@@ -712,10 +712,16 @@ developer:
         })
 
         // 2. Qualcomm NVM (qhs & controller_fw)
-        val nvms = Sys.initView("/vendor/firmware").listFiles()
-            ?.filter { it.isFile && it.name.startsWith("hmtnv20.b") }
-            ?.sortedBy { it.name }.orEmpty()
-        println("nvm (qhs/fw) : " + if (nvms.isEmpty()) "no hmtnv20.b* found (bt_soc=$btSoc)" else {
+        val soc = dev.shizuka.galaxy.patch.QualcommBtSoc.parse(btSoc)
+        val nvms = if (soc != null) {
+            dev.shizuka.galaxy.patch.QualcommBtSoc.findNvms(soc, Sys.initView("/vendor/firmware"))
+                .map { Sys.initView(it) }
+        } else {
+            Sys.initView("/vendor/firmware").listFiles()
+                ?.filter { it.isFile && it.name.startsWith("hmtnv20.b") }
+                ?.sortedBy { it.name }.orEmpty()
+        }
+        println("nvm (qhs/fw) : " + if (nvms.isEmpty()) "no ${soc?.nvmPrefix ?: "qualcomm"}* NVM found (bt_soc=$btSoc)" else {
             nvms.joinToString(", ") { f ->
                 val p = "/vendor/firmware/${f.name}"
                 if (Sys.mountedInInit(p)) "${f.name}=mounted"
