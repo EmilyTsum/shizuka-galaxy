@@ -227,6 +227,7 @@ internal object LinkTelemetry {
         ft != null && ft > 0 -> when (ft) {
             1 -> 14
             2 -> 29
+            5 -> 74
             7 -> 104
             else -> latency?.nominalMs
         }

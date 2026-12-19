@@ -230,7 +230,7 @@
     <string name="le_qhs4_lock_96k">QHS 4 · 1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3 · 1,030 kbps</string>
     <string name="le_latency_title">Transport latency</string>
-    <string name="le_latency_normal">Normal · ~104 ms (FT 7, max stability)</string>
+    <string name="le_latency_normal">Normal · ~74 ms (FT 5, max stability)</string>
     <string name="le_latency_low">Low · ~29 ms (FT 2, zero-loss at QHS 5)</string>
     <string name="le_latency_ultra">Ultra · ~14 ms (FT 1, lowest latency)</string>
     <string name="signal_idle">Shown while playing</string>

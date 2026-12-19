@@ -229,7 +229,7 @@
     <string name="le_qhs4_lock_96k">QHS 4・1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
     <string name="le_latency_title">伝送遅延</string>
-    <string name="le_latency_normal">標準・約 104 ms（FT 7・最高安定）</string>
+    <string name="le_latency_normal">標準・約 74 ms（FT 5・最高安定）</string>
     <string name="le_latency_low">低遅延・約 29 ms（FT 2・QHS 5 ゼロロス）</string>
     <string name="le_latency_ultra">超低遅延・約 14 ms（FT 1・物理限界）</string>
     <string name="signal_idle">再生中に表示します</string>

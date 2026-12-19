@@ -167,12 +167,13 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
  * zero Bluetooth restart. Takes effect on the next LE_Create_CIS.
  *
  * Verified on SM-S931Z (WCN7850) + Air6 Pro (48 kHz / 24-bit, ISO_Interval = 15 ms, NSE = 4):
- *  - [NORMAL]: FT=7, NSE=4 -> 104.01 ms transport (pd 144 ms), full QHS 6 headroom.
+ *  - [NORMAL]: FT=5, NSE=4 -> 74.01 ms transport (pd 114 ms), stock Hamilton NVM ceiling: zero loss
+ *    at QHS 5 & QHS 6 without triggering WCN7850's FT=7 unilateral 0x0658 flag=1 / 260 TX/s skew latch.
  *  - [LOW]:    FT=2, NSE=4 -> 29.01 ms transport (pd 69 ms), zero packet loss at QHS 5 (1,730 kbps).
  *  - [ULTRA]:  FT=1, NSE=4 -> 14.01 ms transport (pd 54 ms), physical single-interval floor.
  */
 enum class QleaLatency(val key: String, val ft: Int, val nse: Int, val nominalMs: Int) {
-    NORMAL("normal", ft = 7, nse = 4, nominalMs = 104),
+    NORMAL("normal", ft = 5, nse = 4, nominalMs = 74),
     LOW("low", ft = 2, nse = 4, nominalMs = 29),
     ULTRA("ultra", ft = 1, nse = 4, nominalMs = 14);
 
