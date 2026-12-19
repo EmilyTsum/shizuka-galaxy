@@ -167,7 +167,10 @@ developer:
         })
         if (qleaObj != null) {
             val lat = qleaObj.optStringOrNull("latency") ?: "normal"
-            println("qlea     : priority ${qleaObj.optStringOrNull("priority") ?: "?"}, quality ${qleaObj.optStringOrNull("quality") ?: "?"}, latency $lat")
+            val q = qleaObj.optStringOrNull("quality") ?: "?"
+            val eff = qleaObj.optStringOrNull("effective_quality")
+            val effNote = if (eff != null && eff != q) " (effective $eff)" else ""
+            println("qlea     : priority ${qleaObj.optStringOrNull("priority") ?: "?"}, quality $q$effNote, latency $lat")
         }
         // The Classic quality lock; over LE Audio the qlea line above says what holds.
         if (dev != null) {
@@ -450,9 +453,11 @@ developer:
             if (json) {
                 println(s.toJson().put("le_device", leDev ?: JSONObject.NULL).toString())
             } else {
+                val eff = s.effectiveQuality()
+                val effNote = if (eff != s.quality) " -> effective ${eff.key}" else ""
                 println("priority : ${s.priority.key}")
-                println("quality  : ${s.quality.key} (" + listOfNotNull(
-                    s.quality.minQhs?.let { "min_qhs=$it" }, "max_qhs=${s.quality.maxQhs}", s.quality.startQhs?.let { "force_qhs=$it" },
+                println("quality  : ${s.quality.key}$effNote (" + listOfNotNull(
+                    eff.minQhs?.let { "min_qhs=$it" }, "max_qhs=${eff.maxQhs}", eff.startQhs?.let { "force_qhs=$it" },
                 ).joinToString(", ") + ")")
                 println("latency  : ${s.latency.key} (FT=${s.latency.ft}, NSE=${s.latency.nse}, ~${s.latency.nominalMs} ms)")
                 println("le device: " + (leDev?.let { "${it.optStringOrNull("name").orEmpty()} ${it.optStringOrNull("address") ?: "?"}" } ?: "none"))

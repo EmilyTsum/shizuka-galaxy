@@ -84,6 +84,7 @@ object HelperMain {
         val featuresJson: JSONObject = JSONObject(),
         val qleaPriority: String = QleaPriority.LOSSLESS_48.key,
         val qleaQuality: String = QleaQuality.DEFAULT.key,
+        val qleaEffectiveQuality: String = QleaQuality.DEFAULT.key,
         val qleaLatency: String = dev.shizuka.galaxy.core.QleaLatency.DEFAULT.key,
         val statusNotification: Boolean = false,
         val codecSwitchJson: JSONObject? = null,
@@ -484,10 +485,12 @@ object HelperMain {
         link.setBackgroundWanted(want)
         if (!want) {
             if (notifyShown || !startupNotifyCleared) {
-                runCatching { AppBridge.clearStatusNotification() }
-                startupNotifyCleared = true
-                notifyShown = false
-                lastNotified = null
+                val cleared = runCatching { AppBridge.clearStatusNotification() }.getOrDefault(false)
+                if (cleared) {
+                    startupNotifyCleared = true
+                    notifyShown = false
+                    lastNotified = null
+                }
             }
             return
         }
@@ -501,7 +504,12 @@ object HelperMain {
                 rssiDbm = l?.intOrNull("rssi_dbm") ?: link.controllerRssiDbm(),
             )
         } else {
-            leStatus(leDevice!!.second, l)
+            val prev = lastNotified
+            if (!lePlaying && l?.optJSONObject("qlea") == null && prev?.codecType == CodecLabels.QLEA) {
+                prev
+            } else {
+                leStatus(leDevice!!.second, l)
+            }
         }
         if (notifyShown && status == lastNotified) return
         val delivered = runCatching { AppBridge.updateStatusNotification(status) }.getOrDefault(false)
@@ -525,15 +533,18 @@ object HelperMain {
             else -> CodecLabels.LE_AUDIO
         }
         val spec1 = if (codecType == 5 && prio == QleaPriority.LC3_LL) BluetoothBridge.ADAPTIVE_LL else 0L
+        val effQuality = settings.qlea.effectiveQuality()
+        val qleaLocked = codecType == CodecLabels.QLEA && effQuality.locked
+        val roundedLost = lost?.let { Math.round(it * 10) / 10.0 }?.takeIf { it >= 0.05 }
         return PlaybackStatus(
             deviceName = name, codecType = codecType, spec1 = spec1,
             rateHz = q?.optInt("sample_rate_hz") ?: if (codecType == 5) 48000 else 0,
             level = q?.let { l.intOrNull("level") }, lossless = q != null && l.optBoolean("lossless"),
-            locked = false, lockLevel = 0,
+            locked = qleaLocked, lockLevel = if (qleaLocked) effQuality.maxQhs else 0,
             bitrateKbps = q?.let { l.longOrNull("bitrate_bps") }?.let { it / 1000 },
             rssiDbm = q?.let { l.intOrNull("rssi_dbm") },
-            // Rounded so that small changes do not resend the notification.
-            lostPerS = lost?.let { Math.round(it * 10) / 10.0 },
+            // Normalized so 0.0 vs null transitions do not resend the notification.
+            lostPerS = roundedLost,
         )
     }
 
@@ -570,15 +581,16 @@ object HelperMain {
             pendingLeRestart == null
         val snap = if (active) link.qleaHealthSnapshot() else null
         val attempt = anchorGuard.evaluate(snap, Sys.elapsedMs()) ?: return
+        val reason = anchorGuard.lastReason?.label ?: "bad CIS anchor"
         val e0 = snap?.ear0
         val e1 = snap?.ear1
         log(
-            "qlea: bad CIS anchor detected (rtx=${e0?.retransmitPct?.toInt()}/${e1?.retransmitPct?.toInt()}%, " +
+            "qlea: $reason detected (rtx=${e0?.retransmitPct?.toInt()}/${e1?.retransmitPct?.toInt()}%, " +
                 "lost=${e0?.lostPerS?.toInt()}/${e1?.lostPerS?.toInt()}/s, " +
                 "rssi=${e0?.rssiDbm}/${e1?.rssiDbm} dBm); reopening LE stream " +
                 "(attempt $attempt/${dev.shizuka.galaxy.core.QleaAnchorGuard.MAX_RECOVERIES_PER_STREAM})",
         )
-        restartLeStream("qlea: bad CIS anchor recovery")
+        restartLeStream("qlea: $reason recovery")
     }
 
     private fun resetQhsHciState() {
@@ -728,6 +740,7 @@ object HelperMain {
                 runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
                 return res
             }
+            resetQhsHciState()
             return ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
                 .put("applied_now", true)
         }
@@ -836,7 +849,7 @@ object HelperMain {
             cancelPendingLeRestart()
             val task = Runnable {
                 pendingLeRestart = null
-                restartLeStream("qlea: deferred live config change")
+                restartLeStream("deferred: $why")
             }
             pendingLeRestart = task
             handler.postDelayed(task, delayMs)
@@ -844,7 +857,10 @@ object HelperMain {
             return true
         }
         cancelPendingLeRestart()
-        return restartStream(why, StreamRestart.LE_AUDIO, whileSuspended)
+        return restartStream(why, StreamRestart.LE_AUDIO) {
+            link.notifyQleaStreamRestart()
+            whileSuspended?.invoke()
+        }
     }
 
     /** Suspends and resumes the stream ([key]: A2DP or LE Audio) unless a call is on; logs [why] and the outcome. */
@@ -999,6 +1015,7 @@ object HelperMain {
         featuresJson = features.statusJson(),
         qleaPriority = settings.qlea.priority.key,
         qleaQuality = settings.qlea.quality.key,
+        qleaEffectiveQuality = settings.qlea.effectiveQuality().key,
         qleaLatency = settings.qlea.latency.key,
         statusNotification = settings.statusNotification,
         codecSwitchJson = switcher.toJson(now),
@@ -1032,6 +1049,7 @@ object HelperMain {
             .put("qlea", JSONObject()
                 .put("priority", snap.qleaPriority)
                 .put("quality", snap.qleaQuality)
+                .put("effective_quality", snap.qleaEffectiveQuality)
                 .put("latency", snap.qleaLatency)
                 .put("le_device", snap.leDevice?.let { (addr, name) ->
                     JSONObject().put("address", addr).put("name", name ?: JSONObject.NULL)

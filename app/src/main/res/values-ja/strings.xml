@@ -89,7 +89,8 @@
     <string name="level_n">レベル %1$d</string>
     <string name="level_in_use">%1$s・使用中</string>
     <string name="levels_footer">このイヤホンのモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフは電波に合わせてエンコーダが自動で調整します。変更は再生中でもすぐに反映されます。</string>
-    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。「電波に合わせて調整」は電波状況に応じて自動で上下します。再生中に変えると Bluetooth を再起動せずストリームだけ一瞬再接続します。低遅延・超低遅延では QHS 6 より QHS 5 の方が安定します。</string>
+    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。「電波に合わせて調整」は電波状況に応じて自動で上下します。再生中に変えると Bluetooth を再起動せずストリームだけ一瞬再接続します。低遅延・超低遅延では QHS 6 が自動で QHS 5 に制限され、標準に戻すと元に戻ります。</string>
+    <string name="le_quality_capped_summary">%1$s（低遅延・超低遅延中は QHS 6 から自動制限）</string>
     <string name="level_failed">レベルを保存できませんでした</string>
     <string name="le_quality_applied">反映しました</string>
     <string name="le_quality_next">次の再生から反映されます</string>

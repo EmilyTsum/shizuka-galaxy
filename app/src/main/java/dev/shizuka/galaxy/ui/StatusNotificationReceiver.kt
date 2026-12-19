@@ -22,7 +22,6 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         private const val PKG = "dev.shizuka.galaxy"
         const val ACTION_UPDATE = "$PKG.action.STATUS_UPDATE"
         const val ACTION_CLEAR = "$PKG.action.STATUS_CLEAR"
-        @Volatile private var channelReady = false
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,18 +29,13 @@ class StatusNotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_CLEAR -> nm.cancel(NOTIFICATION_ID)
             ACTION_UPDATE -> {
-                if (!channelReady) {
-                    if (nm.getNotificationChannel(CHANNEL) == null) {
-                        nm.createNotificationChannel(
-                            NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
-                                setShowBadge(false)
-                                setSound(null, null)
-                                enableVibration(false)
-                            },
-                        )
-                    }
-                    channelReady = true
-                }
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL, context.getString(R.string.status_notify_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                    },
+                )
                 nm.notify(NOTIFICATION_ID, build(context, intent))
             }
         }

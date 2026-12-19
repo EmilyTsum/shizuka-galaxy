@@ -39,6 +39,7 @@ class QleaLinkStats {
     var payloadBytes: Int? = null; private set
     var qhsLevel: Int? = null; private set
     var bn: Int? = null; private set
+    var ft: Int? = null; private set
     var sampleRateHz: Int? = null; private set
     var rssiAvgDbm: Double? = null; private set
     var wifi24: Boolean? = null; private set
@@ -120,6 +121,9 @@ class QleaLinkStats {
                     'Q' -> QHS.find(text, qIdx)?.let { m ->
                         m.groupValues[1].toIntOrNull()?.let { qhsLevel = it }
                     }
+                    'F' -> FT.find(text, qIdx)?.let { m ->
+                        m.groupValues[1].toIntOrNull()?.let { ft = it }
+                    }
                     'N' -> {
                         RATE.find(text, qIdx)?.let { m ->
                             m.groupValues[1].toIntOrNull()?.let { sampleRateHz = it }
@@ -179,22 +183,37 @@ class QleaLinkStats {
         update: (Long, Long) -> Unit,
     ) {
         if (counts.isNotEmpty() && time < counts.last().first) return
-        // The counter restarts with each CIS; a drop means a new one began at 0.
+        // The counter restarts with each CIS; a drop means a new CIS began at 0,
+        // so clear the sliding window to avoid mixing pre- and post-restart rates.
+        val dropped = prev != null && value < prev
         val delta = when {
             prev == null -> 0L
-            value >= prev -> value - prev
-            else -> value
+            dropped -> value
+            else -> value - prev
         }
         val nextTotal = runningTotal + delta
         update(value, nextTotal)
+        if (dropped) counts.clear()
         counts.addLast(time to nextTotal)
         while (counts.size > 1 && time - counts.first().first > LOSS_WINDOW_S) counts.removeFirst()
+    }
+
+    /** Clears sliding rate windows after an explicit LE stream reopen so stale pre-restart counts cannot skew post-restart rates. */
+    fun onStreamRestart() {
+        for (e in ears) {
+            e.lastCount = null
+            e.counts.clear()
+            e.lastUnacked = null
+            e.unackedCounts.clear()
+        }
+        txChunks.clear()
+        lastTxS = Double.NaN
     }
 
     private fun reset() {
         lastS = Double.NaN
         state = null; profile = null; level = null; stateLossless = null; bitrateBps = null; payloadBytes = null
-        qhsLevel = null; bn = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
+        qhsLevel = null; bn = null; ft = null; sampleRateHz = null; rssiAvgDbm = null; wifi24 = null
         for (e in ears) {
             e.rssiDbm = null; e.retransmitPct = null
             e.lastCount = null; e.total = 0; e.counts.clear()
@@ -313,6 +332,7 @@ class QleaLinkStats {
             .put("profile", profile ?: JSONObject.NULL)
             .put("qhs_level", qhsLevel ?: JSONObject.NULL)
             .put("bn", bn ?: JSONObject.NULL)
+            .put("ft", ft ?: JSONObject.NULL)
             .put("payload_bytes", payloadBytes ?: JSONObject.NULL)
             .put("sample_rate_hz", sampleRateHz ?: JSONObject.NULL)
             .put("rssi_avg_dbm", rssiAvgDbm?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
@@ -348,6 +368,7 @@ class QleaLinkStats {
         private val PAYLOAD = Regex("QLEA: Payload size- (\\d+)")
         private val QHS = Regex("QLEA: QHS- (\\d+)")
         private val BN = Regex("QLEA: BN- (\\d+)")
+        private val FT = Regex("QLEA: FT- (\\d+)")
         private val TX_SUMMARY = Regex("^SHZ_QLEA_TX bytes=(\\d+) frames=(\\d+)")
         private val RATE = Regex("QLEA: Negotiated sample rate- (\\d+)")
         private val RSSI_AVG = Regex("QLEA: RSSI level- (-?[0-9.]+)")

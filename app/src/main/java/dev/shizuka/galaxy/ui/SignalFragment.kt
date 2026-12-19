@@ -77,7 +77,8 @@ internal class SignalFragment : ShizukaFragment() {
         val headline = kbps?.let { getString(R.string.kbps, it) } ?: text.playing(n)
         val pills = buildList {
             if (q != null) {
-                add(LinkHeroPreference.Pill(LinkTelemetry.formatQhsLabel(q.qhsLevel, n.leQuality.cappedFor(n.leLatency))))
+                add(LinkHeroPreference.Pill(formatLocalizedQhs(q.qhsLevel, n.leQuality.cappedFor(n.leLatency))))
+                if (link.lossless) add(LinkHeroPreference.Pill(getString(R.string.pill_lossless)))
                 q.bn?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_bn, it))) }
                 val effectiveFt = q.ft ?: n.leLatency.ft
                 add(LinkHeroPreference.Pill(getString(R.string.pill_ft, effectiveFt)))

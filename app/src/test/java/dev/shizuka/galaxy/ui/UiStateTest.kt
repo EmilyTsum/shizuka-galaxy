@@ -142,6 +142,8 @@ class UiStateTest {
 
         assertEquals(14, LinkTelemetry.estimatedLatencyMs(QleaPriority.LC3_LL))
         assertEquals(29, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 2))
+        assertEquals(104, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 7, latency = dev.shizuka.galaxy.core.QleaLatency.LOW))
+        assertEquals(104, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = null, latency = dev.shizuka.galaxy.core.QleaLatency.NORMAL))
         assertNull(LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 4))
     }
 

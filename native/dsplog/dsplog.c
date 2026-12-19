@@ -123,9 +123,9 @@ static int unlink_owned(int dir, const char *name, const struct stat *identity) 
  * are cumulative, so nothing is lost by skipping.
  */
 #define QLEA_PERIOD 0.1
-#define QLEA_FIELDS 14
+#define QLEA_FIELDS 15
 static double qlea_last[QLEA_FIELDS];
-static char qlea_prev_val[6][64];
+static char qlea_prev_val[7][64];
 static uint64_t qlea_tx_bytes;
 static unsigned int qlea_tx_frames;
 static double qlea_tx_last;
@@ -168,6 +168,9 @@ static int qlea_relevant(const char *text, double time) {
         case 'Q':
             if (PREFIX_EQ(p, "QHS- ")) { idx = 4; val = p + sizeof("QHS- ") - 1; }
             break;
+        case 'F':
+            if (PREFIX_EQ(p, "FT- ")) { idx = 14; val = p + sizeof("FT- ") - 1; }
+            break;
         case 'N':
             if (PREFIX_EQ(p, "Negotiated sample rate- ")) idx = 6;
             else if (PREFIX_EQ(p, "New Packet Stats for Channel [")) {
@@ -183,17 +186,18 @@ static int qlea_relevant(const char *text, double time) {
         char cur[sizeof(qlea_prev_val[0])];
         cur[0] = '\0';
         size_t len = 0;
-        int track = (val != NULL && idx < (int)(sizeof(qlea_prev_val) / sizeof(qlea_prev_val[0])));
+        int prev_slot = (idx == 14) ? 6 : idx;
+        int track = (val != NULL && prev_slot < (int)(sizeof(qlea_prev_val) / sizeof(qlea_prev_val[0])));
         int changed = 0;
         if (track) {
             len = strcspn(val, " \t\r\n");
             if (len >= sizeof(cur)) len = sizeof(cur) - 1;
             snprintf(cur, sizeof(cur), "%.*s", (int)len, val);
-            changed = (qlea_prev_val[idx][0] != '\0' && strcmp(cur, qlea_prev_val[idx]) != 0);
+            changed = (qlea_prev_val[prev_slot][0] != '\0' && strcmp(cur, qlea_prev_val[prev_slot]) != 0);
         }
         if (!changed && qlea_last[idx] != 0 && time - qlea_last[idx] < QLEA_PERIOD) return 0;
         qlea_last[idx] = time;
-        if (track) snprintf(qlea_prev_val[idx], sizeof(qlea_prev_val[idx]), "%.*s", (int)len, cur);
+        if (track) snprintf(qlea_prev_val[prev_slot], sizeof(qlea_prev_val[prev_slot]), "%.*s", (int)len, cur);
         return 1;
     }
 

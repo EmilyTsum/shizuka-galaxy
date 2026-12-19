@@ -25,7 +25,7 @@ internal object CodecLabels {
         2 -> "aptX"
         3 -> "aptX HD"
         4 -> "LDAC"
-        5 -> "LC3"
+        5 -> if (specific1 == APTX_ADAPTIVE_LL) "LC3 LL" else "LC3"
         6 -> "Opus"
         APTX_ADAPTIVE -> when (specific1) {
             APTX_ADAPTIVE_HQ -> "aptX Adaptive HQ"

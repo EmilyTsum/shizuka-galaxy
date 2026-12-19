@@ -121,6 +121,11 @@ class LinkObserver(
         return synchronized(lock) { stats.qlea.healthSnapshot(monotonicS()) }
     }
 
+    /** Clears QLEA per-ear sliding rate windows when the helper explicitly reopens the LE stream. */
+    fun notifyQleaStreamRestart() {
+        synchronized(lock) { stats.qlea.onStreamRestart() }
+    }
+
     private fun start() {
         if (!reader.isFile) {
             retryAt = Long.MAX_VALUE

@@ -117,6 +117,8 @@ class ConnectionTile : TileService() {
         val timeout = Runnable { stopWatchProcess(p) }
         main.postDelayed(timeout, timeoutMs)
         var latest: State? = null
+        val errDrainer = Thread({ runCatching { p.errorStream.use { it.copyTo(java.io.OutputStream.nullOutputStream()) } } }, "tile-watch-err")
+            .apply { isDaemon = true; start() }
         try {
             BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).use { reader ->
                 while (!destroyed && listening && !Thread.currentThread().isInterrupted) {

@@ -224,9 +224,13 @@ internal object LinkTelemetry {
         latency: dev.shizuka.galaxy.core.QleaLatency? = null,
     ): Int? = when {
         priority == QleaPriority.LC3_LL -> 14
-        ft != null && ft == 1 -> 14
-        ft != null && ft == 2 -> 29
-        latency != null && latency != dev.shizuka.galaxy.core.QleaLatency.NORMAL -> latency.nominalMs
+        ft != null -> when (ft) {
+            1 -> 14
+            2 -> 29
+            7 -> 104
+            else -> null
+        }
+        latency != null -> latency.nominalMs
         else -> null
     }
 }
