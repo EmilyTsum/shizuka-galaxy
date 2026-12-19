@@ -115,6 +115,12 @@ class LinkObserver(
     /** Latest fresh controller RSSI (usable for non-aptX codecs during playback). */
     fun controllerRssiDbm(): Int? = synchronized(lock) { stats.latestControllerRssi(monotonicS()) }
 
+    /** Latest fresh bilateral QLEA health snapshot (for bad-CIS-anchor detection), or null. */
+    fun qleaHealthSnapshot(): dev.shizuka.galaxy.core.QleaHealthSnapshot? {
+        if (thread?.isAlive != true) return null
+        return synchronized(lock) { stats.qlea.healthSnapshot(monotonicS()) }
+    }
+
     private fun start() {
         if (!reader.isFile) {
             retryAt = Long.MAX_VALUE

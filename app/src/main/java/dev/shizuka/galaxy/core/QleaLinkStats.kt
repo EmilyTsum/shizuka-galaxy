@@ -292,6 +292,19 @@ class QleaLinkStats {
     /** Unacked packets of both earbuds since observation began (or the stream restarted). */
     fun unackedTotal(): Long = ears.sumOf { it.unackedTotal }
 
+    /** Fresh bilateral health snapshot for bad-CIS-anchor detection, or null when inactive. */
+    fun healthSnapshot(now: Double): QleaHealthSnapshot? {
+        if (!active(now)) return null
+        val rssiFresh = isFresh(now, rssiS)
+        val perFresh = isFresh(now, perS)
+        fun ear(i: Int): QleaEarHealth = QleaEarHealth(
+            rssiDbm = ears[i].rssiDbm.takeIf { rssiFresh },
+            retransmitPct = ears[i].retransmitPct.takeIf { perFresh },
+            lostPerS = lostPerSecond(i, now),
+        )
+        return QleaHealthSnapshot(ear(0), ear(1))
+    }
+
     fun toJson(now: Double): JSONObject {
         val rssiFresh = isFresh(now, rssiS)
         val perFresh = isFresh(now, perS)

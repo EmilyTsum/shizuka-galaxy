@@ -76,7 +76,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
         return buildString {
             appendLine("# shizuka")
             appendLine("global_settings.dynamic_ft=0")
-            if (eff == AUTO6 || eff == AUTO56) {
+            if (!eff.locked) {
                 appendLine("global_settings.rolling_instant_threshold=100")
             }
             if (eff.minQhs != null) appendLine("global_settings.min_qhs=${eff.minQhs}")
@@ -104,64 +104,66 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
         // In lossless states, ADSP checks `down->instPer != 0` (0x123d4) and compares
         // quadratic `(Inst-Err * Avg-Err) / 50` against `up->avgPer` (`<=`) and `down->avgPer` (`>`).
-        // At NORMAL (FT=7), benign single-event bursts stay well below 2500 over a 4-5 s hold,
-        // while sustained RF/Wi-Fi interference exceeds it and steps down cleanly instead of
-        // sticking at a glitching QHS level. Every UP/DOWN pair has >= 11 dB RSSI hysteresis.
+        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, NORMAL (FT=7)
+        // requires `avgPer=10000` on DOWN transitions so the 1 s PHY switchover (HQ4->HQ5, HQ5->HQ6)
+        // settles cleanly with zero packet loss instead of triggering a 1-second collapse loop.
+        // Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
         private val AUTO_CLIMB_TO_HQ5 = listOf(
-            "HQ3_UP.hold_ms=3000",
+            "HQ3_UP.hold_ms=2000",
             "HQ3_UP.avgPer=50",
-            "HQ4_LOSSLESS_UP.hold_ms=6000",
-            "HQ4_LOSSLESS_UP.instPer=50",
-            "HQ4_LOSSLESS_UP.avgPer=160",
+            "HQ4_LOSSLESS_UP.hold_ms=4000",
+            "HQ4_LOSSLESS_UP.instPer=60",
+            "HQ4_LOSSLESS_UP.avgPer=200",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-76",
             "HQ4_LOSSLESS_DOWN.hold_ms=5000",
             "HQ4_LOSSLESS_DOWN.instPer=0",
-            "HQ4_LOSSLESS_DOWN.avgPer=5000",
+            "HQ4_LOSSLESS_DOWN.avgPer=10000",
             "HQ4_LOSSLESS_DOWN.longPer=0",
             "HQ4_LOSSLESS_DOWN.rssi=-90",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
             "HQ5_LOSSLESS_DOWN.instPer=0",
-            "HQ5_LOSSLESS_DOWN.avgPer=4000",
+            "HQ5_LOSSLESS_DOWN.avgPer=10000",
             "HQ5_LOSSLESS_DOWN.longPer=0",
             "HQ5_LOSSLESS_DOWN.rssi=-88",
         )
 
         // At LOW (FT=2) / ULTRA (FT=1), packet flush bursts are much shorter than FT=7 and
         // asymmetric L/R loss causes audible glitches unless PER-based step-down is active.
-        // Wide UP/DOWN deadbands (instPer 30 vs 50/60, avgPer 100 vs 250/300, RSSI -74 vs -84/-88)
-        // prevent QHS oscillation on brief RF fades.
+        // Wide UP/DOWN deadbands (instPer 50 vs 60, avgPer 160 vs 400, RSSI -74 vs -84/-88)
+        // prevent QHS oscillation on brief RF fades while still allowing clean HQ4->HQ5 climb.
         private val AUTO_CLIMB_TO_HQ5_LOW_LATENCY = listOf(
-            "HQ3_UP.hold_ms=4000",
-            "HQ3_UP.avgPer=30",
-            "HQ4_LOSSLESS_UP.hold_ms=6000",
-            "HQ4_LOSSLESS_UP.instPer=30",
-            "HQ4_LOSSLESS_UP.avgPer=100",
+            "HQ3_UP.hold_ms=3000",
+            "HQ3_UP.avgPer=40",
+            "HQ4_LOSSLESS_UP.hold_ms=5000",
+            "HQ4_LOSSLESS_UP.instPer=50",
+            "HQ4_LOSSLESS_UP.avgPer=160",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-74",
-            "HQ4_LOSSLESS_DOWN.hold_ms=2500",
+            "HQ4_LOSSLESS_DOWN.hold_ms=3000",
             "HQ4_LOSSLESS_DOWN.instPer=60",
-            "HQ4_LOSSLESS_DOWN.avgPer=300",
+            "HQ4_LOSSLESS_DOWN.avgPer=400",
             "HQ4_LOSSLESS_DOWN.longPer=0",
             "HQ4_LOSSLESS_DOWN.rssi=-88",
-            "HQ5_LOSSLESS_DOWN.hold_ms=2000",
-            "HQ5_LOSSLESS_DOWN.instPer=50",
-            "HQ5_LOSSLESS_DOWN.avgPer=250",
+            "HQ5_LOSSLESS_DOWN.hold_ms=3000",
+            "HQ5_LOSSLESS_DOWN.instPer=60",
+            "HQ5_LOSSLESS_DOWN.avgPer=400",
             "HQ5_LOSSLESS_DOWN.longPer=0",
             "HQ5_LOSSLESS_DOWN.rssi=-84",
         )
 
-        // Explicit HQ5_LOSSLESS_UP.rssi=-72 & longPer=0 (11 dB hysteresis vs HQ6 DOWN -83 dBm)
-        // prevent HQ5 <-> HQ6 ping-ponging, and avgPer=2500 catches sustained QHS 6 interference.
+        // Live-verified on SM-S931Z + Air6 Pro: healthy QHS 5 links run 1-7% retransmit, so
+        // instPer=80 (8.0%) / avgPer=250 / hold_ms=5000 climbs reliably to HQ6_LOSSLESS with
+        // zero loss, and avgPer=10000 lets the brief ~35% PHY switchover spike settle cleanly.
         private val AUTO6_HQ6 = listOf(
-            "HQ5_LOSSLESS_UP.hold_ms=8000",
-            "HQ5_LOSSLESS_UP.instPer=40",
-            "HQ5_LOSSLESS_UP.avgPer=120",
+            "HQ5_LOSSLESS_UP.hold_ms=5000",
+            "HQ5_LOSSLESS_UP.instPer=80",
+            "HQ5_LOSSLESS_UP.avgPer=250",
             "HQ5_LOSSLESS_UP.longPer=0",
             "HQ5_LOSSLESS_UP.rssi=-72",
             "HQ6_LOSSLESS_DOWN.hold_ms=4000",
             "HQ6_LOSSLESS_DOWN.instPer=0",
-            "HQ6_LOSSLESS_DOWN.avgPer=2500",
+            "HQ6_LOSSLESS_DOWN.avgPer=10000",
             "HQ6_LOSSLESS_DOWN.longPer=0",
             "HQ6_LOSSLESS_DOWN.rssi=-83",
         )

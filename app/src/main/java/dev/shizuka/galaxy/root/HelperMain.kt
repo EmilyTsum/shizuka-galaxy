@@ -104,6 +104,7 @@ object HelperMain {
     private lateinit var features: FeatureManager
     private lateinit var qleaFeature: QleaFeature
     private lateinit var link: LinkObserver
+    private val anchorGuard = dev.shizuka.galaxy.core.QleaAnchorGuard()
     @Volatile private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
     private var lastStatus: String? = null
@@ -234,6 +235,7 @@ object HelperMain {
         }
         val expectAptx = !lastLePlaying || settings.qlea.priority.isAptx
         runCatching { link.tick(expectAptx = expectAptx) }.onFailure { log("link tick failed: $it") }
+        checkBadCisAnchor()
         val wantFast = link.isAppObserving() && link.isStreaming()
         if (wantFast && fastLinkTask == null) {
             fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
@@ -554,6 +556,31 @@ object HelperMain {
         pendingLeRestart = null
     }
 
+    /**
+     * Watches live bilateral QLEA telemetry for a stuck bad WCN7850 CIS anchor phase
+     * (~55-67% retransmit and >= 8 pkt/s loss on both ears at strong RSSI >= -65 dBm) and
+     * reopens the LE stream (rate-limited to 2 attempts per stream) to negotiate a clean anchor.
+     */
+    private fun checkBadCisAnchor() {
+        val active = features.isFeatureActive(FeatureId.QLEA) &&
+            settings.qlea.priority.isAptx &&
+            lastLePlaying &&
+            lastLeDevice != null &&
+            lastCodec == null &&
+            pendingLeRestart == null
+        val snap = if (active) link.qleaHealthSnapshot() else null
+        val attempt = anchorGuard.evaluate(snap, Sys.elapsedMs()) ?: return
+        val e0 = snap?.ear0
+        val e1 = snap?.ear1
+        log(
+            "qlea: bad CIS anchor detected (rtx=${e0?.retransmitPct?.toInt()}/${e1?.retransmitPct?.toInt()}%, " +
+                "lost=${e0?.lostPerS?.toInt()}/${e1?.lostPerS?.toInt()}/s, " +
+                "rssi=${e0?.rssiDbm}/${e1?.rssiDbm} dBm); reopening LE stream " +
+                "(attempt $attempt/${dev.shizuka.galaxy.core.QleaAnchorGuard.MAX_RECOVERIES_PER_STREAM})",
+        )
+        restartLeStream("qlea: bad CIS anchor recovery")
+    }
+
     private fun resetQhsHciState() {
         cancelPendingQhsReconnect()
         cancelPendingLeRestart()
@@ -677,12 +704,13 @@ object HelperMain {
             ?: return fail("invalid QLEA quality '${req.opt(qualityKey)}'")
         val latency = field("latency", dev.shizuka.galaxy.core.QleaLatency::parse, cur.latency)
             ?: return fail("invalid QLEA latency '${req.opt("latency")}'")
-        val quality = requestedQuality.cappedFor(latency)
-        val qualityCapped = quality != requestedQuality
-        val next = cur.copy(priority = priority, quality = quality, latency = latency)
+        val next = cur.copy(priority = priority, quality = requestedQuality, latency = latency)
+        val effQuality = next.effectiveQuality()
+        val qualityCapped = effQuality != next.quality
         val priorityChanged = next.priority != cur.priority
         val qualityChanged = next.quality != cur.quality
         val latencyChanged = next.latency != cur.latency
+        val effQualityChanged = effQuality != cur.effectiveQuality()
         if (features.isFeatureActive(FeatureId.QLEA) && priorityChanged && StreamRestart.phoneState() != 0) {
             return fail("cannot switch codec priority during a call")
         }
@@ -715,7 +743,8 @@ object HelperMain {
             runCatching { qleaFeature.writeDspConfig(next.quality, next.latency) }
                 .onFailure { applyError = "could not write aptxble-config.cfg: ${it.message}" }
             if (applyError == null) {
-                log("qlea: aptxble-config.cfg set to ${next.quality.key}/${next.latency.key}")
+                log("qlea: aptxble-config.cfg set to ${effQuality.key}/${next.latency.key}" +
+                    if (qualityCapped) " (requested ${next.quality.key})" else "")
                 if (latencyChanged) {
                     val a = adapter()
                     val hciRes = if (a != null) {
@@ -736,7 +765,8 @@ object HelperMain {
                 }
             }
         }
-        val lePlayingAptx = next.priority.isAptx &&
+        val needsLiveRestart = effQualityChanged || latencyChanged
+        val lePlayingAptx = needsLiveRestart && next.priority.isAptx &&
             lastLeDevice != null && lastCodec == null && bridge?.isLeAudioMusicPlaying() == true
         val appliedNow = if (lePlayingAptx) {
             restartLeStream("qlea: live config change during LE playback", whileSuspended = applyLiveConfig)
@@ -747,11 +777,11 @@ object HelperMain {
         if (applyError != null) {
             return fail(applyError!!)
         }
-        val capNote = if (qualityCapped) ", quality capped to ${next.quality.key}" else ""
+        val capNote = if (qualityCapped) " (effective ${effQuality.key} while latency is ${next.latency.key})" else ""
         val label = when {
             latencyChanged && !qualityChanged -> "latency set to ${next.latency.key}$capNote"
             qualityChanged && !latencyChanged -> "quality set to ${next.quality.key}$capNote"
-            else -> "quality set to ${next.quality.key}, latency set to ${next.latency.key}"
+            else -> "quality set to ${next.quality.key}, latency set to ${next.latency.key}$capNote"
         }
         return if (appliedNow) {
             ok("QLEA $label (applied now)").put("applied_now", true)
