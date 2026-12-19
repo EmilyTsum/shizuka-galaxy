@@ -84,7 +84,11 @@ class QualcommNvmTuneTest {
         assertEquals(input.size, out.size)
 
         val expected248 = tag248.copyOf().apply {
+            this[0x20] = 0x07
+            this[0x21] = 0x07
             putU32Le(this, 0x2a, 856)
+            this[0x4a] = 0x07
+            this[0x4b] = 0x07
         }
         val expected161 = tag161.copyOf().apply {
             putU16Le(this, 0x6c, 2500)
@@ -149,11 +153,11 @@ class QualcommNvmTuneTest {
         val parsed = QualcommNvm.entries(out).associateBy { it.tag }
 
         val e248 = parsed.getValue(QualcommNvm.TAG_ISO_QHS_FT)
-        assertEquals(0x05.toByte(), out[e248.valueOffset + 0x20])
-        assertEquals(0x05.toByte(), out[e248.valueOffset + 0x21])
+        assertEquals(0x07.toByte(), out[e248.valueOffset + 0x20])
+        assertEquals(0x07.toByte(), out[e248.valueOffset + 0x21])
         assertEquals(856, getU32Le(out, e248.valueOffset + 0x2a))
-        assertEquals(0x05.toByte(), out[e248.valueOffset + 0x4a])
-        assertEquals(0x05.toByte(), out[e248.valueOffset + 0x4b])
+        assertEquals(0x07.toByte(), out[e248.valueOffset + 0x4a])
+        assertEquals(0x07.toByte(), out[e248.valueOffset + 0x4b])
         assertEquals(2500, getU16Le(out, parsed.getValue(QualcommNvm.TAG_QHS_CAP).valueOffset + 0x6c))
         assertEquals(2500, getU16Le(out, parsed.getValue(QualcommNvm.TAG_QHS_ENABLE).valueOffset + 0x44))
     }

@@ -30,7 +30,7 @@ class ControllerFwFeature(
     private val adapter: () -> BluetoothAdapter?,
 ) : FeatureSpec {
     override val id = FeatureId.CONTROLLER_FW
-    override val recipeVersion = 3
+    override val recipeVersion = 4
     override val watches = listOf<Watch>(BluetoothWatch)
 
     private val profileFile = profile.file(moduleDir, "controller-fw.json")

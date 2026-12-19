@@ -42,7 +42,7 @@ class QleaFeature(
     private val log: (String) -> Unit = {},
 ) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.QLEA
-    override val recipeVersion = 4
+    override val recipeVersion = 5
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 

@@ -127,6 +127,10 @@ object QualcommNvm {
         for (e in list) {
             when (e.tag) {
                 TAG_ISO_QHS_FT -> if (e.valueLen >= 0x4c) {
+                    for (rel in intArrayOf(0x20, 0x21, 0x4a, 0x4b)) {
+                        val idx = e.valueOffset + rel
+                        if (out[idx] == 0x05.toByte()) out[idx] = 0x07.toByte()
+                    }
                     // Entry 1 Max_PDU(QHS6): 982 -> 856 B (1,712 B/ch ≈ 1,826 kbps stereo; clears 3-slot 1,875 µs eClk/sClk margin).
                     patchU32Le(out, e.valueOffset + 0x2a, 982, 856)
                 }
