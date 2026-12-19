@@ -70,6 +70,7 @@ struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
 
 struct wait {
     uint32_t tid;
+    const struct gpr_packet *packet;
     struct shizuka_control_ack_expect expect;
 };
 
@@ -357,11 +358,12 @@ static struct wait wait_take(int slot)
     return w;
 }
 
-static void expect_from(struct wait *w, void *signal, uint32_t opcode, uint32_t src, uint32_t dst,
-                        uint8_t src_domain, uint8_t dst_domain)
+static void expect_from(struct wait *w, const struct gpr_packet *packet, void *signal, uint32_t opcode,
+                        uint32_t src, uint32_t dst, uint8_t src_domain, uint8_t dst_domain)
 {
     zero_bytes(w, sizeof(*w));
     w->tid = gettid();
+    w->packet = packet;
     w->expect.signal = (uintptr_t)signal;
     w->expect.opcode = opcode;
     w->expect.source = src;
@@ -492,7 +494,7 @@ static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, u
         put32(p + 24, PARAM_BR_LEVEL);
         put32(p + 28, 4u);
         put32(p + 32, level);
-        expect_from(&w, signal, APM_CMD_SET_CFG, source, 1u, 3u, 2u);
+        expect_from(&w, pkt, signal, APM_CMD_SET_CFG, source, 1u, 3u, 2u);
         int slot = wait_add(&w);
         if (slot >= 0) {
             struct gpr_packet *owned = pkt;
@@ -563,7 +565,7 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     const struct gpr_packet *pk = *packet;
     uint32_t source = pk->src_port;
     struct wait w;
-    expect_from(&w, signal, pk->opcode, pk->src_port, pk->dst_port, pk->src_domain, pk->dst_domain);
+    expect_from(&w, pk, signal, pk->opcode, pk->src_port, pk->dst_port, pk->src_domain, pk->dst_domain);
     int slot = wait_add(&w);
     int32_t rc = original(packet, signal);
     if (slot >= 0)
@@ -622,12 +624,14 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original)
         lock();
         for (unsigned i = 0; i < MAX_WAITS; ++i) {
             struct wait *w = &waits[i];
-            if (w->tid == tid && !w->expect.sent && packet->opcode == w->expect.opcode &&
+            if (w->tid == tid && !w->expect.sent && w->packet == packet &&
+                packet->opcode == w->expect.opcode &&
                 packet->src_port == w->expect.source && packet->dst_port == w->expect.destination &&
                 packet->src_domain == w->expect.source_domain &&
                 packet->dst_domain == w->expect.destination_domain) {
                 w->expect.token = packet->token;
                 w->expect.sent = 1;
+                w->packet = 0;
                 break;
             }
         }

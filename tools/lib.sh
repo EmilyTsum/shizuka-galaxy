@@ -19,7 +19,14 @@ ndk_setup() {
     [ -n "$SDK" ] || die "Android SDK not found (set ANDROID_NDK_HOME, ANDROID_HOME, ANDROID_SDK_ROOT, or sdk.dir in local.properties)"
     ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION
   fi
-  NDK_BIN=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
+  NDK_BIN=""
+  for _d in "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin; do
+    if [ -d "$_d" ]; then
+      NDK_BIN=$_d
+      break
+    fi
+  done
+  [ -n "$NDK_BIN" ] || die "NDK prebuilt toolchain not found under $ANDROID_NDK_HOME"
   NDK_CC=$NDK_BIN/aarch64-linux-android34-clang
   [ -x "$NDK_CC" ] || die "NDK clang not found: $NDK_CC (install NDK $NDK_VERSION or set ANDROID_NDK_HOME)"
 }

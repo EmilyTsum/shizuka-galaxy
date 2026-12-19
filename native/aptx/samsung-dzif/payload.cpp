@@ -291,6 +291,8 @@ extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
     uint8_t internal[512], output[512];
     uint8_t *end = internal;
     tramp_bld_cfg(&end, cfg);
+    if (end < internal || (size_t)(end - internal) > sizeof(internal))
+        return;
     size_t n = (size_t)(end - internal);
     // AVDT_CMD_BUF_SIZE must be established by the profile before this hook is deployable.
     uint8_t sig = 12;
@@ -321,6 +323,8 @@ extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
         }
         return;
     }
+    if (ll_size > sizeof(ll_output))
+        return;
     memcpy(*p, ll_output, ll_size);
     *p += ll_size;
 }

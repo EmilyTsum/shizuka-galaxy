@@ -224,31 +224,40 @@ hook_init_fd_rev:
     adrp x1, got_page_ea4000
     b   orig_fd_rev_56d300
 
-/* Hook 8a @ 0x527060: PrepareAseCtpEnable size loop (+16 bytes QLEA V2 metadata) */
+/* Hook 8a @ 0x527060: PrepareAseCtpEnable size loop (+16 bytes QLEA V2 metadata if md_len <= 239) */
 .balign 4
 .global hook_enable_sz
 hook_enable_sz:
     add w25, w25, w10
+    cmp w10, #239
+    b.hi .Lsz_skip
     add w25, w25, #16
+.Lsz_skip:
     b   orig_enable_sz_527064
 
-/* Hook 8b @ 0x5272a4: PrepareAseCtpEnable md_len store (+16 bytes) */
+/* Hook 8b @ 0x5272a4: PrepareAseCtpEnable md_len store (+16 bytes if md_len <= 239) */
 .balign 4
 .global hook_enable_mdlen
 hook_enable_mdlen:
+    cmp w8, #239
+    b.hi .Lmdlen_skip
     add w8, w8, #16
+.Lmdlen_skip:
     strb w8, [x24, #0x1]
     b   orig_enable_mdlen_5272a8
 
-/* Hook 8c @ 0x5272d8: PrepareAseCtpEnable append 16-byte QLEA V2 lossless metadata */
+/* Hook 8c @ 0x5272d8: PrepareAseCtpEnable append 16-byte QLEA V2 lossless metadata if md_len <= 239 */
 .balign 4
 .global hook_enable_append
 hook_enable_append:
     add x24, x24, x8
+    cmp w8, #239
+    b.hi .Lappend_skip
     adr x9, .Lqlea_enable_md
     ldr q0, [x9]
     str q0, [x24]
     add x24, x24, #16
+.Lappend_skip:
     b   orig_enable_append_5272dc
 
 .balign 16
@@ -314,6 +323,7 @@ hook_guard_empty_cap:
 .balign 4
 .global hook_cig_test
 hook_cig_test:
+    cbz x1, .Lcig_orig
     cmp w2, #24
     b.lo .Lcig_orig
     ldr w4, [x1]
@@ -321,6 +331,8 @@ hook_cig_test:
     mov w5, #0x1d4c             /* 7500 us (7.5 ms LC3 low-latency) */
     cmp w4, w5
     b.ne .Lcig_orig
+    ldrb w4, [x1, #9]           /* Framing: only rewrite unframed (0) where Max_PDU == Max_SDU */
+    cbnz w4, .Lcig_orig
     ldrb w6, [x1, #14]          /* CIS_Count (N) */
     sub w4, w6, #1
     cmp w4, #3
@@ -357,6 +369,11 @@ hook_cig_test:
     ldrh w4, [x20, #10]         /* Max_Transport_Latency_C_To_P */
     cmp w4, w0
     b.hi .Lcig_restore_orig
+    ldrh w4, [x20, #12]         /* Max_Transport_Latency_P_To_C (when non-zero) */
+    cbz w4, .Lcig_lat_ok
+    cmp w4, w0
+    b.hi .Lcig_restore_orig
+.Lcig_lat_ok:
 
     /* Verify every CIS has Max_SDU <= 251 before rewriting to 0x2063. */
     add x7, x20, #15
