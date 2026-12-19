@@ -444,7 +444,7 @@ class FeatureManager(
 
     fun handle(req: JSONObject): JSONObject {
         val op = req.optString("op")
-        if (op == "codec" || op == "qlea_config" || op == "transport_policy" || op == "hci_vendor") {
+        if (op == "codec" || op == "qlea_config" || op == "qlea_restart" || op == "transport_policy" || op == "hci_vendor") {
             return otherRequest(req) ?: fail("$op is not available")
         }
         if (op == "apply") {
