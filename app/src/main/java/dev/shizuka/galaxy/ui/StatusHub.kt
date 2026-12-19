@@ -43,6 +43,7 @@ internal class Now(s: JSONObject) {
     val lePriorityEnum: QleaPriority = qleaState.priority
     val lePriority: String = lePriorityEnum.key
     val leQuality: QleaQuality = qleaState.quality
+    val leLatency: dev.shizuka.galaxy.core.QleaLatency = qleaState.latency
     val leGameMode: Boolean = qleaOn && lePriorityEnum == QleaPriority.LC3_LL
     val leUsesAptx: Boolean = qleaOn && lePriorityEnum.isAptx
     val connected = dev != null || leDev != null
@@ -72,6 +73,7 @@ internal object StatusHub {
         const val CODEC = "codec"
         const val LE_PRIORITY = "le-priority"
         const val LE_QUALITY = "le-quality"
+        const val LE_LATENCY = "le-latency"
         const val LE_CONNECTION = "le-connection"
         fun feature(key: String) = "feature-$key"
     }
@@ -160,6 +162,11 @@ internal object StatusHub {
         if (quality == last?.leQuality) return
         rememberLeQuality(quality)
         request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality), done = done)
+    }
+
+    fun setLeLatency(latency: dev.shizuka.galaxy.core.QleaLatency, done: (JSONObject) -> String?) {
+        if (latency == last?.leLatency) return
+        request(Busy.LE_LATENCY, *ShizukaClient.leLatencyArgs(latency), done = done)
     }
 
     fun switchTransport(target: String, address: String) {

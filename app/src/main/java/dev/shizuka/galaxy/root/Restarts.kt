@@ -49,6 +49,7 @@ object Restarts {
             val scan = Sys.run("settings", "get", "global", SCAN).text.trim()
             RootFiles.writeAtomic(scanFile, "$scan\n", 0b110_000_000)
         }
+        var restoreAttempted = false
         try {
             if (plan.controller) Sys.check("settings", "put", "global", SCAN, "0")
             if (!Sys.setBluetooth(false)) throw IOException("Bluetooth did not turn off")
@@ -64,10 +65,13 @@ object Restarts {
                     while (System.currentTimeMillis() < killEnd && File("/proc/$bt").exists()) Thread.sleep(100)
                 }
             }
-            if (wasOn && !Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
+            if (wasOn) {
+                restoreAttempted = true
+                if (!Sys.setBluetooth(true, 35_000)) throw IOException("Bluetooth did not turn back on")
+            }
         } finally {
             if (plan.controller) runCatching { restoreScan() }
-            if (wasOn && Sys.bluetoothState() != "ON") Sys.setBluetooth(true, 35_000)
+            if (wasOn && !restoreAttempted && Sys.bluetoothState() != "ON") Sys.setBluetooth(true, 35_000)
         }
     }
 

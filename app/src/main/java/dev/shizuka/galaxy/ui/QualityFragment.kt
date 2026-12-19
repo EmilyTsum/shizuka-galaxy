@@ -8,6 +8,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import dev.oneuiproject.oneui.preference.SeekBarPreferencePro
 import dev.shizuka.galaxy.R
+import dev.shizuka.galaxy.core.QleaLatency
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.stringOrNull
@@ -38,6 +39,7 @@ internal class QualityFragment : ShizukaFragment() {
     private lateinit var leCategory: PreferenceCategory
     private lateinit var leMode: ChoicePreference
     private lateinit var leLevel: ChoicePreference
+    private lateinit var leLatency: ChoicePreference
     private lateinit var leFooter: FooterPreference
 
     private lateinit var emptyCategory: PreferenceCategory
@@ -76,6 +78,10 @@ internal class QualityFragment : ShizukaFragment() {
         leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->
             if (Busy.LE_QUALITY in busy) return@choice
             QleaQuality.parse(key)?.let { setLeQuality(it) }
+        }
+        leLatency = choice(leCategory, R.string.le_latency_title) { key ->
+            if (Busy.LE_LATENCY in busy) return@choice
+            QleaLatency.parse(key)?.let { setLeLatency(it) }
         }
         leFooter = footer(R.string.levels_footer_le)
 
@@ -249,11 +255,34 @@ internal class QualityFragment : ShizukaFragment() {
             quality.key,
             summary = if (working) getString(R.string.mode_switching) else null,
         )
+        val latencyWorking = Busy.LE_LATENCY in busy
+        leLatency.isEnabled = enabled
+        leLatency.offer(
+            listOf(
+                QleaLatency.NORMAL.key to getString(R.string.le_latency_normal),
+                QleaLatency.LOW.key to getString(R.string.le_latency_low),
+                QleaLatency.ULTRA.key to getString(R.string.le_latency_ultra),
+            ),
+            n.leLatency.key,
+            summary = if (latencyWorking) getString(R.string.mode_switching) else null,
+        )
     }
 
     private fun setLeQuality(quality: QleaQuality) {
         val app = requireContext().applicationContext
         StatusHub.setLeQuality(quality) { answer ->
+            val appliedNow = if (answer.has("applied_now")) {
+                answer.optBoolean("applied_now")
+            } else {
+                answer.stringOrNull("message")?.contains("applied now") == true
+            }
+            app.getString(if (appliedNow) R.string.le_quality_applied else R.string.le_quality_next)
+        }
+    }
+
+    private fun setLeLatency(latency: QleaLatency) {
+        val app = requireContext().applicationContext
+        StatusHub.setLeLatency(latency) { answer ->
             val appliedNow = if (answer.has("applied_now")) {
                 answer.optBoolean("applied_now")
             } else {

@@ -325,6 +325,10 @@ hook_cig_test:
     sub w4, w6, #1
     cmp w4, #3
     b.hi .Lcig_orig
+    add w4, w6, w6, lsl #3      /* 9 * N */
+    add w4, w4, #15             /* 15 + 9 * N */
+    cmp w2, w4
+    b.lo .Lcig_orig
 
     sub sp, sp, #0xc0           /* [0..0x7f] sp_buf, [0x80..0xb8] saved x19..x24, x29, x30 */
     stp x19, x20, [sp, #0x80]

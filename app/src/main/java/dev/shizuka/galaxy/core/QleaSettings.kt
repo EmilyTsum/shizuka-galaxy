@@ -129,23 +129,50 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     }
 }
 
+/**
+ * aptX Adaptive LE (QLEA) transport latency profile applied live to WCN7850 controller
+ * RAM Tag 248 (0x00F8) via vendor HCI command 0xFC0B (EDL_NVM_ACCESS_OPCODE), requiring
+ * zero Bluetooth restart. Takes effect on the next LE_Create_CIS.
+ *
+ * Verified on SM-S931Z (WCN7850) + Air6 Pro (48 kHz / 24-bit, ISO_Interval = 15 ms, NSE = 4):
+ *  - [NORMAL]: FT=7, NSE=4 -> 104.01 ms transport (pd 144 ms), full QHS 6 headroom.
+ *  - [LOW]:    FT=2, NSE=4 -> 29.01 ms transport (pd 69 ms), zero packet loss at QHS 5 (1,730 kbps).
+ *  - [ULTRA]:  FT=1, NSE=4 -> 14.01 ms transport (pd 54 ms), physical single-interval floor.
+ */
+enum class QleaLatency(val key: String, val ft: Int, val nse: Int, val nominalMs: Int) {
+    NORMAL("normal", ft = 7, nse = 4, nominalMs = 104),
+    LOW("low", ft = 2, nse = 4, nominalMs = 29),
+    ULTRA("ultra", ft = 1, nse = 4, nominalMs = 14);
+
+    companion object {
+        val DEFAULT = NORMAL
+
+        fun parse(s: String?): QleaLatency? =
+            s?.lowercase(Locale.ROOT)?.let { k -> entries.firstOrNull { it.key == k } }
+    }
+}
+
 data class QleaSettings(
     val priority: QleaPriority = QleaPriority.LOSSLESS_48,
     val quality: QleaQuality = QleaQuality.DEFAULT,
+    val latency: QleaLatency = QleaLatency.DEFAULT,
 ) {
     fun renderConfig(): String = quality.configText()
 
     fun toJson(): JSONObject = JSONObject()
         .put("priority", priority.key)
         .put("quality", quality.key)
+        .put("latency", latency.key)
 
     companion object {
         fun parse(j: JSONObject?): QleaSettings {
             if (j == null) return QleaSettings()
+            val qualityStr = j.stringOrNull("quality") ?: j.stringOrNull("qhs")
             return QleaSettings(
-                priority = QleaPriority.parse(j.optStringOrNull("priority")) ?: QleaPriority.LOSSLESS_48,
+                priority = QleaPriority.parse(j.stringOrNull("priority")) ?: QleaPriority.LOSSLESS_48,
                 // Legacy alias for "quality".
-                quality = QleaQuality.parse(j.optStringOrNull("quality") ?: j.optStringOrNull("qhs")) ?: QleaQuality.DEFAULT,
+                quality = QleaQuality.parse(qualityStr) ?: QleaQuality.DEFAULT,
+                latency = QleaLatency.parse(j.stringOrNull("latency")) ?: QleaLatency.DEFAULT,
             )
         }
     }

@@ -22,28 +22,40 @@ object Sys {
     fun runProcess(pb: ProcessBuilder, timeoutMs: Long, timeoutText: String = "timeout"): Out {
         pb.redirectErrorStream(true)
         val p = pb.start()
-        runCatching { p.outputStream.close() }
-        val buf = StringBuilder()
-        val drainer = Thread({
-            runCatching {
-                p.inputStream.bufferedReader().use { r ->
-                    val chunk = CharArray(4096)
-                    while (true) {
-                        val n = r.read(chunk)
-                        if (n < 0) break
-                        buf.append(chunk, 0, n)
+        val buf = StringBuffer()
+        val maxChars = 4 * 1024 * 1024
+        var drainer: Thread? = null
+        try {
+            runCatching { p.outputStream.close() }
+            drainer = Thread({
+                runCatching {
+                    p.inputStream.bufferedReader().use { r ->
+                        val chunk = CharArray(4096)
+                        while (true) {
+                            val n = r.read(chunk)
+                            if (n < 0) break
+                            if (buf.length < maxChars) {
+                                val take = minOf(n, maxChars - buf.length)
+                                buf.append(chunk, 0, take)
+                            }
+                        }
                     }
                 }
+            }, "proc-drain").apply { isDaemon = true; start() }
+            if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly()
+                runCatching { p.inputStream.close() }
+                runCatching { drainer.join(500) }
+                return Out(-1, timeoutText)
             }
-        }, "proc-drain").apply { isDaemon = true; start() }
-        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            runCatching { drainer.join(1000) }
+            return Out(p.exitValue(), buf.toString().trim())
+        } catch (t: Throwable) {
             p.destroyForcibly()
             runCatching { p.inputStream.close() }
-            runCatching { drainer.join(500) }
-            return Out(-1, timeoutText)
+            runCatching { drainer?.join(500) }
+            throw t
         }
-        runCatching { drainer.join(1000) }
-        return Out(p.exitValue(), buf.toString().trim())
     }
 
     fun check(vararg cmd: String): String {

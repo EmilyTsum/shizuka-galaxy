@@ -114,11 +114,16 @@ internal fun writePayload(outDir: File, name: String, bytes: ByteArray, label: S
         return out
     }
     val tmp = File(outDir, ".$name.tmp")
-    tmp.writeBytes(bytes)
-    Os.chown(tmp.path, 0, 0)
-    Os.chmod(tmp.path, 0b110_100_100)
-    RootFiles.setLabel(tmp, label)
-    if (!tmp.renameTo(out)) throw IOException("rename failed: $out")
+    try {
+        tmp.writeBytes(bytes)
+        Os.chown(tmp.path, 0, 0)
+        Os.chmod(tmp.path, 0b110_100_100)
+        RootFiles.setLabel(tmp, label)
+        if (!tmp.renameTo(out)) throw IOException("rename failed: $out")
+    } catch (t: Throwable) {
+        runCatching { tmp.delete() }
+        throw t
+    }
     return out
 }
 

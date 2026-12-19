@@ -12,7 +12,7 @@ import java.nio.ByteOrder
  *
  * Each hook site, resume point and stock branch target the stub uses lies in one of
  * [WINDOWS] ([SignatureMap]). Matching every window gives the template-to-build
- * address map; the template stub (the 800-byte cave edit in `qlea.json`) and the
+ * address map; the template stub (the 1500-byte cave edit in `qlea.json`) and the
  * site branches are then re-encoded through it.
  *
  * Register allocation, struct offsets and stack layout are compared, not adapted:
@@ -38,7 +38,7 @@ object QleaJniPatcher {
         SignatureMap.Window("codec_cfg", "_ZZN12_GLOBAL__N_128LeAudioGroupStateMachineImpl37AseStateMachineProcessCodecConfiguredERN9bluetooth8le_audio13client_parser4ascs11ase_rsp_hdrEPNS2_5types3aseEPhtPNS2_18LeAudioDeviceGroupEPNS2_13LeAudioDeviceEENKUlRKNS4_33ase_codec_configured_state_paramsERNS7_17AseQosPreferencesERNS7_19AseQosConfigurationEE_clESH_SJ_SL_", 0x586260L, "6b28213f540000a2394032693400006939403a69350004897900126839400a8839003268f94002a039400681"),
         // The status-only Create CIS callback gets length 1 from this stack but asserts 2 (AOSP's length); the edit makes that b.eq a b.
         SignatureMap.Window("cis_status", "_ZN9bluetooth3hci11iso_manager8iso_impl23on_status_establish_cisENS1_20cis_establish_paramsEPht", 0xa02590L, "12003c68aa0203f4f90007e9aa0103f5aa0003f3f9401529910403f77100091f90ffb17c9102c39cf81e83a9540002e0"),
-        // Translate 0x2062 (Set CIG Parameters) -> 0x2063 (Set CIG Parameters Test, FT=2) for 15 ms QLEA streams.
+        // Translate 0x2062 (Set CIG Parameters) -> 0x2063 (Set CIG Parameters Test, FT=2, NSE=3) for 7.5 ms LC3 low-latency streams.
         SignatureMap.Window("cig_params", "_Z29btsnd_hcic_ble_set_cig_paramshjjhhhtthPK11EXT_CIS_CFGN4base12OnceCallbackIFvPhtEEE", 0xa79c9cL, "910143e1910063e352840c40f9400be2f900027ff9001688f9000ff497feb9cb"),
     )
 

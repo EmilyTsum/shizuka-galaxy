@@ -217,4 +217,22 @@ class QleaSettingsTest {
             )
         }
     }
+
+    @Test
+    fun latencyParsesAndRoundTrips() {
+        assertEquals(QleaLatency.NORMAL, QleaLatency.parse("normal"))
+        assertEquals(QleaLatency.LOW, QleaLatency.parse("LOW"))
+        assertEquals(QleaLatency.ULTRA, QleaLatency.parse("ultra"))
+        assertNull(QleaLatency.parse("bogus"))
+        assertNull(QleaLatency.parse(null))
+
+        for (lat in QleaLatency.entries) {
+            val s = QleaSettings(priority = QleaPriority.LOSSLESS_48, quality = QleaQuality.LOCK5, latency = lat)
+            val parsed = QleaSettings.parse(s.toJson())
+            assertEquals(lat, parsed.latency)
+        }
+        // Missing or non-string latency falls back cleanly to NORMAL.
+        assertEquals(QleaLatency.NORMAL, QleaSettings.parse(org.json.JSONObject("""{"priority":"48k","quality":"lock5"}""")).latency)
+        assertEquals(QleaLatency.NORMAL, QleaSettings.parse(org.json.JSONObject("""{"priority":123,"quality":true,"latency":42}""")).latency)
+    }
 }

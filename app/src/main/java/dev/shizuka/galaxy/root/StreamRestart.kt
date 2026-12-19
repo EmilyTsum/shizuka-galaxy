@@ -41,7 +41,18 @@ object StreamRestart {
             suspended = set("$key=true")
             Thread.sleep(holdMs)
         } finally {
-            resumed = set("$key=false")
+            var lastErr: Throwable? = null
+            for (attempt in 0 until 3) {
+                try {
+                    resumed = set("$key=false")
+                    lastErr = null
+                    break
+                } catch (t: Throwable) {
+                    lastErr = t
+                    if (attempt < 2) runCatching { Thread.sleep(150) }
+                }
+            }
+            if (lastErr != null) throw lastErr
         }
         return suspended to resumed
     }

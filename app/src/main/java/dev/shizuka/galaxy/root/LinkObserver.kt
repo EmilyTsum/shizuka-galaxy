@@ -186,7 +186,7 @@ class LinkObserver(
                 }
             }
         } finally {
-            runCatching { reader.close() }
+            if (rssiThread === Thread.currentThread()) runCatching { reader.close() }
         }
     }
 
@@ -209,12 +209,15 @@ class LinkObserver(
                 }
             }
             if (!keep) {
+                runCatching { p.outputStream.close() }
+                runCatching { p.inputStream.close() }
+                runCatching { p.errorStream.close() }
                 p.destroy()
                 return
             }
             proc = p
             p.outputStream.close()
-            val errBuf = StringBuilder()
+            val errBuf = StringBuffer()
             val errDrainer = Thread({
                 runCatching {
                     p.errorStream.bufferedReader().use { r ->
@@ -266,6 +269,12 @@ class LinkObserver(
                 retryAt = System.currentTimeMillis() + RETRY_MS
             }
         } finally {
+            proc?.let { p ->
+                runCatching { p.outputStream.close() }
+                runCatching { p.inputStream.close() }
+                runCatching { p.errorStream.close() }
+                if (p.isAlive) p.destroy()
+            }
             synchronized(procLock) {
                 if (proc != null && process === proc) process = null
             }

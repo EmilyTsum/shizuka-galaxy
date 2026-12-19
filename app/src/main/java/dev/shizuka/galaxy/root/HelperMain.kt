@@ -84,6 +84,7 @@ object HelperMain {
         val featuresJson: JSONObject = JSONObject(),
         val qleaPriority: String = QleaPriority.LOSSLESS_48.key,
         val qleaQuality: String = QleaQuality.DEFAULT.key,
+        val qleaLatency: String = dev.shizuka.galaxy.core.QleaLatency.DEFAULT.key,
         val statusNotification: Boolean = false,
         val codecSwitchJson: JSONObject? = null,
         val transportSwitchJson: JSONObject? = null,
@@ -105,7 +106,6 @@ object HelperMain {
     private lateinit var link: LinkObserver
     @Volatile private var bridge: BluetoothBridge? = null
     private var settings = QualityLockSettings(emptyMap())
-    private var settingsStamp = -1L
     private var lastStatus: String? = null
     private var hookPid = -1
     private var hookAddress: Long? = null
@@ -585,6 +585,8 @@ object HelperMain {
                 lastQhsHciBtPid = btPid
                 qhsHciAttempts = 0
                 qhsHciNextRetryMs = 0L
+                runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, btPid = btPid) }
+                    .onFailure { log("qlea: Tag 248 latency apply failed: ${it.message}") }
                 runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality) }
                     .onFailure { log("qlea: aptxble-config.cfg sync failed: ${it.message}") }
             }
@@ -642,22 +644,29 @@ object HelperMain {
     private fun qleaConfigRequest(req: JSONObject): JSONObject {
         reloadSettings()
         val cur = settings.qlea
-        fun <T> field(key: String, parse: (String) -> T?, current: T): T? =
-            if (req.isNull(key)) current else parse(req.optString(key))
+        fun <T> field(key: String, parse: (String) -> T?, current: T): T? {
+            if (!req.has(key) || req.isNull(key)) return current
+            val s = req.opt(key) as? String ?: return null
+            return parse(s)
+        }
         val priority = field("priority", QleaPriority::parse, cur.priority)
-            ?: return fail("invalid QLEA priority '${req.optString("priority")}'")
+            ?: return fail("invalid QLEA priority '${req.opt("priority")}'")
         // Legacy alias for "quality".
-        val qualityKey = if (req.has("quality")) "quality" else "qhs"
+        val qualityKey = if (req.has("quality") && !req.isNull("quality")) "quality" else "qhs"
         val quality = field(qualityKey, QleaQuality::parse, cur.quality)
-            ?: return fail("invalid QLEA quality '${req.optString(qualityKey)}'")
-        val next = cur.copy(priority = priority, quality = quality)
+            ?: return fail("invalid QLEA quality '${req.opt(qualityKey)}'")
+        val latency = field("latency", dev.shizuka.galaxy.core.QleaLatency::parse, cur.latency)
+            ?: return fail("invalid QLEA latency '${req.opt("latency")}'")
+        val next = cur.copy(priority = priority, quality = quality, latency = latency)
         val priorityChanged = next.priority != cur.priority
+        val qualityChanged = next.quality != cur.quality
+        val latencyChanged = next.latency != cur.latency
         if (features.isFeatureActive(FeatureId.QLEA) && priorityChanged && StreamRestart.phoneState() != 0) {
             return fail("cannot switch codec priority during a call")
         }
         saveSettings(settings.withQlea(next))
         if (!features.isFeatureActive(FeatureId.QLEA)) {
-            return ok("QLEA settings saved (priority ${next.priority.key}, quality ${next.quality.key}); they apply when QLEA is on")
+            return ok("QLEA settings saved (priority ${next.priority.key}, quality ${next.quality.key}, latency ${next.latency.key}); they apply when QLEA is on")
                 .put("applied_now", false)
         }
         if (priorityChanged) {
@@ -668,7 +677,7 @@ object HelperMain {
                 return res
             }
         }
-        if (next.quality != cur.quality && !priorityChanged) {
+        if (qualityChanged && !priorityChanged) {
             runCatching { qleaFeature.writeDspConfig(next.quality) }
                 .onFailure {
                     saveSettings(settings.withQlea(cur))
@@ -676,15 +685,30 @@ object HelperMain {
                 }
             log("qlea: aptxble-config.cfg set to ${next.quality.key}")
         }
+        if (latencyChanged && !priorityChanged) {
+            val a = adapter() ?: run {
+                saveSettings(settings.withQlea(cur))
+                return fail("Bluetooth is not ready")
+            }
+            val hciRes = qleaFeature.applyLatencyHci(a, next.latency, force = true)
+            if (hciRes == QleaFeature.QhsHciResult.FAILED) {
+                saveSettings(settings.withQlea(cur))
+                return fail("could not apply Tag 248 latency=${next.latency.key} via HCI 0xFC0B")
+            }
+        }
         return when {
             priorityChanged -> ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
                 .put("applied_now", true)
-            next.quality == cur.quality -> ok("QLEA settings unchanged")
+            !qualityChanged && !latencyChanged -> ok("QLEA settings unchanged")
                 .put("applied_now", false)
-            restartLeStream("qlea: new quality during LE playback") -> ok("QLEA quality set to ${next.quality.key} (applied now)")
-                .put("applied_now", true)
-            else -> ok("QLEA quality set to ${next.quality.key} (applies when playback starts)")
-                .put("applied_now", false)
+            restartLeStream("qlea: live config change during LE playback") -> {
+                val label = if (latencyChanged && !qualityChanged) "latency set to ${next.latency.key}" else "quality set to ${next.quality.key}"
+                ok("QLEA $label (applied now)").put("applied_now", true)
+            }
+            else -> {
+                val label = if (latencyChanged && !qualityChanged) "latency set to ${next.latency.key}" else "quality set to ${next.quality.key}"
+                ok("QLEA $label (applies when playback starts)").put("applied_now", false)
+            }
         }
     }
 
@@ -754,6 +778,7 @@ object HelperMain {
             ?: b.deviceName(normAddr)
         if (preferLe && features.isFeatureActive(FeatureId.QLEA)) {
             runCatching { qleaFeature.sendQhsEnableHci(b.adapter, force = true) }
+            runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, force = true) }
         }
         val now = Sys.elapsedMs()
         return runCatching { b.setTransportPolicy(normAddr, preferLe) }.fold(
@@ -816,7 +841,11 @@ object HelperMain {
     /** The shared Bluetooth connection's adapter, connecting if needed (main looper only). */
     private fun adapter(): BluetoothAdapter? = (bridge ?: runCatching { BluetoothBridge.connect(::log) }.getOrNull()?.also { bridge = it })?.adapter
 
-    private fun settingsFileStamp(): Long = QualityLockSettings.FILE.let { if (it.isFile) it.lastModified() xor it.length() else 0L }
+    private var settingsStamp = ""
+
+    private fun settingsFileStamp(): String = QualityLockSettings.FILE.let { f ->
+        if (!f.isFile) "" else runCatching { Sys.sha256(f) }.getOrElse { "${f.lastModified()}:${f.length()}" }
+    }
 
     private fun saveSettings(s: QualityLockSettings) {
         settings = s
@@ -858,6 +887,7 @@ object HelperMain {
         featuresJson = features.statusJson(),
         qleaPriority = settings.qlea.priority.key,
         qleaQuality = settings.qlea.quality.key,
+        qleaLatency = settings.qlea.latency.key,
         statusNotification = settings.statusNotification,
         codecSwitchJson = switcher.toJson(now),
         transportSwitchJson = transportSwitch?.toJson(),
@@ -890,6 +920,7 @@ object HelperMain {
             .put("qlea", JSONObject()
                 .put("priority", snap.qleaPriority)
                 .put("quality", snap.qleaQuality)
+                .put("latency", snap.qleaLatency)
                 .put("le_device", snap.leDevice?.let { (addr, name) ->
                     JSONObject().put("address", addr).put("name", name ?: JSONObject.NULL)
                 } ?: JSONObject.NULL))

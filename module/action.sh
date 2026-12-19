@@ -11,10 +11,14 @@ if [ "$rc" -eq 0 ]; then
     *) ok=1 ;;
   esac
 fi
+case "$0" in
+  */*) MODDIR=${0%/*} ;;
+  *) MODDIR=. ;;
+esac
 if [ "$ok" -eq 1 ]; then
   echo "Shizuka app opened"
 else
   [ -n "$out" ] && echo "$out"
   echo "Shizuka app is not installed. Run: shizuka status"
-  "${0%/*}/system/bin/shizuka" status
+  "$MODDIR/system/bin/shizuka" status
 fi

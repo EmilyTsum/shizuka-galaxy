@@ -7,6 +7,7 @@ import dev.shizuka.galaxy.core.DeviceProfile
 import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.Paths
+import dev.shizuka.galaxy.core.QleaLatency
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import dev.shizuka.galaxy.core.QleaSettings
@@ -308,9 +309,13 @@ class QleaFeature(
     enum class QhsHciResult { SENT, ALREADY_SENT, FAILED }
 
     @Volatile private var lastQhsSentBtPid: Int? = null
+    @Volatile private var lastLatencyBtPid: Int? = null
+    @Volatile private var lastLatencyApplied: QleaLatency? = null
 
     fun resetQhsHciCache() {
         lastQhsSentBtPid = null
+        lastLatencyBtPid = null
+        lastLatencyApplied = null
     }
 
     override fun isLive(mounts: List<FeatureMount>): Boolean {
@@ -323,10 +328,12 @@ class QleaFeature(
             Thread.sleep(100)
         }
         if (bt == null) return false
-        // Send QHS enable HCI before hashing large .so files so it beats LE auto-reconnect.
+        // Send QHS enable HCI + Tag 248 latency override before hashing large .so files so they beat LE auto-reconnect.
         adapter()?.let { a ->
             runCatching { sendQhsEnableHci(a, btPid = bt) }
                 .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
+            runCatching { applyLatencyHci(a, settingsProvider().latency, btPid = bt) }
+                .onFailure { log("qlea: post-restart Tag 248 latency apply failed: ${it.message}") }
         }
         for (m in mounts) {
             val pid = if (FeatureMount.ZYGOTE in m.namespaces) bt else hal
@@ -340,6 +347,12 @@ class QleaFeature(
             adapter()?.let { a ->
                 runCatching { sendQhsEnableHci(a, btPid = bt) }
                     .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
+            }
+        }
+        if (lastLatencyBtPid != bt || lastLatencyApplied != settingsProvider().latency) {
+            adapter()?.let { a ->
+                runCatching { applyLatencyHci(a, settingsProvider().latency, btPid = bt) }
+                    .onFailure { log("qlea: post-restart Tag 248 latency apply failed: ${it.message}") }
             }
         }
         return true
@@ -423,7 +436,101 @@ class QleaFeature(
         return QhsHciResult.FAILED
     }
 
+    /**
+     * Live-patches WCN7850 controller RAM Tag 248 (0x00F8) via EDL_NVM_ACCESS_OPCODE (0xFC0B)
+     * using read-modify-write so existing Max_PDU tuning (e.g. QHS 6 = 856 B) stays untouched.
+     * Takes effect on the next LE_Create_CIS with zero Bluetooth restart.
+     */
+    fun applyLatencyHci(
+        btAdapter: BluetoothAdapter,
+        latency: QleaLatency,
+        btPid: Int? = Sys.bluetoothPid(),
+        force: Boolean = false,
+    ): QhsHciResult {
+        if (!btAdapter.isEnabled) return QhsHciResult.FAILED
+        if (!force && btPid != null && btPid == lastLatencyBtPid && latency == lastLatencyApplied) {
+            return QhsHciResult.ALREADY_SENT
+        }
+        var lastErr: String? = null
+        for (attempt in 0 until 3) {
+            try {
+                val getReply = HciVendor.command(btAdapter, OCF_EDL_NVM, TAG248_GET_CMD, 3_000L)
+                val tagData = parseTag248GetReply(getReply)
+                if (tagData == null) {
+                    lastErr = "unexpected Tag 248 GET reply (${getReply.size} B, status=${getReply.firstOrNull()?.toInt()?.and(0xff)})"
+                    Thread.sleep(300)
+                    continue
+                }
+                val patched = patchTag248Payload(tagData, latency)
+                val setCmd = buildTag248SetCmd(patched)
+                val setReply = HciVendor.command(btAdapter, OCF_EDL_NVM, setCmd, 3_000L)
+                if (setReply.isEmpty() || setReply[0].toInt() != 0) {
+                    lastErr = "Tag 248 SET status=${setReply.firstOrNull()?.toInt()?.and(0xff)}"
+                    Thread.sleep(300)
+                    continue
+                }
+                if (btPid != null) lastLatencyBtPid = btPid
+                lastLatencyApplied = latency
+                log("qlea: applied Tag 248 latency=${latency.key} (FT=${latency.ft}, NSE=${latency.nse})")
+                return QhsHciResult.SENT
+            } catch (e: Throwable) {
+                lastErr = e.message ?: e.toString()
+                if (attempt < 2) runCatching { Thread.sleep(300) }
+            }
+        }
+        log("qlea: Tag 248 latency=${latency.key} failed: $lastErr")
+        return QhsHciResult.FAILED
+    }
+
     companion object {
         private const val GMAP_PROPERTY = "bluetooth.profile.gmap.enabled"
+        internal const val OCF_EDL_NVM = 0x0B
+        internal const val TAG_ISO_QHS = 0xF8
+        internal const val TAG248_LEN = 84
+        private val TAG248_GET_CMD = byteArrayOf(0x00, TAG_ISO_QHS.toByte())
+
+        // Entry 0 (offset 0, 42 B) and Entry 1 (offset 42, 42 B): +0x20 FT_C2P, +0x21 FT_P2C, +0x22 NSE.
+        private const val ENTRY0_FT_C2P = 32
+        private const val ENTRY0_FT_P2C = 33
+        private const val ENTRY0_NSE = 34
+        private const val ENTRY1_FT_C2P = 74
+        private const val ENTRY1_FT_P2C = 75
+        private const val ENTRY1_NSE = 76
+
+        /** Parses an 0xFC0B GET Tag 248 reply (`00 00 f8 54 <84B>`), returning the 84-byte payload or null. */
+        internal fun parseTag248GetReply(reply: ByteArray): ByteArray? {
+            if (reply.size < 4 + TAG248_LEN) return null
+            if (reply[0].toInt() != 0 || reply[1].toInt() != 0) return null
+            if ((reply[2].toInt() and 0xff) != TAG_ISO_QHS) return null
+            val len = reply[3].toInt() and 0xff
+            if (len < TAG248_LEN || reply.size < 4 + len) return null
+            return reply.copyOfRange(4, 4 + len)
+        }
+
+        /** Returns a copy of [tagData] with Entry 0 and Entry 1 FT/NSE bytes updated for [latency]. */
+        internal fun patchTag248Payload(tagData: ByteArray, latency: QleaLatency): ByteArray {
+            require(tagData.size >= TAG248_LEN) { "Tag 248 payload too short: ${tagData.size}" }
+            val out = tagData.copyOf()
+            val ft = latency.ft.toByte()
+            val nse = latency.nse.toByte()
+            out[ENTRY0_FT_C2P] = ft
+            out[ENTRY0_FT_P2C] = ft
+            out[ENTRY0_NSE] = nse
+            out[ENTRY1_FT_C2P] = ft
+            out[ENTRY1_FT_P2C] = ft
+            out[ENTRY1_NSE] = nse
+            return out
+        }
+
+        /** Builds the 0xFC0B SET command payload (`01 f8 <len> <payload>`). */
+        internal fun buildTag248SetCmd(tagData: ByteArray): ByteArray {
+            require(tagData.size in TAG248_LEN..255) { "invalid Tag 248 length: ${tagData.size}" }
+            val out = ByteArray(3 + tagData.size)
+            out[0] = 0x01
+            out[1] = TAG_ISO_QHS.toByte()
+            out[2] = tagData.size.toByte()
+            System.arraycopy(tagData, 0, out, 3, tagData.size)
+            return out
+        }
     }
 }

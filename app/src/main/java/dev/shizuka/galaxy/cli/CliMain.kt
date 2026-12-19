@@ -80,6 +80,9 @@ commands:
   qlea quality <auto6|auto56|auto5|lock6|lock5|lock4|lock3>
              LE quality: adapt up to QHS 6 or 5 (or 5–6 only), or lock at QHS 6, 5, 4 or 3
              (no Bluetooth restart; a playing LE stream reopens to apply it)
+  qlea latency <normal|low|ultra>
+             aptX LE transport latency via controller Tag 248 (normal ~104 ms / FT 7,
+             low ~29 ms / FT 2 zero-loss at QHS 5, ultra ~14 ms / FT 1; no BT restart)
   qlea transport <le|a2dp> [address]
              switch Dual Mode earbuds between LE Audio and A2DP connection policy
   apply      apply the features that are on but not applied since the phone
@@ -163,7 +166,8 @@ developer:
             else -> "no active Bluetooth audio device"
         })
         if (qleaObj != null) {
-            println("qlea     : priority ${qleaObj.optStringOrNull("priority") ?: "?"}, quality ${qleaObj.optStringOrNull("quality") ?: "?"}")
+            val lat = qleaObj.optStringOrNull("latency") ?: "normal"
+            println("qlea     : priority ${qleaObj.optStringOrNull("priority") ?: "?"}, quality ${qleaObj.optStringOrNull("quality") ?: "?"}, latency $lat")
         }
         // The Classic quality lock; over LE Audio the qlea line above says what holds.
         if (dev != null) {
@@ -333,19 +337,26 @@ developer:
             System.err.println("shizuka: unknown feature '${args[0]}' (${FeatureId.entries.joinToString { it.key }})")
             return 64
         }
-        val trialAt = args.indexOf("--trial-seconds")
-        val trialSeconds = if (trialAt >= 0) {
-            val parsed = args.getOrNull(trialAt + 1)?.toIntOrNull()
-            if (parsed == null || parsed !in 60..900) {
-                System.err.println("shizuka: --trial-seconds requires an integer in 60..900")
-                return 64
-            }
-            parsed
-        } else null
         val op = when (args.getOrNull(1)) {
             "on" -> "enable"
             "off" -> "disable"
             else -> { System.err.println("usage: shizuka feature <name> on|off [--trial-seconds <60-900>]"); return 64 }
+        }
+        val extra = args.drop(2)
+        val trialSeconds = when {
+            extra.isEmpty() -> null
+            op == "enable" && extra.size == 2 && extra[0] == "--trial-seconds" -> {
+                val parsed = extra[1].toIntOrNull()
+                if (parsed == null || parsed !in 60..900) {
+                    System.err.println("shizuka: --trial-seconds requires an integer in 60..900")
+                    return 64
+                }
+                parsed
+            }
+            else -> {
+                System.err.println("usage: shizuka feature <name> on|off [--trial-seconds <60-900>]")
+                return 64
+            }
         }
         val body = JSONObject().put("op", op).put("feature", id.key)
         trialSeconds?.let { body.put("trial_seconds", it) }
@@ -431,7 +442,7 @@ developer:
     }
 
     private fun qlea(args: List<String>, json: Boolean): Int {
-        val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
+        val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | latency <${dev.shizuka.galaxy.core.QleaLatency.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
         fun bad(): Int { System.err.println(usage); return 64 }
         if (args.isEmpty()) {
             val s = loadSettings(json)?.qlea ?: return 1
@@ -443,16 +454,25 @@ developer:
                 println("quality  : ${s.quality.key} (" + listOfNotNull(
                     s.quality.minQhs?.let { "min_qhs=$it" }, "max_qhs=${s.quality.maxQhs}", s.quality.startQhs?.let { "force_qhs=$it" },
                 ).joinToString(", ") + ")")
+                println("latency  : ${s.latency.key} (FT=${s.latency.ft}, NSE=${s.latency.nse}, ~${s.latency.nominalMs} ms)")
                 println("le device: " + (leDev?.let { "${it.optStringOrNull("name").orEmpty()} ${it.optStringOrNull("address") ?: "?"}" } ?: "none"))
             }
             return 0
         }
         return when (args[0]) {
-            "priority" -> if (args.size == 2 && QleaPriority.parse(args[1]) != null)
-                request(JSONObject().put("op", "qlea_config").put("priority", args[1]), json) else bad()
+            "priority" -> {
+                val p = if (args.size == 2) QleaPriority.parse(args[1]) else null
+                if (p != null) request(JSONObject().put("op", "qlea_config").put("priority", p.key), json) else bad()
+            }
             // Legacy alias for "quality".
-            "quality", "qhs" -> if (args.size == 2 && QleaQuality.parse(args[1]) != null)
-                request(JSONObject().put("op", "qlea_config").put("quality", args[1]), json) else bad()
+            "quality", "qhs" -> {
+                val q = if (args.size == 2) QleaQuality.parse(args[1]) else null
+                if (q != null) request(JSONObject().put("op", "qlea_config").put("quality", q.key), json) else bad()
+            }
+            "latency" -> {
+                val l = if (args.size == 2) dev.shizuka.galaxy.core.QleaLatency.parse(args[1]) else null
+                if (l != null) request(JSONObject().put("op", "qlea_config").put("latency", l.key), json) else bad()
+            }
             "transport" -> if (args.size in 2..3 && args[1].lowercase(Locale.ROOT) in setOf("le", "a2dp")) {
                 val req = JSONObject().put("op", "transport_policy").put("mode", args[1].lowercase(Locale.ROOT))
                 if (args.size == 3) {

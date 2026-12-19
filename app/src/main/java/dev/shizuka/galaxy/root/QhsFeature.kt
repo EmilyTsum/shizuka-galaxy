@@ -85,10 +85,4 @@ class QhsFeature(
         }
         return true
     }
-
-    /** The controller's feature bits, retried while Bluetooth settles. */
-    fun controllerFeatures(): String? {
-        val q = qhs ?: return null
-        return radio.readController(q.ocf) { q.features(it).hex }
-    }
 }

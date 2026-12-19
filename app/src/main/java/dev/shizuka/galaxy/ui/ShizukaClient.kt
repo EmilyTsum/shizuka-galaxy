@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.shizuka.galaxy.ui
 
+import dev.shizuka.galaxy.core.QleaLatency
 import dev.shizuka.galaxy.core.QleaPriority
 import dev.shizuka.galaxy.core.QleaQuality
 import org.json.JSONObject
@@ -26,6 +27,9 @@ internal object ShizukaClient {
     fun setLeQuality(quality: QleaQuality): JSONObject =
         RootShell.shizukaJson(*leQualityArgs(quality))
 
+    fun setLeLatency(latency: QleaLatency): JSONObject =
+        RootShell.shizukaJson(*leLatencyArgs(latency))
+
     fun switchTransport(target: String, address: String): JSONObject =
         RootShell.shizukaJson(*transportArgs(target, address))
 
@@ -35,6 +39,8 @@ internal object ShizukaClient {
     fun lePriorityArgs(priority: QleaPriority): Array<String> = arrayOf("qlea", "priority", priority.key)
 
     fun leQualityArgs(quality: QleaQuality): Array<String> = arrayOf("qlea", "quality", quality.key)
+
+    fun leLatencyArgs(latency: QleaLatency): Array<String> = arrayOf("qlea", "latency", latency.key)
 
     fun transportArgs(target: String, address: String): Array<String> = arrayOf("qlea", "transport", target, address)
 }

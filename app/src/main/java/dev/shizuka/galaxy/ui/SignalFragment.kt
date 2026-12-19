@@ -79,8 +79,9 @@ internal class SignalFragment : ShizukaFragment() {
             if (q != null) {
                 add(LinkHeroPreference.Pill(LinkTelemetry.formatQhsLabel(q.qhsLevel, n.leQuality)))
                 q.bn?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_bn, it))) }
-                q.ft?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_ft, it))) }
-                LinkTelemetry.estimatedLatencyMs(n.lePriorityEnum, q.ft)?.let { ms ->
+                val effectiveFt = q.ft ?: n.leLatency.ft
+                add(LinkHeroPreference.Pill(getString(R.string.pill_ft, effectiveFt)))
+                LinkTelemetry.estimatedLatencyMs(n.lePriorityEnum, q.ft, n.leLatency)?.let { ms ->
                     add(LinkHeroPreference.Pill(getString(R.string.pill_latency_ms, ms)))
                 }
                 q.payloadBytes?.let { add(LinkHeroPreference.Pill(getString(R.string.pill_pdu_bytes, it))) }

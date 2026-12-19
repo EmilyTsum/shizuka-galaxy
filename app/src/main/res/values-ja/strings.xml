@@ -89,7 +89,7 @@
     <string name="level_n">レベル %1$d</string>
     <string name="level_in_use">%1$s・使用中</string>
     <string name="levels_footer">このイヤホンのモードごとの設定です。レベルが高いほど高いビットレートで固定します（5 が最大）。オフは電波に合わせてエンコーダが自動で調整します。変更は再生中でもすぐに反映されます。</string>
-    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。「電波に合わせて調整」は低めから始まり、電波状況に応じて自動で上下します。再生中に変えると音が一瞬途切れます。固定すると電波が弱くなってもビットレートを下げないため、途切れることがあります。</string>
+    <string name="levels_footer_le">すべての LE Audio イヤホンに共通の設定です。「電波に合わせて調整」は電波状況に応じて自動で上下します。再生中に変えると Bluetooth を再起動せずストリームだけ一瞬再接続します。低遅延・超低遅延では QHS 6 より QHS 5 の方が安定します。</string>
     <string name="level_failed">レベルを保存できませんでした</string>
     <string name="le_quality_applied">反映しました</string>
     <string name="le_quality_next">次の再生から反映されます</string>
@@ -227,6 +227,10 @@
     <string name="le_qhs5_lock_96k">QHS 5・1,740 kbps</string>
     <string name="le_qhs4_lock_96k">QHS 4・1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
+    <string name="le_latency_title">伝送遅延</string>
+    <string name="le_latency_normal">標準・約 104 ms（FT 7・最高安定）</string>
+    <string name="le_latency_low">低遅延・約 29 ms（FT 2・QHS 5 ゼロロス）</string>
+    <string name="le_latency_ultra">超低遅延・約 14 ms（FT 1・物理限界）</string>
     <string name="signal_idle">再生中に表示します</string>
     <string name="signal_idle_title">再生していません</string>
     <string name="link_error_status">取得できません（%1$s）</string>

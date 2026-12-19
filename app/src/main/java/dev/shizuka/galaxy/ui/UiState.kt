@@ -136,6 +136,7 @@ internal data class LinkState(
 internal data class QleaState(
     val priority: QleaPriority,
     val quality: QleaQuality,
+    val latency: dev.shizuka.galaxy.core.QleaLatency = dev.shizuka.galaxy.core.QleaLatency.DEFAULT,
     val leDevice: DeviceSummary?,
 ) {
     companion object {
@@ -144,6 +145,7 @@ internal data class QleaState(
             return QleaState(
                 priority = settings.priority,
                 quality = settings.quality,
+                latency = settings.latency,
                 leDevice = if (a2dpActive) null else DeviceSummary.parse(j?.optJSONObject("le_device")),
             )
         }
@@ -215,10 +217,16 @@ internal object LinkTelemetry {
         }
     }
 
-    /** Nominal LE Audio transport latency in ms for low-latency mode, or null for standard modes. */
-    fun estimatedLatencyMs(priority: QleaPriority, ft: Int? = null): Int? = when {
+    /** Nominal LE Audio transport latency in ms for low-latency or configured QLEA latency modes. */
+    fun estimatedLatencyMs(
+        priority: QleaPriority,
+        ft: Int? = null,
+        latency: dev.shizuka.galaxy.core.QleaLatency? = null,
+    ): Int? = when {
         priority == QleaPriority.LC3_LL -> 14
-        ft != null && ft in 1..2 -> 29
+        ft != null && ft == 1 -> 14
+        ft != null && ft == 2 -> 29
+        latency != null && latency != dev.shizuka.galaxy.core.QleaLatency.NORMAL -> latency.nominalMs
         else -> null
     }
 }

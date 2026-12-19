@@ -49,7 +49,9 @@ fi
 # runtime permissions (notifications). A failure (e.g. an app with another
 # signature) is logged and the helper starts anyway.
 SHA=$(sha256sum "$APK" | cut -d' ' -f1)
-if ! nsenter -t 1 -m -- pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.sha256" 2>/dev/null)" != "$SHA" ]; then
+if [ -z "$SHA" ]; then
+  log "failed to hash $APK; skipping app install check"
+elif ! nsenter -t 1 -m -- pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app.sha256" 2>/dev/null)" != "$SHA" ]; then
   # pm passes its stdin/stdout/stderr to system_server, which refuses files
   # in /data/adb ("Failed transaction"): stream the APK and the output
   # through pipes.
@@ -70,14 +72,18 @@ fi
 # some temporary-root setups do at every boot); start it again then.
 # Unexpected crashes are also retried up to 3 times within a 5-minute window.
 (
+  hp=""
+  trap 'if [ -n "$hp" ]; then kill "$hp" 2>/dev/null || true; fi; rm -f "$STATE/helper.pid" "$STATE/service.pid"; exit 143' TERM INT
   crash_count=0
   window_start=0
   while :; do
     CLASSPATH="$APK" nsenter -t 1 -m -- app_process /system/bin \
       --nice-name=shizuka-helper dev.shizuka.galaxy.root.HelperMain "$MODDIR" 9>&- &
-    echo $! >"$STATE/helper.pid"
-    wait $!
+    hp=$!
+    echo "$hp" >"$STATE/helper.pid.tmp" && mv -f "$STATE/helper.pid.tmp" "$STATE/helper.pid"
+    wait "$hp"
     code=$?
+    hp=""
     if [ "$code" = 75 ]; then
       crash_count=0
       log "system_server restarted; starting the helper again"
@@ -107,4 +113,4 @@ fi
     sleep 5
   done
 ) </dev/null &
-echo $! >"$STATE/service.pid"
+echo $! >"$STATE/service.pid.tmp" && mv -f "$STATE/service.pid.tmp" "$STATE/service.pid"

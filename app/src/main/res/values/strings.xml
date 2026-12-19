@@ -90,7 +90,7 @@
     <string name="level_n">Level %1$d</string>
     <string name="level_in_use">%1$s · in use</string>
     <string name="levels_footer">Per mode, for these earbuds. A higher level holds a higher bitrate (5 is the highest); Off lets the encoder adapt to the signal. Changes apply at once, also while playing.</string>
-    <string name="levels_footer_le">For all LE Audio earbuds. Adapt starts lower and ramps up or backs off automatically as the signal changes. A change while playing restarts the stream for a moment. A lock keeps the bitrate even when the signal gets weak, which can cause dropouts.</string>
+    <string name="levels_footer_le">For all LE Audio earbuds. Adapt starts lower and ramps up or backs off automatically as the signal changes. A change while playing restarts the stream for a moment without restarting Bluetooth. For Low or Ultra latency, QHS 5 is recommended over QHS 6.</string>
     <string name="level_failed">Could not save the level</string>
     <string name="le_quality_applied">Applied</string>
     <string name="le_quality_next">Applies when playback starts</string>
@@ -228,6 +228,10 @@
     <string name="le_qhs5_lock_96k">QHS 5 · 1,740 kbps</string>
     <string name="le_qhs4_lock_96k">QHS 4 · 1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3 · 1,030 kbps</string>
+    <string name="le_latency_title">Transport latency</string>
+    <string name="le_latency_normal">Normal · ~104 ms (FT 7, max stability)</string>
+    <string name="le_latency_low">Low · ~29 ms (FT 2, zero-loss at QHS 5)</string>
+    <string name="le_latency_ultra">Ultra · ~14 ms (FT 1, lowest latency)</string>
     <string name="signal_idle">Shown while playing</string>
     <string name="signal_idle_title">Not playing</string>
     <string name="link_error_status">Unavailable (%1$s)</string>

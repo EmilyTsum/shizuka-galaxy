@@ -57,17 +57,22 @@ fi
 
 # Stop supervisor and helper BEFORE replacing $M so running processes never
 # read overwritten files (e.g. shizuka.apk).
+pid_matches() {
+  pid=$1
+  pattern=$2
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "$pattern"
+}
+
 kill_if_match() {
   pid=$1
   pattern=$2
-  [ -n "$pid" ] || return 0
-  if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "$pattern"; then
-    kill "$pid" 2>/dev/null || true
+  sig=${3:-TERM}
+  if pid_matches "$pid" "$pattern"; then
+    kill "-$sig" "$pid" 2>/dev/null || true
   fi
 }
 
 sup=$(cat "$S/service.pid" 2>/dev/null || true)
-[ -n "$sup" ] || sup=$(cat /dev/.shizuka_galaxy_service/pid 2>/dev/null || true)
 pid=$(cat "$S/helper.pid" 2>/dev/null || true)
 kill_if_match "$sup" 'service\.sh'
 kill_if_match "$pid" 'shizuka-helper'
@@ -75,12 +80,18 @@ for hp in $(pidof shizuka-helper 2>/dev/null || true); do
   kill_if_match "$hp" 'shizuka-helper'
 done
 i=0
-while [ $i -lt 20 ] && pidof shizuka-helper >/dev/null 2>&1; do
+while [ $i -lt 25 ]; do
+  if ! pid_matches "$sup" 'service\.sh' && ! pidof shizuka-helper >/dev/null 2>&1; then
+    break
+  fi
   sleep 0.2 2>/dev/null || sleep 1
   i=$((i + 1))
 done
-rm -f "$S/helper.pid" "$S/service.pid"
-rm -rf /dev/.shizuka_galaxy_service 2>/dev/null || true
+kill_if_match "$sup" 'service\.sh' KILL
+for hp in $(pidof shizuka-helper 2>/dev/null || true); do
+  kill_if_match "$hp" 'shizuka-helper' KILL
+done
+rm -f "$S/helper.pid" "$S/helper.pid.tmp" "$S/service.pid" "$S/service.pid.tmp"
 
 if [ -d "$U" ]; then
   log "dropped a flashed module waiting for reboot (build $(sed -n 's/^build=//p' "$U/module.prop" 2>/dev/null))"
@@ -116,7 +127,7 @@ while [ $i -lt 30 ]; do
   sleep 1
   i=$((i + 1))
   pid=$(cat "$S/helper.pid" 2>/dev/null || true)
-  if [ -n "$pid" ] && grep -q shizuka-helper "/proc/$pid/cmdline" 2>/dev/null; then
+  if [ -n "$pid" ] && pid_matches "$pid" 'shizuka-helper'; then
     started=1
     break
   fi

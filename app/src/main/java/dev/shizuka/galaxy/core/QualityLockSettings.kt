@@ -59,10 +59,12 @@ data class QualityLockSettings(
             val out = mutableMapOf<String, Map<LockMode, Int>>()
             q.keys().forEach { addr ->
                 val m = q.optJSONObject(addr) ?: return@forEach
-                val modes = LockMode.entries.mapNotNull { mode ->
-                    m.optInt(mode.key, 0).takeIf { it in 1..5 }?.let { mode to it }
-                }.toMap()
-                if (modes.isNotEmpty()) out[normalize(addr)] = modes
+                val norm = normalize(addr)
+                val modes = (out[norm] ?: emptyMap()).toMutableMap()
+                LockMode.entries.forEach { mode ->
+                    m.intOrNull(mode.key)?.takeIf { it in 1..5 }?.let { modes[mode] = it }
+                }
+                if (modes.isNotEmpty()) out[norm] = modes
             }
             return QualityLockSettings(out, notify, qlea)
         }
