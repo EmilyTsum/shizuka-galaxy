@@ -219,8 +219,8 @@
     <string name="le_quality_ceiling">Up to</string>
     <string name="le_quality_level">Level</string>
     <string name="le_qhs5_auto">QHS 5 · up to 1,740 kbps (recommended)</string>
-    <string name="le_qhs56_auto">Auto 5–6 · QHS 5–6 (starts at 5, up to ~1.9 Mbps)</string>
-    <string name="le_qhs6_auto">QHS 6 · up to 2.1 Mbps</string>
+    <string name="le_qhs56_auto">QHS 5–6 · starts at 5, up to ~1.9 Mbps</string>
+    <string name="le_qhs6_auto">QHS 6 · up to ~1.9 Mbps</string>
     <string name="le_qhs6_lock">QHS 6 · Lossless ~1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5 · Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4 · Lossless 1,390 kbps</string>

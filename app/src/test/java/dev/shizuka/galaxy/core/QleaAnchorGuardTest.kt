@@ -100,4 +100,31 @@ class QleaAnchorGuardTest {
         assertEquals(0, guard.attemptCount)
         assertTrue(badSnap.isBadCisAnchor())
     }
+
+    @Test
+    fun triggersAsymmetricRetransmitRecoveryWhenOneEarRetriesHeavilyWithoutFlushing() {
+        val guard = QleaAnchorGuard()
+        val rtxSkew = QleaHealthSnapshot(
+            QleaEarHealth(rssiDbm = -42, retransmitPct = 32.0, lostPerS = 0.0, unackedPerS = 0.0),
+            QleaEarHealth(rssiDbm = -40, retransmitPct = 2.0, lostPerS = 0.0, unackedPerS = 0.0),
+        )
+        assertTrue(rtxSkew.isAsymmetricRetransmit())
+        for (i in 1 until QleaAnchorGuard.ASYMMETRIC_RTX_STREAK_REQUIRED) {
+            assertNull(guard.evaluate(rtxSkew, i * 1_000L))
+        }
+        assertEquals(1, guard.evaluate(rtxSkew, QleaAnchorGuard.ASYMMETRIC_RTX_STREAK_REQUIRED * 1_000L))
+        assertEquals(QleaRecoveryReason.ASYMMETRIC_RETRANSMIT, guard.lastReason)
+
+        val unackedGuard = QleaAnchorGuard()
+        val unackedSkew = QleaHealthSnapshot(
+            QleaEarHealth(rssiDbm = -45, retransmitPct = 4.0, lostPerS = 0.0, unackedPerS = 6.5),
+            QleaEarHealth(rssiDbm = -43, retransmitPct = 3.0, lostPerS = 0.0, unackedPerS = 0.2),
+        )
+        assertTrue(unackedSkew.isAsymmetricRetransmit())
+        for (i in 1 until QleaAnchorGuard.ASYMMETRIC_RTX_STREAK_REQUIRED) {
+            assertNull(unackedGuard.evaluate(unackedSkew, i * 1_000L))
+        }
+        assertEquals(1, unackedGuard.evaluate(unackedSkew, QleaAnchorGuard.ASYMMETRIC_RTX_STREAK_REQUIRED * 1_000L))
+        assertEquals(QleaRecoveryReason.ASYMMETRIC_RETRANSMIT, unackedGuard.lastReason)
+    }
 }

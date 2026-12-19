@@ -162,13 +162,17 @@ internal object StatusHub {
         if (quality == last?.leQuality) return
         request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality)) { answer ->
             rememberLeQuality(quality)
+            refresh()
             done(answer)
         }
     }
 
     fun setLeLatency(latency: dev.shizuka.galaxy.core.QleaLatency, done: (JSONObject) -> String?) {
         if (latency == last?.leLatency) return
-        request(Busy.LE_LATENCY, *ShizukaClient.leLatencyArgs(latency), done = done)
+        request(Busy.LE_LATENCY, *ShizukaClient.leLatencyArgs(latency)) { answer ->
+            refresh()
+            done(answer)
+        }
     }
 
     fun switchTransport(target: String, address: String) {

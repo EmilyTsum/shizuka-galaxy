@@ -38,9 +38,10 @@ enum class QleaPriority(val key: String) {
  * The encoder state follows the QHS level (HQ3 … HQ6_LOSSLESS; Lossless at 48 kHz
  * from QHS 4). [minQhs] = [maxQhs] locks it, the LE counterpart of the quality lock.
  *
- * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `max_qhs=5` with no
- * `min_qhs` or `force_qhs`, so the encoder starts at QHS 3 and adapts cleanly up
- * to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. [LOCK6] locks at
+ * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `min_qhs=4, max_qhs=5` with no
+ * `force_qhs`, so the encoder starts directly in HQ4_LOSSLESS (`BN=2`, Lossless) — avoiding
+ * the audible `HQ3 (BN=1, Lossy) -> HQ4_LOSSLESS (BN=2, Lossless)` screech — and adapts
+ * cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. [LOCK6] locks at
  * QHS 6 (with tuned controller NVM Max_PDU=856 for zero-loss 1,826 kbps).
  *
  * `spf-aptx-adaptive3-ble-enc.so.1`'s `read_simple_config` uses `strtok` without
@@ -49,12 +50,12 @@ enum class QleaPriority(val key: String) {
  * is a no-op for lossless states and leaves `ft_hold_ms=0`, blocking HQ4 -> HQ5.
  */
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
-    /** Adapts up to QHS 6 (2.1 Mbps), stepping down when the link reports losses. */
-    AUTO6("auto6", null, 6, null, legacy = "qhs6_adaptive"),
+    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts up to QHS 6 (~1.9 Mbps), avoiding BN=1->BN=2 glitches. */
+    AUTO6("auto6", 4, 6, null, legacy = "qhs6_adaptive"),
     /** Starts in HQ5_LOSSLESS (min_qhs=5) and adapts smoothly HQ5_LOSSLESS <-> HQ6_LOSSLESS without QHS4->QHS5 glitches. */
     AUTO56("auto56", 5, 6, null),
-    /** Adapts cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. Default. */
-    AUTO5("auto5", null, 5, null, legacy = "qhs5"),
+    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts cleanly up to QHS 5 (1,740 kbps) without HQ3->HQ4 glitches. Default. */
+    AUTO5("auto5", 4, 5, null, legacy = "qhs5"),
     LOCK6("lock6", 6, 6, 6),
     LOCK5("lock5", 5, 5, 5),
     LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
@@ -62,7 +63,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
     val locked get() = minQhs != null && minQhs == maxQhs
 
-    /** True when this profile permits QHS 6 (2.1 Mbps), which requires NORMAL latency (FT=7). */
+    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires NORMAL latency (FT=7). */
     val usesQhs6: Boolean get() = maxQhs >= 6
 
     /** Caps QHS 6 profiles to QHS 5 when [latency] is LOW or ULTRA (FT <= 2). */
@@ -109,18 +110,11 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
         // settles cleanly with zero packet loss instead of triggering a 1-second collapse loop.
         // Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
         private val AUTO_CLIMB_TO_HQ5 = listOf(
-            "HQ3_UP.hold_ms=2000",
-            "HQ3_UP.avgPer=50",
-            "HQ4_LOSSLESS_UP.hold_ms=4000",
-            "HQ4_LOSSLESS_UP.instPer=60",
-            "HQ4_LOSSLESS_UP.avgPer=200",
+            "HQ4_LOSSLESS_UP.hold_ms=3000",
+            "HQ4_LOSSLESS_UP.instPer=90",
+            "HQ4_LOSSLESS_UP.avgPer=320",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-76",
-            "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ4_LOSSLESS_DOWN.instPer=0",
-            "HQ4_LOSSLESS_DOWN.avgPer=10000",
-            "HQ4_LOSSLESS_DOWN.longPer=0",
-            "HQ4_LOSSLESS_DOWN.rssi=-90",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
             "HQ5_LOSSLESS_DOWN.instPer=0",
             "HQ5_LOSSLESS_DOWN.avgPer=10000",
@@ -130,35 +124,28 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
         // At LOW (FT=2) / ULTRA (FT=1), packet flush bursts are much shorter than FT=7 and
         // asymmetric L/R loss causes audible glitches unless PER-based step-down is active.
-        // Wide UP/DOWN deadbands (instPer 50 vs 60, avgPer 160 vs 400, RSSI -74 vs -84/-88)
-        // prevent QHS oscillation on brief RF fades while still allowing clean HQ4->HQ5 climb.
+        // Wide UP/DOWN deadbands (instPer 80 vs 130, avgPer 250 vs 1250, RSSI -74 vs -85)
+        // clear healthy 1-7% retransmit and brief PHY switchover spikes without oscillating.
         private val AUTO_CLIMB_TO_HQ5_LOW_LATENCY = listOf(
-            "HQ3_UP.hold_ms=3000",
-            "HQ3_UP.avgPer=40",
-            "HQ4_LOSSLESS_UP.hold_ms=5000",
-            "HQ4_LOSSLESS_UP.instPer=50",
-            "HQ4_LOSSLESS_UP.avgPer=160",
+            "HQ4_LOSSLESS_UP.hold_ms=4000",
+            "HQ4_LOSSLESS_UP.instPer=80",
+            "HQ4_LOSSLESS_UP.avgPer=250",
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-74",
-            "HQ4_LOSSLESS_DOWN.hold_ms=3000",
-            "HQ4_LOSSLESS_DOWN.instPer=60",
-            "HQ4_LOSSLESS_DOWN.avgPer=400",
-            "HQ4_LOSSLESS_DOWN.longPer=0",
-            "HQ4_LOSSLESS_DOWN.rssi=-88",
-            "HQ5_LOSSLESS_DOWN.hold_ms=3000",
-            "HQ5_LOSSLESS_DOWN.instPer=60",
-            "HQ5_LOSSLESS_DOWN.avgPer=400",
+            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ5_LOSSLESS_DOWN.instPer=130",
+            "HQ5_LOSSLESS_DOWN.avgPer=1250",
             "HQ5_LOSSLESS_DOWN.longPer=0",
-            "HQ5_LOSSLESS_DOWN.rssi=-84",
+            "HQ5_LOSSLESS_DOWN.rssi=-85",
         )
 
         // Live-verified on SM-S931Z + Air6 Pro: healthy QHS 5 links run 1-7% retransmit, so
-        // instPer=80 (8.0%) / avgPer=250 / hold_ms=5000 climbs reliably to HQ6_LOSSLESS with
+        // instPer=100 (10.0%) / avgPer=320 / hold_ms=5000 climbs reliably to HQ6_LOSSLESS with
         // zero loss, and avgPer=10000 lets the brief ~35% PHY switchover spike settle cleanly.
         private val AUTO6_HQ6 = listOf(
             "HQ5_LOSSLESS_UP.hold_ms=5000",
-            "HQ5_LOSSLESS_UP.instPer=80",
-            "HQ5_LOSSLESS_UP.avgPer=250",
+            "HQ5_LOSSLESS_UP.instPer=100",
+            "HQ5_LOSSLESS_UP.avgPer=320",
             "HQ5_LOSSLESS_UP.longPer=0",
             "HQ5_LOSSLESS_UP.rssi=-72",
             "HQ6_LOSSLESS_DOWN.hold_ms=4000",

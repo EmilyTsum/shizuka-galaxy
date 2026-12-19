@@ -236,7 +236,6 @@ object HelperMain {
         }
         val expectAptx = !lastLePlaying || settings.qlea.priority.isAptx
         runCatching { link.tick(expectAptx = expectAptx) }.onFailure { log("link tick failed: $it") }
-        checkBadCisAnchor()
         val wantFast = link.isAppObserving() && link.isStreaming()
         if (wantFast && fastLinkTask == null) {
             fastLinkTask = linkSampler.scheduleAtFixedRate(::fastLinkTick, 0L, LinkObserver.SAMPLE_MS, TimeUnit.MILLISECONDS)
@@ -395,6 +394,7 @@ object HelperMain {
             val lePlaying = codec == null && lastLeDevice != null && b.isLeAudioMusicPlaying()
             lastLePlaying = lePlaying
             link.setStreaming(codec?.playing == true || lePlaying)
+            checkBadCisAnchor()
             updateStatusNotification(now, codec, decision, hook, lePlaying)
             val snap = buildSnapshot(now, codec, decision, halPid, hook)
             statusSnapshot = snap
@@ -584,9 +584,11 @@ object HelperMain {
         val reason = anchorGuard.lastReason?.label ?: "bad CIS anchor"
         val e0 = snap?.ear0
         val e1 = snap?.ear1
+        fun fmt1(v: Double?): String = v?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "?"
         log(
-            "qlea: $reason detected (rtx=${e0?.retransmitPct?.toInt()}/${e1?.retransmitPct?.toInt()}%, " +
-                "lost=${e0?.lostPerS?.toInt()}/${e1?.lostPerS?.toInt()}/s, " +
+            "qlea: $reason detected (rtx=${fmt1(e0?.retransmitPct)}/${fmt1(e1?.retransmitPct)}%, " +
+                "lost=${fmt1(e0?.lostPerS)}/${fmt1(e1?.lostPerS)}/s, " +
+                "unacked=${fmt1(e0?.unackedPerS)}/${fmt1(e1?.unackedPerS)}/s, " +
                 "rssi=${e0?.rssiDbm}/${e1?.rssiDbm} dBm); reopening LE stream " +
                 "(attempt $attempt/${dev.shizuka.galaxy.core.QleaAnchorGuard.MAX_RECOVERIES_PER_STREAM})",
         )

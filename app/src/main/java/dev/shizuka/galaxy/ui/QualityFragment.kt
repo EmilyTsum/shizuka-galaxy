@@ -72,8 +72,10 @@ internal class QualityFragment : ShizukaFragment() {
         leCategory = category(R.string.section_levels_le)
         leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
             if (StatusHub.leBusy) return@choice
-            val lat = StatusHub.last?.leLatency ?: QleaLatency.NORMAL
-            val target = (if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality).cappedFor(lat)
+            val cur = StatusHub.last
+            val curMode = if (cur?.leQuality?.locked == true) "lock" else "auto"
+            if (cur != null && mode == curMode) return@choice
+            val target = if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality
             setLeQuality(target)
         }
         leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->

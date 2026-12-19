@@ -198,14 +198,19 @@ class QleaLinkStats {
         while (counts.size > 1 && time - counts.first().first > LOSS_WINDOW_S) counts.removeFirst()
     }
 
-    /** Clears sliding rate windows after an explicit LE stream reopen so stale pre-restart counts cannot skew post-restart rates. */
+    /** Clears sliding rate windows and per-ear freshness after an explicit LE stream reopen so stale pre-restart telemetry cannot skew post-restart checks. */
     fun onStreamRestart() {
         for (e in ears) {
+            e.rssiDbm = null
+            e.retransmitPct = null
             e.lastCount = null
             e.counts.clear()
             e.lastUnacked = null
             e.unackedCounts.clear()
         }
+        rssiS = Double.NaN
+        perS = Double.NaN
+        ft = null
         txChunks.clear()
         lastTxS = Double.NaN
     }
@@ -320,6 +325,7 @@ class QleaLinkStats {
             rssiDbm = ears[i].rssiDbm.takeIf { rssiFresh },
             retransmitPct = ears[i].retransmitPct.takeIf { perFresh },
             lostPerS = lostPerSecond(i, now),
+            unackedPerS = unackedPerSecond(i, now),
         )
         return QleaHealthSnapshot(ear(0), ear(1))
     }

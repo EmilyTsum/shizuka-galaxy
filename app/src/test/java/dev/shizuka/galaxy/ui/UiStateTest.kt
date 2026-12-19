@@ -137,12 +137,13 @@ class UiStateTest {
         assertEquals("– (5–6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO56))
         assertEquals("QHS 6 (locked)", LinkTelemetry.formatQhsLabel(6, QleaQuality.LOCK6))
         assertEquals("– (locked 6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.LOCK6))
-        assertEquals("QHS 4 / max 5", LinkTelemetry.formatQhsLabel(4, QleaQuality.AUTO5))
-        assertEquals("– / max 6", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO6))
+        assertEquals("QHS 4 (4–5)", LinkTelemetry.formatQhsLabel(4, QleaQuality.AUTO5))
+        assertEquals("– (4–6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO6))
 
         assertEquals(14, LinkTelemetry.estimatedLatencyMs(QleaPriority.LC3_LL))
         assertEquals(29, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 2))
         assertEquals(104, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 7, latency = dev.shizuka.galaxy.core.QleaLatency.LOW))
+        assertEquals(104, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 0, latency = dev.shizuka.galaxy.core.QleaLatency.NORMAL))
         assertEquals(104, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = null, latency = dev.shizuka.galaxy.core.QleaLatency.NORMAL))
         assertNull(LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 4))
     }

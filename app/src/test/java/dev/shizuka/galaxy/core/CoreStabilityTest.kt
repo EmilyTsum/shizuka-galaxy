@@ -69,9 +69,9 @@ class CoreStabilityTest {
     fun qleaSettingsAuto5OmitsForceQhsWhileLocksKeepIt() {
         val auto5Cfg = QleaQuality.AUTO5.configText()
         assertTrue(auto5Cfg.contains("global_settings.dynamic_ft=0"))
+        assertTrue(auto5Cfg.contains("global_settings.min_qhs=4"))
         assertTrue(auto5Cfg.contains("global_settings.max_qhs=5"))
         assertFalse(auto5Cfg.contains("force_qhs"))
-        assertFalse(auto5Cfg.contains("min_qhs"))
         assertNull(QleaQuality.AUTO5.startQhs)
 
         val auto6Cfg = QleaQuality.AUTO6.configText()

@@ -218,8 +218,8 @@
     <string name="le_quality_ceiling">上限</string>
     <string name="le_quality_level">レベル</string>
     <string name="le_qhs5_auto">QHS 5・最大 1,740 kbps（推奨）</string>
-    <string name="le_qhs56_auto">自動 5–6・QHS 5–6（5 から開始、最大約 1.9 Mbps）</string>
-    <string name="le_qhs6_auto">QHS 6・最大 2.1 Mbps</string>
+    <string name="le_qhs56_auto">QHS 5–6・5 から開始、最大約 1.9 Mbps</string>
+    <string name="le_qhs6_auto">QHS 6・最大約 1.9 Mbps</string>
     <string name="le_qhs6_lock">QHS 6・Lossless 約 1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5・Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4・Lossless 1,390 kbps</string>
