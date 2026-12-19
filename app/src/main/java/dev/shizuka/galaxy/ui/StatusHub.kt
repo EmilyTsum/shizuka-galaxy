@@ -74,6 +74,7 @@ internal object StatusHub {
         const val LE_PRIORITY = "le-priority"
         const val LE_QUALITY = "le-quality"
         const val LE_LATENCY = "le-latency"
+        const val LE_RESTART = "le-restart"
         const val LE_CONNECTION = "le-connection"
         fun feature(key: String) = "feature-$key"
     }
@@ -198,6 +199,13 @@ internal object StatusHub {
             onError = { if (pendingLeLatency == latency) pendingLeLatency = null },
         ) { answer ->
             if (pendingLeLatency == latency) pendingLeLatency = null
+            refresh()
+            done(answer)
+        }
+    }
+
+    fun restartLeStream(done: (JSONObject) -> String?) {
+        request(Busy.LE_RESTART, *ShizukaClient.leRestartArgs()) { answer ->
             refresh()
             done(answer)
         }

@@ -96,13 +96,13 @@ class QleaProfile(
             lc3LowLatencyCodecConfig(CODEC_LC3_48_3_155, 155),
         )
         val qosEntries = listOf(
-            QosSpec(QOS_R15_L110, retransmissionNumber = 15, maxTransportLatency = 110),
+            QosSpec(QOS_R10_L74, retransmissionNumber = 10, maxTransportLatency = 74),
             QosSpec(QOS_R3_L8, retransmissionNumber = 3, maxTransportLatency = 8, targetLatency = "LOW"),
             QosSpec(QOS_R3_L15, retransmissionNumber = 3, maxTransportLatency = 15, targetLatency = "LOW"),
         ).map(QosSpec::toJson)
         val configEntries = listOf(
-            SetConfigSpec(CFG_48, CODEC_48, QOS_R15_L110),
-            SetConfigSpec(CFG_96, CODEC_96, QOS_R15_L110),
+            SetConfigSpec(CFG_48, CODEC_48, QOS_R10_L74),
+            SetConfigSpec(CFG_96, CODEC_96, QOS_R10_L74),
             SetConfigSpec(CFG_LC3_LL_155_R3_L8, CODEC_LC3_48_3_155, QOS_R3_L8),
             SetConfigSpec(CFG_LC3_LL_155_R3_L15, CODEC_LC3_48_3_155, QOS_R3_L15),
             SetConfigSpec(CFG_LC3_LL_155, CODEC_LC3_48_3_155, QOS_LOW_LATENCY),
@@ -214,7 +214,7 @@ class QleaProfile(
         const val CODEC_48 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_48"
         const val CODEC_96 = "VND_Two-OneChan-SnkAse-Aptx_Le_V2_96"
         const val CODEC_LC3_48_3_155 = "SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs"
-        const val QOS_R15_L110 = "VND_QoS_Config_R15_L110"
+        const val QOS_R10_L74 = "VND_QoS_Config_R10_L74"
         const val QOS_R3_L8 = "VND_QoS_Config_R3_L8"
         const val QOS_R3_L15 = "VND_QoS_Config_R3_L15"
         const val QOS_LOW_LATENCY = "QoS_Config_Low_Latency"

@@ -232,6 +232,10 @@
     <string name="le_latency_normal">標準・約 74 ms（FT 5・最高安定）</string>
     <string name="le_latency_low">低遅延・約 29 ms（FT 2・QHS 5 ゼロロス）</string>
     <string name="le_latency_ultra">超低遅延・約 14 ms（FT 1・物理限界）</string>
+    <string name="le_restart_title">CIS を開き直す</string>
+    <string name="le_restart_summary">再接続せずに左右の位相ズレや途切れを再同期します</string>
+    <string name="le_restart_idle">LE Audio 再生中に利用できます</string>
+    <string name="le_restart_done">CIS を開き直しました</string>
     <string name="signal_idle">再生中に表示します</string>
     <string name="signal_idle_title">再生していません</string>
     <string name="link_error_status">取得できません（%1$s）</string>

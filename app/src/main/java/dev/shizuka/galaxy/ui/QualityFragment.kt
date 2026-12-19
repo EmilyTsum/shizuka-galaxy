@@ -40,6 +40,7 @@ internal class QualityFragment : ShizukaFragment() {
     private lateinit var leMode: ChoicePreference
     private lateinit var leLevel: ChoicePreference
     private lateinit var leLatency: ChoicePreference
+    private lateinit var leRestart: Preference
     private lateinit var leFooter: FooterPreference
 
     private lateinit var emptyCategory: PreferenceCategory
@@ -96,6 +97,11 @@ internal class QualityFragment : ShizukaFragment() {
             if (StatusHub.leBusy) return@choice
             QleaLatency.parse(key)?.let { setLeLatency(it) }
         }
+        leRestart = row(leCategory, R.string.le_restart_title) {
+            if (StatusHub.leBusy) return@row
+            val app = requireContext().applicationContext
+            StatusHub.restartLeStream { app.getString(R.string.le_restart_done) }
+        }.apply { setSummary(R.string.le_restart_summary) }
         leFooter = footer(R.string.levels_footer_le)
 
         emptyCategory = category()
@@ -284,6 +290,15 @@ internal class QualityFragment : ShizukaFragment() {
             ),
             n.leLatency.key,
             summary = if (latencyWorking) getString(R.string.mode_switching) else null,
+        )
+        val restartWorking = Busy.LE_RESTART in busy
+        leRestart.isEnabled = enabled && n.streaming
+        leRestart.setSummary(
+            when {
+                restartWorking -> R.string.mode_switching
+                !n.streaming -> R.string.le_restart_idle
+                else -> R.string.le_restart_summary
+            },
         )
     }
 

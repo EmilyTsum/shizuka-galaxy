@@ -468,7 +468,7 @@ developer:
     }
 
     private fun qlea(args: List<String>, json: Boolean): Int {
-        val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | latency <${dev.shizuka.galaxy.core.QleaLatency.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address]]"
+        val usage = "usage: shizuka qlea [priority <${QleaPriority.entries.joinToString("|") { it.key }}> | quality <${QleaQuality.entries.joinToString("|") { it.key }}> | latency <${dev.shizuka.galaxy.core.QleaLatency.entries.joinToString("|") { it.key }}> | transport <le|a2dp> [address] | restart]"
         fun bad(): Int { System.err.println(usage); return 64 }
         if (args.isEmpty()) {
             val s = loadSettings(json)?.qlea ?: return 1
@@ -521,6 +521,7 @@ developer:
                 }
                 request(req, json)
             } else bad()
+            "restart" -> if (args.size == 1) request(JSONObject().put("op", "qlea_restart"), json) else bad()
             else -> bad()
         }
     }

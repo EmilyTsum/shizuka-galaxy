@@ -688,11 +688,25 @@ object HelperMain {
     private fun handleOtherRequest(req: JSONObject): JSONObject = when (req.optString("op")) {
         "codec" -> codecRequest(req)
         "qlea_config" -> qleaConfigRequest(req)
+        "qlea_restart" -> qleaRestartRequest()
         "transport_policy" -> transportPolicyRequest(req)
         "hci_vendor" -> hciVendorRequest(req)
         "notify" -> notifyRequest(req)
         "lock" -> lockRequest(req)
         else -> fail("unknown request '${req.optString("op")}'")
+    }
+
+    private fun qleaRestartRequest(): JSONObject {
+        if (!features.isFeatureActive(FeatureId.QLEA)) return fail("QLEA is not active")
+        if (lastLeDevice == null || lastCodec != null) return fail("no LE Audio device connected")
+        if (StreamRestart.phoneState() != 0) return fail("cannot reopen CIS during a call")
+        if (bridge?.isLeAudioMusicPlaying() != true) return fail("LE Audio is not playing")
+        anchorGuard.reset()
+        return if (restartLeStream("manual: CIS reopen")) {
+            ok("reopened LE Audio CIS stream")
+        } else {
+            fail("could not reopen LE Audio CIS stream")
+        }
     }
 
     private fun hciVendorRequest(req: JSONObject): JSONObject {

@@ -43,4 +43,6 @@ internal object ShizukaClient {
     fun leLatencyArgs(latency: QleaLatency): Array<String> = arrayOf("qlea", "latency", latency.key)
 
     fun transportArgs(target: String, address: String): Array<String> = arrayOf("qlea", "transport", target, address)
+
+    fun leRestartArgs(): Array<String> = arrayOf("qlea", "restart")
 }
