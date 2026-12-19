@@ -120,4 +120,18 @@ class LinkStatsTest {
         s.sample(31.0)
         assertEquals(-51, s.toJson(31.0).getJSONObject("history").getJSONArray("rssi_dbm").getInt(0))
     }
+
+    @Test
+    fun freshnessToleratesMillisecondRoundingWithoutFlapping() {
+        assertTrue(isFresh(100.0000, 100.0005))
+        assertTrue(isFresh(100.0000, 100.0499))
+        assertFalse(isFresh(100.0000, 100.1000))
+        assertTrue(isFresh(103.0000, 100.0000))
+        assertFalse(isFresh(103.0001, 100.0000))
+
+        val s = LinkStats()
+        s.feed(10.0, "${p}IMCL_PARAM_ID_BT_BIT_RATE_LEVEL_ENCODER_FEEDBACK br_level =  5 ")
+        assertTrue(s.a2dpLevelFresh(12.0))
+        assertFalse(s.a2dpLevelFresh(15.0))
+    }
 }

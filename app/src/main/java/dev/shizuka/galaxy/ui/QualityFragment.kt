@@ -72,7 +72,8 @@ internal class QualityFragment : ShizukaFragment() {
         leCategory = category(R.string.section_levels_le)
         leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
             if (Busy.LE_QUALITY in busy) return@choice
-            val target = if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality
+            val lat = StatusHub.last?.leLatency ?: QleaLatency.NORMAL
+            val target = (if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality).cappedFor(lat)
             setLeQuality(target)
         }
         leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->
@@ -213,7 +214,8 @@ internal class QualityFragment : ShizukaFragment() {
     // --- LE Audio ---
 
     private fun showLe(n: Now) {
-        val quality = n.leQuality
+        val allowQhs6 = n.leLatency == QleaLatency.NORMAL
+        val quality = n.leQuality.cappedFor(n.leLatency)
         val locked = quality.locked
         StatusHub.rememberLeQuality(quality)
         val enabled = n.running && !StatusHub.leBusy
@@ -244,13 +246,13 @@ internal class QualityFragment : ShizukaFragment() {
                         QleaQuality.LOCK3 to R.string.le_qhs3_lock,
                     )
                 }
-                opts.map { it.first.key to getString(it.second) }
+                opts.filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
             } else {
                 listOf(
                     QleaQuality.AUTO5 to R.string.le_qhs5_auto,
                     QleaQuality.AUTO56 to R.string.le_qhs56_auto,
                     QleaQuality.AUTO6 to R.string.le_qhs6_auto,
-                ).map { it.first.key to getString(it.second) }
+                ).filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
             },
             quality.key,
             summary = if (working) getString(R.string.mode_switching) else null,

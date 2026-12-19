@@ -120,6 +120,8 @@ object HelperMain {
     private var qhsHciAttemptBtPid: Int? = null
     private var qhsHciAttempts = 0
     private var qhsHciNextRetryMs = 0L
+    private var pendingQhsReconnect: Runnable? = null
+    private var pendingLeRestart: Runnable? = null
     private const val QHS_HCI_MAX_ATTEMPTS = 5
     private const val QHS_HCI_RETRY_MS = 5_000L
     private val lastStreamRestartMs = mutableMapOf<String, Long>()
@@ -201,7 +203,7 @@ object HelperMain {
         link = LinkObserver(moduleDir, ::log, ControllerRssi { bridge?.adapter })
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         if (features.isFeatureActive(FeatureId.QLEA)) {
-            runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality) }
+            runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
                 .onFailure { log("qlea: startup aptxble-config.cfg sync failed: ${it.message}") }
         }
         handler.post(::tick)
@@ -542,7 +544,19 @@ object HelperMain {
         }
     }
 
+    private fun cancelPendingQhsReconnect() {
+        pendingQhsReconnect?.let { handler.removeCallbacks(it) }
+        pendingQhsReconnect = null
+    }
+
+    private fun cancelPendingLeRestart() {
+        pendingLeRestart?.let { handler.removeCallbacks(it) }
+        pendingLeRestart = null
+    }
+
     private fun resetQhsHciState() {
+        cancelPendingQhsReconnect()
+        cancelPendingLeRestart()
         lastQhsHciBtPid = null
         qhsCycledBtPid = null
         qhsHciAttemptBtPid = null
@@ -587,18 +601,22 @@ object HelperMain {
                 qhsHciNextRetryMs = 0L
                 runCatching { qleaFeature.applyLatencyHci(b.adapter, settings.qlea.latency, btPid = btPid) }
                     .onFailure { log("qlea: Tag 248 latency apply failed: ${it.message}") }
-                runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality) }
+                runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
                     .onFailure { log("qlea: aptxble-config.cfg sync failed: ${it.message}") }
             }
         }
-        // If an LE Audio device auto-reconnected before QHS HCI was sent, its ACL handle
-        // does not have QHS enabled; cycle the LE profile once so CIS establishment succeeds.
-        if (preConnectedLe != null && qhsCycledBtPid != btPid && StreamRestart.phoneState() == 0) {
+        // Only cycle when QHS HCI was actually sent AFTER the LE device was already connected
+        // (not when QleaFeature.isLive() had ALREADY_SENT it before the earbuds connected).
+        if (result == QleaFeature.QhsHciResult.SENT &&
+            preConnectedLe != null && qhsCycledBtPid != btPid && StreamRestart.phoneState() == 0
+        ) {
             qhsCycledBtPid = btPid
             log("qlea: $preConnectedLe connected before QHS HCI; cycling LE Audio once")
             val tsAtSchedule = transportSwitch?.startedAtMs
             if (b.disconnectLeAudio(preConnectedLe)) {
-                handler.postDelayed({
+                cancelPendingQhsReconnect()
+                val reconnectTask = Runnable {
+                    pendingQhsReconnect = null
                     if (bridge?.adapter?.isEnabled == true && lastCodec == null &&
                         transportSwitch?.target != "a2dp" && transportSwitch?.startedAtMs == tsAtSchedule
                     ) {
@@ -607,7 +625,9 @@ object HelperMain {
                     } else {
                         log("qlea: skipping delayed LE Audio reconnect for $preConnectedLe (state changed)")
                     }
-                }, 2_500L)
+                }
+                pendingQhsReconnect = reconnectTask
+                handler.postDelayed(reconnectTask, 2_500L)
             }
         }
     }
@@ -653,10 +673,12 @@ object HelperMain {
             ?: return fail("invalid QLEA priority '${req.opt("priority")}'")
         // Legacy alias for "quality".
         val qualityKey = if (req.has("quality") && !req.isNull("quality")) "quality" else "qhs"
-        val quality = field(qualityKey, QleaQuality::parse, cur.quality)
+        val requestedQuality = field(qualityKey, QleaQuality::parse, cur.quality)
             ?: return fail("invalid QLEA quality '${req.opt(qualityKey)}'")
         val latency = field("latency", dev.shizuka.galaxy.core.QleaLatency::parse, cur.latency)
             ?: return fail("invalid QLEA latency '${req.opt("latency")}'")
+        val quality = requestedQuality.cappedFor(latency)
+        val qualityCapped = quality != requestedQuality
         val next = cur.copy(priority = priority, quality = quality, latency = latency)
         val priorityChanged = next.priority != cur.priority
         val qualityChanged = next.quality != cur.quality
@@ -669,46 +691,72 @@ object HelperMain {
             return ok("QLEA settings saved (priority ${next.priority.key}, quality ${next.quality.key}, latency ${next.latency.key}); they apply when QLEA is on")
                 .put("applied_now", false)
         }
+        cancelPendingQhsReconnect()
         if (priorityChanged) {
+            cancelPendingLeRestart()
             val res = features.reconfigure(FeatureId.QLEA, RestartPlan(bluetooth = true))
             if (!res.optBoolean("ok")) {
                 saveSettings(settings.withQlea(cur))
-                runCatching { qleaFeature.writeDspConfig(cur.quality) }
+                runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
                 return res
             }
-        }
-        if (qualityChanged && !priorityChanged) {
-            runCatching { qleaFeature.writeDspConfig(next.quality) }
-                .onFailure {
-                    saveSettings(settings.withQlea(cur))
-                    return fail("could not write aptxble-config.cfg: ${it.message}")
-                }
-            log("qlea: aptxble-config.cfg set to ${next.quality.key}")
-        }
-        if (latencyChanged && !priorityChanged) {
-            val a = adapter() ?: run {
-                saveSettings(settings.withQlea(cur))
-                return fail("Bluetooth is not ready")
-            }
-            val hciRes = qleaFeature.applyLatencyHci(a, next.latency, force = true)
-            if (hciRes == QleaFeature.QhsHciResult.FAILED) {
-                saveSettings(settings.withQlea(cur))
-                return fail("could not apply Tag 248 latency=${next.latency.key} via HCI 0xFC0B")
-            }
-        }
-        return when {
-            priorityChanged -> ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
+            return ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
                 .put("applied_now", true)
-            !qualityChanged && !latencyChanged -> ok("QLEA settings unchanged")
-                .put("applied_now", false)
-            restartLeStream("qlea: live config change during LE playback") -> {
-                val label = if (latencyChanged && !qualityChanged) "latency set to ${next.latency.key}" else "quality set to ${next.quality.key}"
-                ok("QLEA $label (applied now)").put("applied_now", true)
+        }
+        if (!qualityChanged && !latencyChanged) {
+            return ok("QLEA settings unchanged").put("applied_now", false)
+        }
+        if (latencyChanged && adapter() == null) {
+            saveSettings(settings.withQlea(cur))
+            return fail("Bluetooth is not ready")
+        }
+        var applyError: String? = null
+        val applyLiveConfig = {
+            runCatching { qleaFeature.writeDspConfig(next.quality, next.latency) }
+                .onFailure { applyError = "could not write aptxble-config.cfg: ${it.message}" }
+            if (applyError == null) {
+                log("qlea: aptxble-config.cfg set to ${next.quality.key}/${next.latency.key}")
+                if (latencyChanged) {
+                    val a = adapter()
+                    val hciRes = if (a != null) {
+                        qleaFeature.applyLatencyHci(a, next.latency, force = true)
+                    } else {
+                        QleaFeature.QhsHciResult.FAILED
+                    }
+                    if (hciRes == QleaFeature.QhsHciResult.FAILED) {
+                        applyError = "could not apply Tag 248 latency=${next.latency.key} via HCI 0xFC0B"
+                    }
+                }
             }
-            else -> {
-                val label = if (latencyChanged && !qualityChanged) "latency set to ${next.latency.key}" else "quality set to ${next.quality.key}"
-                ok("QLEA $label (applies when playback starts)").put("applied_now", false)
+            if (applyError != null) {
+                saveSettings(settings.withQlea(cur))
+                runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                if (latencyChanged) {
+                    adapter()?.let { a -> runCatching { qleaFeature.applyLatencyHci(a, cur.latency, force = true) } }
+                }
             }
+        }
+        val lePlayingAptx = next.priority.isAptx &&
+            lastLeDevice != null && lastCodec == null && bridge?.isLeAudioMusicPlaying() == true
+        val appliedNow = if (lePlayingAptx) {
+            restartLeStream("qlea: live config change during LE playback", whileSuspended = applyLiveConfig)
+        } else {
+            applyLiveConfig()
+            false
+        }
+        if (applyError != null) {
+            return fail(applyError!!)
+        }
+        val capNote = if (qualityCapped) ", quality capped to ${next.quality.key}" else ""
+        val label = when {
+            latencyChanged && !qualityChanged -> "latency set to ${next.latency.key}$capNote"
+            qualityChanged && !latencyChanged -> "quality set to ${next.quality.key}$capNote"
+            else -> "quality set to ${next.quality.key}, latency set to ${next.latency.key}"
+        }
+        return if (appliedNow) {
+            ok("QLEA $label (applied now)").put("applied_now", true)
+        } else {
+            ok("QLEA $label (applies when playback starts)").put("applied_now", false)
         }
     }
 
@@ -735,26 +783,60 @@ object HelperMain {
             .put("address", norm).put("mode", mode.key).put("level", level)
     }
 
-    /** Reopens the LE Audio stream if it is playing, so a new encoder reads the config. True if it did. */
-    private fun restartLeStream(why: String): Boolean {
-        if (lastLeDevice == null || lastCodec != null || bridge?.isLeAudioMusicPlaying() != true) return false
-        return restartStream(why, StreamRestart.LE_AUDIO)
+    /**
+     * Reopens the LE Audio stream if it is playing, running [whileSuspended] after CIS teardown
+     * settles and before resume. If called inside the restart cooldown, runs [whileSuspended]
+     * immediately and schedules one coalesced deferred restart once the cooldown expires.
+     */
+    private fun restartLeStream(why: String, whileSuspended: (() -> Unit)? = null): Boolean {
+        if (lastLeDevice == null || lastCodec != null || bridge?.isLeAudioMusicPlaying() != true) {
+            whileSuspended?.invoke()
+            return false
+        }
+        if (StreamRestart.phoneState() != 0) {
+            whileSuspended?.invoke()
+            log("$why; in a call, not restarting")
+            return false
+        }
+        val now = Sys.elapsedMs()
+        val last = lastStreamRestartMs[StreamRestart.LE_AUDIO]
+        if (last != null && now - last < STREAM_RESTART_COOLDOWN_MS) {
+            whileSuspended?.invoke()
+            val delayMs = (STREAM_RESTART_COOLDOWN_MS - (now - last) + 50L).coerceAtLeast(100L)
+            cancelPendingLeRestart()
+            val task = Runnable {
+                pendingLeRestart = null
+                restartLeStream("qlea: deferred live config change")
+            }
+            pendingLeRestart = task
+            handler.postDelayed(task, delayMs)
+            log("$why; stream restart (${StreamRestart.LE_AUDIO}) cooled down, deferred by $delayMs ms")
+            return true
+        }
+        cancelPendingLeRestart()
+        return restartStream(why, StreamRestart.LE_AUDIO, whileSuspended)
     }
 
     /** Suspends and resumes the stream ([key]: A2DP or LE Audio) unless a call is on; logs [why] and the outcome. */
-    private fun restartStream(why: String, key: String = StreamRestart.A2DP): Boolean {
+    private fun restartStream(
+        why: String,
+        key: String = StreamRestart.A2DP,
+        whileSuspended: (() -> Unit)? = null,
+    ): Boolean {
         if (StreamRestart.phoneState() != 0) {
+            whileSuspended?.invoke()
             log("$why; in a call, not restarting")
             return false
         }
         val now = Sys.elapsedMs()
         val last = lastStreamRestartMs[key]
         if (last != null && now - last < STREAM_RESTART_COOLDOWN_MS) {
+            whileSuspended?.invoke()
             log("$why; stream restart ($key) cooled down (${now - last} ms < $STREAM_RESTART_COOLDOWN_MS ms)")
             return false
         }
         lastStreamRestartMs[key] = now
-        val r = runCatching { StreamRestart.restart(key = key) }
+        val r = runCatching { StreamRestart.restart(key = key, whileSuspended = whileSuspended) }
         log("$why; stream restart " + r.fold({ "suspend ${it.first} resume ${it.second}" }, { "failed: ${it.message}" }))
         return r.isSuccess
     }

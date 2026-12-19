@@ -191,6 +191,9 @@ class LinkStats(private val historySize: Int = 200) {
         return null
     }
 
+    /** Whether the A2DP encoder/feedback level is fresh at [now]. */
+    fun a2dpLevelFresh(now: Double = lastS): Boolean = isFresh(now, levelS)
+
     /** Latest controller-read raw RSSI if fresh, regardless of aptX encoder activity. */
     fun latestControllerRssi(now: Double = lastS): Int? =
         controllerRssiDbm?.takeIf { isFresh(now, controllerRssiS) }
@@ -237,13 +240,13 @@ class LinkStats(private val historySize: Int = 200) {
             .put("bitrate_bps", bitrateBps(now) ?: JSONObject.NULL)
             .put("target_bps", if (le) qlea.bitrateBps ?: JSONObject.NULL else fresh(targetBps, targetS))
             .put("level", if (le) qlea.level ?: JSONObject.NULL else fresh(level, levelS))
-            .put("level_source", if (le) "encoder" else fresh(levelSource, levelS))
+            .put("level_source", if (le) (if (qlea.level != null) "encoder" else JSONObject.NULL) else fresh(levelSource, levelS))
             .put("lossless", if (le) qlea.lossless ?: JSONObject.NULL else fresh(lossless, levelS))
             .put("rssi_dbm", rssi?.first ?: JSONObject.NULL)
             .put("rssi_source", rssi?.second ?: JSONObject.NULL)
             .put("feedback_cut", feedbackCut && !le)
             .put("wifi_24ghz", (if (le) qlea.wifi24 else wifi24) ?: JSONObject.NULL)
-            .put("qhs", if (le) (qlea.qhsLevel ?: 0) > 0 else qhs ?: JSONObject.NULL)
+            .put("qhs", if (le) qlea.qhsLevel?.let { it > 0 } ?: JSONObject.NULL else qhs ?: JSONObject.NULL)
             .put("bt_links", if (le) JSONObject.NULL else btLinks ?: JSONObject.NULL)
             .put("qlea", if (le) qlea.toJson(now) else JSONObject.NULL)
             .put("history", JSONObject()
@@ -275,4 +278,4 @@ class LinkStats(private val historySize: Int = 200) {
 }
 
 internal fun isFresh(now: Double, at: Double): Boolean =
-    now.isFinite() && at.isFinite() && (now - at) in 0.0..LinkStats.FRESH_S
+    now.isFinite() && at.isFinite() && (now - at) in -0.05..LinkStats.FRESH_S

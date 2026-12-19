@@ -21,6 +21,12 @@ import java.lang.reflect.InvocationTargetException
 object StreamRestart {
     const val A2DP = "A2dpSuspended"
     const val LE_AUDIO = "LeAudioSuspended"
+    const val A2DP_HOLD_MS = 300L
+    /**
+     * LE Audio bilateral CIS teardown + ASCS release takes ~450 ms on SM-S931Z;
+     * holding 800 ms ensures both L and R ASEs are fully idle before reopening.
+     */
+    const val LE_AUDIO_HOLD_MS = 800L
 
     private val audioSystem by lazy { Class.forName("android.media.AudioSystem") }
 
@@ -33,13 +39,29 @@ object StreamRestart {
     /** Audio mode (0 = normal). Skip restarts during calls, which own the suspend. */
     fun phoneState(): Int = runCatching { audioSystem.getMethod("getPhoneState").invoke(null) as Int }.getOrDefault(0)
 
-    /** Suspends the stream ([key]) for [holdMs] and always resumes it. Returns the two setParameters statuses. */
-    fun restart(holdMs: Long = 300, key: String = A2DP): Pair<Int, Int> {
+    /**
+     * Suspends the stream ([key]) for [holdMs], optionally running [whileSuspended] mid-suspend
+     * (after teardown settles and before resume), and always resumes it.
+     */
+    fun restart(
+        holdMs: Long? = null,
+        key: String = A2DP,
+        whileSuspended: (() -> Unit)? = null,
+    ): Pair<Int, Int> {
+        val hold = holdMs ?: if (key == LE_AUDIO) LE_AUDIO_HOLD_MS else A2DP_HOLD_MS
         var suspended = Int.MIN_VALUE
         var resumed = Int.MIN_VALUE
         try {
             suspended = set("$key=true")
-            Thread.sleep(holdMs)
+            if (whileSuspended != null) {
+                val preMs = hold / 2
+                if (preMs > 0) Thread.sleep(preMs)
+                whileSuspended()
+                val postMs = hold - preMs
+                if (postMs > 0) Thread.sleep(postMs)
+            } else {
+                Thread.sleep(hold)
+            }
         } finally {
             var lastErr: Throwable? = null
             for (attempt in 0 until 3) {

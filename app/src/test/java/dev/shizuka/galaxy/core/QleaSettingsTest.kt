@@ -112,56 +112,43 @@ class QleaSettingsTest {
 
     @Test
     fun renderConfigEmitsExactBlocksPerMode() {
+        val expectedAuto5Body = listOf(
+            "HQ3_UP.hold_ms=3000",
+            "HQ3_UP.avgPer=50",
+            "HQ4_LOSSLESS_UP.hold_ms=6000",
+            "HQ4_LOSSLESS_UP.instPer=50",
+            "HQ4_LOSSLESS_UP.avgPer=160",
+            "HQ4_LOSSLESS_UP.longPer=0",
+            "HQ4_LOSSLESS_UP.rssi=-76",
+            "HQ4_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ4_LOSSLESS_DOWN.instPer=0",
+            "HQ4_LOSSLESS_DOWN.avgPer=5000",
+            "HQ4_LOSSLESS_DOWN.longPer=0",
+            "HQ4_LOSSLESS_DOWN.rssi=-90",
+            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
+            "HQ5_LOSSLESS_DOWN.instPer=0",
+            "HQ5_LOSSLESS_DOWN.avgPer=4000",
+            "HQ5_LOSSLESS_DOWN.longPer=0",
+            "HQ5_LOSSLESS_DOWN.rssi=-88",
+        )
         assertEquals(
             listOf(
                 "# shizuka",
                 "global_settings.dynamic_ft=0",
                 "global_settings.max_qhs=5",
-                "HQ3_UP.hold_ms=3000",
-                "HQ3_UP.avgPer=60",
-                "HQ4_LOSSLESS_UP.hold_ms=5000",
-                "HQ4_LOSSLESS_UP.instPer=60",
-                "HQ4_LOSSLESS_UP.avgPer=200",
-                "HQ4_LOSSLESS_UP.longPer=0",
-                "HQ4_LOSSLESS_UP.rssi=-78",
-                "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ4_LOSSLESS_DOWN.instPer=0",
-                "HQ4_LOSSLESS_DOWN.avgPer=10000",
-                "HQ4_LOSSLESS_DOWN.longPer=0",
-                "HQ4_LOSSLESS_DOWN.rssi=-95",
-                "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-                "HQ5_LOSSLESS_DOWN.instPer=0",
-                "HQ5_LOSSLESS_DOWN.avgPer=10000",
-                "HQ5_LOSSLESS_DOWN.longPer=0",
-                "HQ5_LOSSLESS_DOWN.rssi=-92",
-            ),
+            ) + expectedAuto5Body,
             QleaSettings(quality = QleaQuality.AUTO5).renderConfig().lines().filter { it.isNotEmpty() },
         )
 
-        val expectedAuto6Tail = listOf(
-            "HQ3_UP.hold_ms=3000",
-            "HQ3_UP.avgPer=60",
-            "HQ4_LOSSLESS_UP.hold_ms=5000",
-            "HQ4_LOSSLESS_UP.instPer=60",
-            "HQ4_LOSSLESS_UP.avgPer=200",
-            "HQ4_LOSSLESS_UP.longPer=0",
-            "HQ4_LOSSLESS_UP.rssi=-78",
-            "HQ4_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ4_LOSSLESS_DOWN.instPer=0",
-            "HQ4_LOSSLESS_DOWN.avgPer=10000",
-            "HQ4_LOSSLESS_DOWN.longPer=0",
-            "HQ4_LOSSLESS_DOWN.rssi=-95",
-            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=0",
-            "HQ5_LOSSLESS_DOWN.avgPer=10000",
-            "HQ5_LOSSLESS_DOWN.longPer=0",
-            "HQ5_LOSSLESS_DOWN.rssi=-92",
-            "HQ5_LOSSLESS_UP.hold_ms=5000",
-            "HQ5_LOSSLESS_UP.instPer=60",
-            "HQ5_LOSSLESS_UP.avgPer=200",
-            "HQ6_LOSSLESS_DOWN.hold_ms=3000",
+        val expectedHq6Block = listOf(
+            "HQ5_LOSSLESS_UP.hold_ms=8000",
+            "HQ5_LOSSLESS_UP.instPer=40",
+            "HQ5_LOSSLESS_UP.avgPer=120",
+            "HQ5_LOSSLESS_UP.longPer=0",
+            "HQ5_LOSSLESS_UP.rssi=-72",
+            "HQ6_LOSSLESS_DOWN.hold_ms=4000",
             "HQ6_LOSSLESS_DOWN.instPer=0",
-            "HQ6_LOSSLESS_DOWN.avgPer=10000",
+            "HQ6_LOSSLESS_DOWN.avgPer=2500",
             "HQ6_LOSSLESS_DOWN.longPer=0",
             "HQ6_LOSSLESS_DOWN.rssi=-83",
         )
@@ -172,7 +159,7 @@ class QleaSettingsTest {
                 "global_settings.dynamic_ft=0",
                 "global_settings.rolling_instant_threshold=100",
                 "global_settings.max_qhs=6",
-            ) + expectedAuto6Tail,
+            ) + expectedAuto5Body + expectedHq6Block,
             QleaSettings(quality = QleaQuality.AUTO6).renderConfig().lines().filter { it.isNotEmpty() },
         )
 
@@ -189,7 +176,7 @@ class QleaSettingsTest {
                 "global_settings.rolling_instant_threshold=100",
                 "global_settings.min_qhs=5",
                 "global_settings.max_qhs=6",
-            ) + expectedAuto6Tail,
+            ) + expectedHq6Block,
             QleaSettings(quality = QleaQuality.AUTO56).renderConfig().lines().filter { it.isNotEmpty() },
         )
 
@@ -234,5 +221,33 @@ class QleaSettingsTest {
         // Missing or non-string latency falls back cleanly to NORMAL.
         assertEquals(QleaLatency.NORMAL, QleaSettings.parse(org.json.JSONObject("""{"priority":"48k","quality":"lock5"}""")).latency)
         assertEquals(QleaLatency.NORMAL, QleaSettings.parse(org.json.JSONObject("""{"priority":123,"quality":true,"latency":42}""")).latency)
+    }
+
+    @Test
+    fun lowAndUltraLatencyCapQhs6AndEnablePerStepDown() {
+        for (lat in listOf(QleaLatency.LOW, QleaLatency.ULTRA)) {
+            assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO6.cappedFor(lat))
+            assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO56.cappedFor(lat))
+            assertEquals(QleaQuality.LOCK5, QleaQuality.LOCK6.cappedFor(lat))
+            assertEquals(QleaQuality.AUTO5, QleaQuality.AUTO5.cappedFor(lat))
+            assertEquals(QleaQuality.LOCK5, QleaQuality.LOCK5.cappedFor(lat))
+            assertEquals(QleaQuality.LOCK4, QleaQuality.LOCK4.cappedFor(lat))
+
+            val autoCfg = QleaSettings(quality = QleaQuality.AUTO6, latency = lat).renderConfig()
+            assertTrue(autoCfg.contains("global_settings.max_qhs=5"))
+            assertFalse(autoCfg.contains("max_qhs=6"))
+            assertFalse(autoCfg.contains("rolling_instant_threshold"))
+            assertTrue(autoCfg.contains("HQ5_LOSSLESS_DOWN.instPer=50"))
+            assertTrue(autoCfg.contains("HQ5_LOSSLESS_DOWN.avgPer=250"))
+            assertTrue(autoCfg.contains("HQ4_LOSSLESS_DOWN.instPer=60"))
+            assertTrue(autoCfg.contains("HQ4_LOSSLESS_DOWN.avgPer=300"))
+
+            val lockCfg = QleaSettings(quality = QleaQuality.LOCK6, latency = lat).renderConfig()
+            assertTrue(lockCfg.contains("global_settings.min_qhs=5"))
+            assertTrue(lockCfg.contains("global_settings.max_qhs=5"))
+            assertTrue(lockCfg.contains("global_settings.force_qhs=5"))
+        }
+        assertEquals(QleaQuality.AUTO6, QleaQuality.AUTO6.cappedFor(QleaLatency.NORMAL))
+        assertEquals(QleaQuality.LOCK6, QleaQuality.LOCK6.cappedFor(QleaLatency.NORMAL))
     }
 }

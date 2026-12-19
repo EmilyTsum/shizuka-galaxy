@@ -255,7 +255,8 @@ class QleaFeature(
 
     override fun whileBluetoothOff(on: Boolean) {
         if (on) {
-            writeDspConfig(settingsProvider().quality)
+            val s = settingsProvider()
+            writeDspConfig(s.quality, s.latency)
             setGmapProperty()
         } else {
             removeDspConfig()
@@ -329,10 +330,11 @@ class QleaFeature(
         }
         if (bt == null) return false
         // Send QHS enable HCI + Tag 248 latency override before hashing large .so files so they beat LE auto-reconnect.
+        val latency = settingsProvider().latency
         adapter()?.let { a ->
             runCatching { sendQhsEnableHci(a, btPid = bt) }
                 .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
-            runCatching { applyLatencyHci(a, settingsProvider().latency, btPid = bt) }
+            runCatching { applyLatencyHci(a, latency, btPid = bt) }
                 .onFailure { log("qlea: post-restart Tag 248 latency apply failed: ${it.message}") }
         }
         for (m in mounts) {
@@ -349,9 +351,9 @@ class QleaFeature(
                     .onFailure { log("qlea: post-restart QHS HCI enable failed: ${it.message}") }
             }
         }
-        if (lastLatencyBtPid != bt || lastLatencyApplied != settingsProvider().latency) {
+        if (lastLatencyBtPid != bt || lastLatencyApplied != latency) {
             adapter()?.let { a ->
-                runCatching { applyLatencyHci(a, settingsProvider().latency, btPid = bt) }
+                runCatching { applyLatencyHci(a, latency, btPid = bt) }
                     .onFailure { log("qlea: post-restart Tag 248 latency apply failed: ${it.message}") }
             }
         }
@@ -359,7 +361,7 @@ class QleaFeature(
     }
 
     /** Writes /data/vendor/audio_dsp/aptxble-config.cfg (takes effect on next CreateEncoder without BT restart). */
-    fun writeDspConfig(quality: QleaQuality) {
+    fun writeDspConfig(quality: QleaQuality, latency: QleaLatency = QleaLatency.NORMAL) {
         val q = qlea ?: return
         val dst = File(q.dspConfigPath)
         val dir = dst.parentFile ?: return
@@ -369,7 +371,7 @@ class QleaFeature(
         val tmp = File(dir, ".${dst.name}.tmp")
         try {
             FileOutputStream(tmp).use { out ->
-                out.write(quality.configText().toByteArray(Charsets.UTF_8))
+                out.write(quality.configText(latency).toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             Os.chown(tmp.path, st.st_uid, st.st_gid)
@@ -382,14 +384,14 @@ class QleaFeature(
         }
     }
 
-    /** Rewrites /data/vendor/audio_dsp/aptxble-config.cfg only when missing or different from [quality]. */
-    fun syncDspConfigIfNeeded(quality: QleaQuality) {
+    /** Rewrites /data/vendor/audio_dsp/aptxble-config.cfg only when missing or different from ([quality], [latency]). */
+    fun syncDspConfigIfNeeded(quality: QleaQuality, latency: QleaLatency = QleaLatency.NORMAL) {
         val q = qlea ?: return
         val dst = File(q.dspConfigPath)
-        val expected = quality.configText()
+        val expected = quality.configText(latency)
         if (dst.isFile && runCatching { dst.readText() }.getOrNull() == expected) return
-        writeDspConfig(quality)
-        log("qlea: synced aptxble-config.cfg to ${quality.key}")
+        writeDspConfig(quality, latency)
+        log("qlea: synced aptxble-config.cfg to ${quality.cappedFor(latency).key}/${latency.key}")
     }
 
     /** Removes /data/vendor/audio_dsp/aptxble-config.cfg if Shizuka created it. */

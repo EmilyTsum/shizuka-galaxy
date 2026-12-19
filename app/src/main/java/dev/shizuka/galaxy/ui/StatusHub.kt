@@ -160,8 +160,10 @@ internal object StatusHub {
 
     fun setLeQuality(quality: QleaQuality, done: (JSONObject) -> String?) {
         if (quality == last?.leQuality) return
-        rememberLeQuality(quality)
-        request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality), done = done)
+        request(Busy.LE_QUALITY, *ShizukaClient.leQualityArgs(quality)) { answer ->
+            rememberLeQuality(quality)
+            done(answer)
+        }
     }
 
     fun setLeLatency(latency: dev.shizuka.galaxy.core.QleaLatency, done: (JSONObject) -> String?) {

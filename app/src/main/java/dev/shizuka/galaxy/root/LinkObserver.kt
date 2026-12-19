@@ -311,6 +311,7 @@ class LinkObserver(
         if (stats.qlea.active(now)) {
             return formatQleaModeTag(stats.qlea.state, stats.qlea.qhsLevel, stats.qlea.lossless)
         }
+        if (!stats.a2dpLevelFresh(now)) return null
         val ll = stats.lossless ?: return null
         val lv = stats.level ?: return null
         return "a2dp level $lv -> ${if (ll) "Lossless" else "Lossy"}"

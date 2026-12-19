@@ -34,7 +34,7 @@ class QleaLinkStats {
     private var stateLossless: Boolean? = null
     /** aptX Adaptive LE Lossless is 48 kHz only; 96 kHz is always lossy even at QHS 4/5. */
     val lossless: Boolean?
-        get() = stateLossless?.let { it && (sampleRateHz == null || sampleRateHz!! <= 48000) }
+        get() = stateLossless?.let { if (!it) false else sampleRateHz?.let { sr -> sr <= 48000 } }
     var bitrateBps: Long? = null; private set
     var payloadBytes: Int? = null; private set
     var qhsLevel: Int? = null; private set
@@ -48,7 +48,7 @@ class QleaLinkStats {
     private val txChunks = ArrayDeque<TxChunk>()
     private var lastTxS = Double.NaN
 
-    private data class TxChunk(val time: Double, val bytes: Long, val frames: Int)
+    private data class TxChunk(val time: Double, val bytes: Long, val frames: Int, val bn: Int)
 
     private class Ear {
         var rssiDbm: Int? = null
@@ -71,7 +71,8 @@ class QleaLinkStats {
                 if (txChunks.isNotEmpty() && (time < txChunks.last().time || time - txChunks.last().time > TX_GAP_RESET_S)) {
                     txChunks.clear()
                 }
-                txChunks.addLast(TxChunk(time, bytes, frames))
+                val curBn = bn ?: if ((qhsLevel ?: 5) >= 4) 2 else 1
+                txChunks.addLast(TxChunk(time, bytes, frames, curBn))
                 lastTxS = time
                 while (txChunks.size > 1 && time - txChunks.first().time > TX_WINDOW_S) txChunks.removeFirst()
             }
@@ -214,16 +215,16 @@ class QleaLinkStats {
             val span = txChunks.last().time - txChunks.first().time
             if (span >= 0.3) {
                 var bytes = 0.0
-                var frames = 0.0
+                var pdus = 0.0
                 for (i in 1 until txChunks.size) {
-                    bytes += txChunks[i].bytes
-                    frames += txChunks[i].frames
+                    val c = txChunks[i]
+                    bytes += c.bytes
+                    pdus += c.frames * 2.0 * c.bn
                 }
                 val rawBps = bytes * 8.0 / span
                 val lostPerS = listOfNotNull(lostPerSecond(0, now), lostPerSecond(1, now))
                     .takeIf { it.isNotEmpty() }?.sum() ?: 0.0
-                val effectiveBn = bn ?: if ((qhsLevel ?: 5) >= 4) 2 else 1
-                val totalPduPerS = frames * 2.0 * effectiveBn / span
+                val totalPduPerS = pdus / span
                 val delivery = if (totalPduPerS > 0.0 && lostPerS > 0.0) {
                     (1.0 - lostPerS / totalPduPerS).coerceIn(0.0, 1.0)
                 } else 1.0
@@ -272,6 +273,12 @@ class QleaLinkStats {
      * a signature of asymmetric L/R TWM desync.
      */
     fun asymmetricFlush(now: Double = lastS): Boolean {
+        val c0 = ears[0].counts
+        val c1 = ears[1].counts
+        if (c0.size < 2 || c1.size < 2) return false
+        if (c0.last().first - c0.first().first < ASYMMETRIC_MIN_SPAN_S ||
+            c1.last().first - c1.first().first < ASYMMETRIC_MIN_SPAN_S
+        ) return false
         val l0 = lostPerSecond(0, now) ?: return false
         val l1 = lostPerSecond(1, now) ?: return false
         val hi = maxOf(l0, l1)
@@ -314,9 +321,10 @@ class QleaLinkStats {
 
     companion object {
         const val LOSS_WINDOW_S = 2.0
-        const val TX_WINDOW_S = 1.5
+        const val TX_WINDOW_S = 2.0
         const val TX_GAP_RESET_S = 0.5
         private const val STALE_GAP_RESET_S = 5.0
+        private const val ASYMMETRIC_MIN_SPAN_S = 1.0
         private const val ASYMMETRIC_FLUSH_MIN_PKT_S = 5.0
         private const val ASYMMETRIC_FLUSH_RATIO = 3.0
         private val CONTEXT = Regex("^([0-9a-f]+):[0-9a-f]{2}:")
