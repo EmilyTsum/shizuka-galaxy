@@ -73,16 +73,23 @@ internal class QualityFragment : ShizukaFragment() {
         leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
             if (StatusHub.leBusy) return@choice
             val cur = StatusHub.last
-            val curMode = if (cur?.leQuality?.locked == true) "lock" else "auto"
+            val curCapped = cur?.leQuality?.cappedFor(cur.leLatency)
+            val curMode = if (curCapped?.locked == true) "lock" else "auto"
             if (cur != null && mode == curMode) return@choice
-            val target = if (mode == "lock") StatusHub.lastLockLeQuality else StatusHub.lastAutoLeQuality
+            val target = if (mode == "lock") {
+                val cand = StatusHub.lastLockLeQuality
+                if (cur != null) cand.cappedFor(cur.leLatency) else cand
+            } else {
+                val cand = StatusHub.lastAutoLeQuality
+                if (cur != null && cand.cappedFor(cur.leLatency).locked) QleaQuality.AUTO5 else cand
+            }
             setLeQuality(target)
         }
         leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->
             if (StatusHub.leBusy) return@choice
             val parsed = QleaQuality.parse(key) ?: return@choice
             val cur = StatusHub.last
-            if (cur != null && parsed == cur.leQuality.cappedFor(cur.leLatency)) return@choice
+            if (cur != null && parsed == cur.leQuality) return@choice
             setLeQuality(parsed)
         }
         leLatency = choice(leCategory, R.string.le_latency_title) { key ->
@@ -163,7 +170,7 @@ internal class QualityFragment : ShizukaFragment() {
         StatusHub.background {
             val settings = runCatching { ShizukaClient.readClassicLocks() }.getOrNull() ?: return@background
             main.post {
-                if (gen != loadGen || !isAdded) return@post
+                if (gen != loadGen || !isAdded || view == null) return@post
                 lockSettings = settings.optJSONObject("quality_lock") ?: JSONObject()
                 lockAddress = null // re-apply slider positions on the next frame
                 StatusHub.redraw()
@@ -173,7 +180,6 @@ internal class QualityFragment : ShizukaFragment() {
 
     private fun setLevel(mode: String, level: Int): Boolean {
         val address = lockAddress ?: return false
-        ++loadGen
         val gen = (modeGen[mode] ?: 0) + 1
         modeGen[mode] = gen
         val normKey = address.uppercase(Locale.ROOT)
@@ -197,14 +203,14 @@ internal class QualityFragment : ShizukaFragment() {
                                 ?: JSONObject().also { lockSettings.put(respAddr, it) }
                             if (respLevel == 0) perDev.remove(respMode) else perDev.put(respMode, respLevel)
                         }
-                        if (isAdded) {
+                        if (isAdded && view != null && lockAddress.equals(address, ignoreCase = true)) {
                             val applied = lockSettings.optJSONObject(normKey)?.optInt(mode, level) ?: level
                             levels[mode]?.summary = levelText(mode, applied)
                         }
                     }
                 } else {
                     Toasts.show(app, R.string.level_failed)
-                    if (gen == modeGen[mode] && isAdded) {
+                    if (gen == modeGen[mode] && isAdded && view != null && lockAddress.equals(address, ignoreCase = true)) {
                         levels[mode]?.let { bar ->
                             bar.value = prevLevel
                             bar.summary = levelText(mode, prevLevel)

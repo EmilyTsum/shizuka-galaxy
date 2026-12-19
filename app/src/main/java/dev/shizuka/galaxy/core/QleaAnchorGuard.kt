@@ -156,31 +156,15 @@ class QleaAnchorGuard {
         }
         healthyStreak = 0
 
+        badStreak = if (snapshot.isBadCisAnchor()) badStreak + 1 else 0
+        asymStreak = if (snapshot.isAsymmetricFlush()) asymStreak + 1 else 0
+        asymRtxStreak = if (snapshot.isAsymmetricRetransmit()) asymRtxStreak + 1 else 0
+
         val reason: QleaRecoveryReason? = when {
-            snapshot.isBadCisAnchor() -> {
-                badStreak += 1
-                asymStreak = 0
-                asymRtxStreak = 0
-                if (badStreak >= BAD_STREAK_REQUIRED) QleaRecoveryReason.BILATERAL_ANCHOR else null
-            }
-            snapshot.isAsymmetricFlush() -> {
-                asymStreak += 1
-                badStreak = 0
-                asymRtxStreak = 0
-                if (asymStreak >= ASYMMETRIC_STREAK_REQUIRED) QleaRecoveryReason.ASYMMETRIC_FLUSH else null
-            }
-            snapshot.isAsymmetricRetransmit() -> {
-                asymRtxStreak += 1
-                badStreak = 0
-                asymStreak = 0
-                if (asymRtxStreak >= ASYMMETRIC_RTX_STREAK_REQUIRED) QleaRecoveryReason.ASYMMETRIC_RETRANSMIT else null
-            }
-            else -> {
-                badStreak = 0
-                asymStreak = 0
-                asymRtxStreak = 0
-                null
-            }
+            badStreak >= BAD_STREAK_REQUIRED -> QleaRecoveryReason.BILATERAL_ANCHOR
+            asymStreak >= ASYMMETRIC_STREAK_REQUIRED -> QleaRecoveryReason.ASYMMETRIC_FLUSH
+            asymRtxStreak >= ASYMMETRIC_RTX_STREAK_REQUIRED -> QleaRecoveryReason.ASYMMETRIC_RETRANSMIT
+            else -> null
         }
         if (reason == null) return null
         if (recoveries >= MAX_RECOVERIES_PER_STREAM) return null

@@ -42,6 +42,7 @@ class ConnectionTile : TileService() {
     override fun onStartListening() {
         listening = true
         if (switching) return
+        activeTask?.cancel(true)
         activeTask = io.submit {
             val s = read()
             main.post { if (!switching && !destroyed) show(s) }
@@ -50,7 +51,14 @@ class ConnectionTile : TileService() {
 
     override fun onStopListening() {
         listening = false
-        cancelPending()
+        if (switching) {
+            // Keep an in-flight switchTransport() RPC running when the QS shade closes;
+            // only stop the status --watch stream so we do not hold a background process.
+            stopWatchProcessAsync(watchProcess)
+            watchProcess = null
+        } else {
+            cancelPending()
+        }
         super.onStopListening()
     }
 

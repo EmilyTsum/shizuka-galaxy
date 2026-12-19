@@ -18,7 +18,7 @@ object RootShell {
     private const val CLI = "S=/data/adb/modules/shizuka_galaxy/system/bin/shizuka; " +
         "[ -f \"\$S\" ] || S=/data/adb/modules_update/shizuka_galaxy/system/bin/shizuka; exec sh \"\$S\""
 
-    private const val TIMEOUT_SECONDS = 130L
+    private const val TIMEOUT_SECONDS = 310L
 
     /** Starts `shizuka <args>` as root. Arguments must be plain words. */
     fun start(vararg args: String): Process {

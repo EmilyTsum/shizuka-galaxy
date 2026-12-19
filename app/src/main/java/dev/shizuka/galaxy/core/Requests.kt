@@ -21,7 +21,7 @@ object Requests {
         if (lastSweepNs != 0L && nowNs - lastSweepNs < SWEEP_INTERVAL_NS) return
         lastSweepNs = nowNs
         val cutoffMs = System.currentTimeMillis() - STALE_RES_MS
-        DIR.listFiles { f -> f.isFile && f.name.endsWith(".res") }?.forEach { f ->
+        DIR.listFiles { f -> f.isFile && (f.name.endsWith(".res") || f.name.endsWith(".req")) }?.forEach { f ->
             if (f.lastModified() in 1L until cutoffMs) f.delete()
         }
     }

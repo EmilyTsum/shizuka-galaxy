@@ -63,7 +63,7 @@ class QleaProfile(
         val out = bytes.copyOf()
         val touched = HashSet<Int>()
         for (e in target.edits) {
-            require(e.offset >= 0 && e.offset + e.before.size <= bytes.size) {
+            require(e.offset >= 0 && e.offset <= bytes.size && e.before.size <= bytes.size - e.offset) {
                 "${target.path}: edit 0x${e.offset.toString(16)} out of bounds"
             }
             require(bytes.copyOfRange(e.offset, e.offset + e.before.size).contentEquals(e.before)) {

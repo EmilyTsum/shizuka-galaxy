@@ -15,7 +15,10 @@ object RootFiles {
         val pid = runCatching { Os.getpid() }.getOrDefault(0)
         val tmp = File(file.parentFile, ".${file.name}.$pid.${System.nanoTime()}.tmp")
         try {
-            tmp.writeText(text)
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
             Os.chown(tmp.path, 0, gid)
             Os.chmod(tmp.path, mode)
             if (label != null) setLabel(tmp, label)
@@ -27,7 +30,7 @@ object RootFiles {
     }
 
     fun ensureDir(dir: File, mode: Int, gid: Int = 0, label: String? = null) {
-        if (!dir.isDirectory && !dir.mkdirs()) throw java.io.IOException("mkdir failed: $dir")
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw java.io.IOException("mkdir failed: $dir")
         Os.chown(dir.path, 0, gid)
         Os.chmod(dir.path, mode)
         if (label != null) setLabel(dir, label)
@@ -55,7 +58,11 @@ object RootFiles {
             val p = ProcessBuilder("chcon", label, file.path).redirectErrorStream(true).start()
             runCatching { p.outputStream.close() }
             val out = p.inputStream.bufferedReader().use { it.readText().trim() }
-            val rc = p.waitFor()
+            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                throw java.io.IOException("chcon $label ${file.path} timed out")
+            }
+            val rc = p.exitValue()
             if (rc != 0) {
                 val detail = if (out.isNotEmpty()) ": $out" else ""
                 throw java.io.IOException("chcon $label ${file.path} failed (exit $rc)$detail")

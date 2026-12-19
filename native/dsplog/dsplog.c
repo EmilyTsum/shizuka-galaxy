@@ -556,13 +556,18 @@ int main(int argc, char **argv) {
     int file = openat(dir, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (file < 0) { perror("FARF stage"); return 68; }
     struct stat identity = {0};
-    int staged = !fstat(file, &identity) &&
+    int have_identity = !fstat(file, &identity);
+    int staged = have_identity &&
                  write_all(file, farf_config, sizeof(farf_config) - 1) == 0 &&
                  !fchown(file, AUDIO_UID, AUDIO_UID) && !fsync(file);
     close(file);
     if (!staged || watchdog(dir, daemon, stage, &identity, (int)seconds)) {
         fputs("FARF staging or cleanup watchdog failed\n", stderr);
-        unlink_owned(dir, stage, &identity);
+        if (have_identity) {
+            unlink_owned(dir, stage, &identity);
+        } else {
+            unlinkat(dir, stage, 0);
+        }
         return 68;
     }
 
@@ -657,6 +662,7 @@ int main(int argc, char **argv) {
                 break;
             }
             /* Real wraparound into [last, pos) while copying: resync and retry immediately. */
+            qlea_flush_tx(monotonic(), 1);
             last = next;
             decoder.used = 0;
             decoder.skip = 1;

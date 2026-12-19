@@ -295,6 +295,9 @@ object HelperMain {
             }
             if (bridge == null) {
                 resetQhsHciState()
+                switcher.observe(null, now)
+                pendingDecision = null
+                pendingModeOnlyRestart = false
                 lastCodec = null
                 lastLeDevice = null
                 guard.reset()
@@ -752,13 +755,22 @@ object HelperMain {
                 resetQhsHciState()
                 return res
             }
-            // QleaFeature.isLive() already sent 0xFC51 and Tag 248 for the new Bluetooth PID;
-            // keep its cache intact so the next tick does not duplicate HCI sends or cycle LE Audio.
-            lastQhsHciBtPid = Sys.bluetoothPid()
-            qhsCycledBtPid = null
-            qhsHciAttemptBtPid = lastQhsHciBtPid
-            qhsHciAttempts = 0
-            qhsHciNextRetryMs = 0L
+            // QleaFeature.isLive() attempted 0xFC51 and Tag 248 for the new Bluetooth PID;
+            // only mark synced when both succeeded so transient failures still retry on tick().
+            val newBtPid = Sys.bluetoothPid()
+            if (qleaFeature.isHciSynced(newBtPid, next.latency)) {
+                lastQhsHciBtPid = newBtPid
+                qhsCycledBtPid = null
+                qhsHciAttemptBtPid = newBtPid
+                qhsHciAttempts = 0
+                qhsHciNextRetryMs = 0L
+            } else {
+                lastQhsHciBtPid = null
+                qhsCycledBtPid = null
+                qhsHciAttemptBtPid = null
+                qhsHciAttempts = 0
+                qhsHciNextRetryMs = 0L
+            }
             return ok("QLEA priority set to ${next.priority.key} (Bluetooth restarted)")
                 .put("applied_now", true)
         }
@@ -786,7 +798,7 @@ object HelperMain {
             }
         }
         var applyError: String? = null
-        val applyDspConfig = {
+        val applyDspConfig: () -> Unit = {
             runCatching { qleaFeature.writeDspConfig(next.quality, next.latency) }
                 .onFailure { applyError = "could not write aptxble-config.cfg: ${it.message}" }
             if (applyError == null) {
@@ -795,9 +807,6 @@ object HelperMain {
             } else {
                 saveSettings(settings.withQlea(cur))
                 runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
-                if (latencyChanged) {
-                    adapter()?.let { a -> runCatching { qleaFeature.applyLatencyHci(a, cur.latency, force = true) } }
-                }
             }
         }
         val needsLiveRestart = effQualityChanged || latencyChanged
@@ -810,6 +819,9 @@ object HelperMain {
             false
         }
         if (applyError != null) {
+            if (latencyChanged) {
+                adapter()?.let { a -> runCatching { qleaFeature.applyLatencyHci(a, cur.latency, force = true) } }
+            }
             return fail(applyError!!)
         }
         val capNote = if (qualityCapped) " (effective ${effQuality.key} while latency is ${next.latency.key})" else ""

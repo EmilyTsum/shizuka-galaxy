@@ -310,12 +310,12 @@ class FeatureManager(
             try {
                 swapMount(t, c?.namespaces ?: sharedNamespaces(t), c?.payload, c?.payloadSha256)
                 onMounted()
+                for (oid in active) if (t in sharedTargetsOf(oid)) {
+                    val kept = record(oid).mounts.filter { it.target != t }
+                    records[oid] = record(oid).copy(mounts = kept + listOfNotNull(c?.mountsByFeature?.get(oid)))
+                }
             } catch (e: Exception) {
                 errors?.add("$t: ${e.message}") ?: throw e
-            }
-            for (oid in active) if (t in sharedTargetsOf(oid)) {
-                val kept = record(oid).mounts.filter { it.target != t }
-                records[oid] = record(oid).copy(mounts = kept + listOfNotNull(c?.mountsByFeature?.get(oid)))
             }
         }
     }
@@ -525,11 +525,12 @@ class FeatureManager(
         val mounts = exclusiveMounts + composed.values.mapNotNull { it?.mountsByFeature?.get(id) }
         // Other features whose shared files now carry this one's layer too.
         val coActive = activeBefore.filter { o -> sharedTargetsOf(o).any { it in sharedTargets } }
-        var mountedOrRestarted = false
+        var mountedAny = false
+        var restarted = false
         try {
-            if (!alreadyMounted) mountAll(exclusiveMounts) { mountedOrRestarted = true }
-            install(composed, activeAfter) { mountedOrRestarted = true }
-            mountedOrRestarted = true
+            if (!alreadyMounted) mountAll(exclusiveMounts) { mountedAny = true }
+            install(composed, activeAfter) { mountedAny = true }
+            restarted = true
             restart(listOf(spec), true)
             if (!spec.isLive(mounts)) throw IllegalStateException(NOT_LOADED)
             for (o in coActive) {
@@ -538,12 +539,15 @@ class FeatureManager(
             watchAll(spec)
         } catch (e: Exception) {
             unmountAll(exclusiveMounts)
+            val stillMounted = exclusiveMounts.filter { runCatching { isMountedPayload(it) }.getOrDefault(false) }
             resync(sharedTargets, activeBefore)
-            if (mountedOrRestarted) {
+            if (restarted) {
                 runCatching { restart(listOf(spec), false) }
                 runCatching { watchAll(spec) }
+            } else if (mountedAny) {
+                runCatching { Restarts.run(spec.restartPlan) {} }
             }
-            setOff(id, "failed to apply: ${e.message}")
+            setOff(id, "failed to apply: ${e.message}", stillMounted)
             save()
             log("${id.key}: failed to apply: ${e.message}")
             return fail("${id.key} could not be applied and was reverted: ${e.message}")
@@ -576,6 +580,26 @@ class FeatureManager(
         val sharedTargets = sharedTargetsOf(id)
         val oldExclusive = exclusive(id, r.mounts)
         val active = activeMountedIds()
+        val rollbackDir = File(PAYLOAD_DIR, "${id.key}.rollback")
+        rollbackDir.deleteRecursively()
+        val backedUp = mutableListOf<Pair<File, File>>()
+        for (m in oldExclusive) {
+            val src = File(m.payload)
+            if (src.isFile) {
+                rollbackDir.mkdirs()
+                val dst = File(rollbackDir, src.name)
+                runCatching { src.copyTo(dst, overwrite = true) }.onSuccess { backedUp += src to dst }
+            }
+        }
+        fun restoreExclusiveBackups() {
+            for ((orig, bak) in backedUp) {
+                runCatching {
+                    val label = runCatching { Sys.label(orig) }.getOrNull()
+                    bak.copyTo(orig, overwrite = true)
+                    if (label != null) RootFiles.setLabel(orig, label)
+                }
+            }
+        }
         val newExclusive: List<FeatureMount>
         val composed: Map<String, ComposedTarget?>
         try {
@@ -584,6 +608,8 @@ class FeatureManager(
             newExclusive = spec.rebuild(File(PAYLOAD_DIR, id.key), oldExclusive, plan)
             composed = compose(sharedTargets, active)
         } catch (e: Exception) {
+            restoreExclusiveBackups()
+            rollbackDir.deleteRecursively()
             runCatching { mountAll(oldExclusive) }
             return fail("${id.key} reconfigure failed: ${e.message}")
         }
@@ -598,6 +624,7 @@ class FeatureManager(
             watchAll(spec)
         } catch (e: Exception) {
             unmountAll(newExclusive.filter { n -> oldExclusive.none { it.target == n.target } })
+            restoreExclusiveBackups()
             for (m in oldExclusive) runCatching { swapMount(m.target, m.namespaces, m.payload, m.payloadSha256) }
             for ((fid, rec) in recordSnapshot) records[fid] = rec
             resync(sharedTargets, active)
@@ -606,6 +633,8 @@ class FeatureManager(
             save()
             log("${id.key}: reconfigure failed: ${e.message}")
             return fail("${id.key} reconfigure failed: ${e.message}")
+        } finally {
+            rollbackDir.deleteRecursively()
         }
         val newMounts = newExclusive + shared(id, record(id).mounts)
         val digest = FeatureRecord.digestOf(newMounts)
@@ -726,9 +755,10 @@ class FeatureManager(
                 applied += id.key
             } else {
                 unmountAll(built.getValue(id))
+                val stillMounted = built.getValue(id).filter { runCatching { isMountedPayload(it) }.getOrDefault(false) }
                 revert += spec
                 val why = restartError?.message ?: NOT_LOADED
-                setOff(id, "failed to apply: $why")
+                setOff(id, "failed to apply: $why", stillMounted)
                 failed += "${id.key} ($why)"
             }
         }

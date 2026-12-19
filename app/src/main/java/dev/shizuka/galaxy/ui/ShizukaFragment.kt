@@ -97,14 +97,21 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
             return
         }
         if (!highRefreshRate) {
+            val featuresKey = now.h?.optJSONObject("features")?.let { fs ->
+                fs.keys().asSequence().sorted().joinToString(",") { k ->
+                    val f = fs.optJSONObject(k)
+                    "$k:${f?.stringOrNull("phase")}:${f?.optBoolean("available")}:${f?.optBoolean("pending_apply")}:${f?.optLong("trial_remaining_s")}"
+                }
+            }
+            val ql = now.h?.optJSONObject("quality_lock")
             val key = "${now.running}|${now.address}|${now.streaming}|${now.qleaOn}|${now.lePriorityEnum}|${now.leQuality}|${now.leLatency}|" +
                 "${now.dev?.optInt("codec_type")}|${now.dev?.optInt("sample_rate_hz")}|" +
                 "${now.dev?.optInt("bits_per_sample")}|${now.dev?.optLong("codec_specific1")}|" +
                 "${now.linkState?.lossless}|${now.linkState?.level}|${now.linkError}|" +
-                "${now.h?.optJSONObject("quality_lock")?.stringOrNull("graph")}|" +
+                "${ql?.stringOrNull("graph")}|${ql?.stringOrNull("mode")}|${ql?.optInt("level")}|" +
                 "${now.codecSwitch?.stringOrNull("state")}|${now.codecSettling}|${now.recovering}|" +
                 "${now.transportSwitchState?.phase}|${now.h?.optBoolean("status_notification")}|" +
-                "${busy.size}|${busy.hashCode()}"
+                "$featuresKey|${busy.size}|${busy.hashCode()}"
             val t = SystemClock.elapsedRealtime()
             val elapsed = t - lastDrawMs
             if (key == lastDrawKey && elapsed < 500L) {

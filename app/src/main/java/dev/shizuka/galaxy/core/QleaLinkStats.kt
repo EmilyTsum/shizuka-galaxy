@@ -89,7 +89,9 @@ class QleaLinkStats {
         }
         if (!lastS.isNaN() && (time - lastS > STALE_GAP_RESET_S || time < lastS)) {
             for (e in ears) {
+                e.lastCount = null
                 e.counts.clear()
+                e.lastUnacked = null
                 e.unackedCounts.clear()
             }
             txChunks.clear()
@@ -166,8 +168,8 @@ class QleaLinkStats {
             }
         } else if (text.contains("WC LongPER")) {
             PER.find(text)?.let { m ->
-                ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
-                ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() }
+                ears[0].retransmitPct = m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                ears[1].retransmitPct = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
                 perS = time
             }
         }
@@ -204,8 +206,10 @@ class QleaLinkStats {
             e.rssiDbm = null
             e.retransmitPct = null
             e.lastCount = null
+            e.total = 0
             e.counts.clear()
             e.lastUnacked = null
+            e.unackedTotal = 0
             e.unackedCounts.clear()
         }
         rssiS = Double.NaN

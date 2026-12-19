@@ -333,6 +333,7 @@ internal object StatusHub {
                         start()
                     }
                     // Keep p.outputStream open so CliMain.watchStatus() stays alive until stopWatchNow() closes it.
+                    val startedMs = android.os.SystemClock.elapsedRealtime()
                     p.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             if (synchronized(watchLock) { watchGen != gen }) break
@@ -344,6 +345,12 @@ internal object StatusHub {
                         }
                     }
                     p.waitFor()
+                    val longLived = gotFrame && (android.os.SystemClock.elapsedRealtime() - startedMs >= 5_000L)
+                    if (longLived) {
+                        main.post {
+                            if (synchronized(watchLock) { watchGen == gen }) watchRetryDelayMs = POLL_MS
+                        }
+                    }
                 } catch (_: Throwable) {
                     // Handled below if still active.
                 } finally {
@@ -357,14 +364,10 @@ internal object StatusHub {
                     if (isCurrent) {
                         main.post {
                             if (synchronized(watchLock) { watchGen != gen }) return@post
-                            if (gotFrame) {
-                                watchRetryDelayMs = POLL_MS
-                            } else {
-                                publish(null)
-                            }
+                            if (!gotFrame) publish(null)
                             if (listeners.isNotEmpty()) {
                                 val delay = watchRetryDelayMs
-                                if (!gotFrame) watchRetryDelayMs = (watchRetryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
+                                watchRetryDelayMs = (watchRetryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
                                 main.postDelayed(retryWatch, delay)
                             }
                         }

@@ -80,10 +80,10 @@ class Elf64(val raw: ByteArray) {
         require(shstrndx in sections.indices) { "invalid section header string table index $shstrndx" }
         val strtab = sections[shstrndx]
         val nameOff = s.name.toLong() and 0xffffffffL
-        require(strtab.offset >= 0 && strtab.offset <= raw.size && nameOff < raw.size - strtab.offset) {
+        require(strtab.offset >= 0 && strtab.size >= 0 && strtab.offset <= raw.size && strtab.size <= raw.size - strtab.offset && nameOff < strtab.size) {
             "section name offset out of bounds"
         }
-        return cString(strtab.offset + nameOff)
+        return cString(strtab.offset + nameOff, (strtab.offset + strtab.size).toInt())
     }
 
     fun section(name: String): Shdr? = sections.firstOrNull { sectionName(it) == name }
@@ -96,11 +96,11 @@ class Elf64(val raw: ByteArray) {
         return raw.copyOfRange(s.offset.toInt(), (s.offset + s.size).toInt())
     }
 
-    fun cString(offset: Long): String {
-        require(offset >= 0 && offset < raw.size) { "string offset $offset out of bounds" }
+    fun cString(offset: Long, limit: Int = raw.size): String {
+        require(offset >= 0 && offset < limit && limit <= raw.size) { "string offset $offset out of bounds" }
         var end = offset.toInt()
-        while (end < raw.size && raw[end] != 0.toByte()) end++
-        require(end < raw.size) { "unterminated string at offset $offset" }
+        while (end < limit && raw[end] != 0.toByte()) end++
+        require(end < limit) { "unterminated string at offset $offset" }
         return String(raw, offset.toInt(), end - offset.toInt(), Charsets.US_ASCII)
     }
 
@@ -110,12 +110,15 @@ class Elf64(val raw: ByteArray) {
             "symbol table out of bounds"
         }
         val strtab = sections[table.link]
-        require(strtab.offset >= 0 && strtab.offset <= raw.size) { "symbol string table out of bounds" }
+        require(strtab.offset >= 0 && strtab.size >= 0 && strtab.offset <= raw.size && strtab.size <= raw.size - strtab.offset) {
+            "symbol string table out of bounds"
+        }
+        val strEnd = (strtab.offset + strtab.size).toInt()
         return (0 until (table.size / SYM_SIZE).toInt()).map { i ->
             val o = (table.offset + i.toLong() * SYM_SIZE).toInt()
             val nameOff = u32(o)
-            require(nameOff < raw.size - strtab.offset) { "symbol name offset out of bounds" }
-            Symbol(cString(strtab.offset + nameOff), u64(o + 8), u16(o + 6), u64(o + 16), raw[o + 4].toInt() and 0xff)
+            require(nameOff < strtab.size) { "symbol name offset out of bounds" }
+            Symbol(cString(strtab.offset + nameOff, strEnd), u64(o + 8), u16(o + 6), u64(o + 16), raw[o + 4].toInt() and 0xff)
         }
     }
 

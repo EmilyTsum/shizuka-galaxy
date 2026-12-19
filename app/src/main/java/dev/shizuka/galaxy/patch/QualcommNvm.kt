@@ -58,6 +58,9 @@ object QualcommNvm {
     fun mergeBoard(stock: ByteArray, reference: ByteArray, source: ByteArray): ByteArray {
         val src = entries(source)
         val stockList = entries(stock)
+        if (stock[0] != reference[0]) {
+            throw PatchException("NVM type mismatch (stock=${stock[0].toInt() and 0xff}, ref=${reference[0].toInt() and 0xff})")
+        }
         // A tag may repeat, so compare every entry carrying it.
         val own = stockList.groupBy { it.tag }
         val ref = entries(reference).groupBy { it.tag }

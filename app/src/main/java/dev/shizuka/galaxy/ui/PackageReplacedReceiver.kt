@@ -18,7 +18,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         Thread({
             try {
                 runCatching {
-                    val features = RootShell.shizukaJson("status", timeoutSeconds = 6L)
+                    val features = RootShell.shizukaJson("status", timeoutSeconds = 4L)
                         .optJSONObject("helper_status")
                         ?.optJSONObject("features")
                         ?: return@runCatching

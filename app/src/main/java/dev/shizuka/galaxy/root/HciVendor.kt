@@ -104,12 +104,15 @@ object HciVendor {
 
     @Synchronized
     fun unregister() {
-        val adapter = registered
-        registered = null
-        registeredBtPid = null
-        if (adapter == null) return
-        runCatching {
+        val adapter = registered ?: return
+        val btPid = Sys.bluetoothPid()
+        val ok = runCatching {
             invoke { unregisterMethod.invoke(adapter, callback) }
+            true
+        }.getOrDefault(false)
+        if (ok || !adapter.isEnabled || (btPid != null && btPid != registeredBtPid)) {
+            registered = null
+            registeredBtPid = null
         }
     }
 

@@ -248,6 +248,7 @@ developer:
         var lastModuleCheckNs = System.nanoTime() - intervalNs
         var lastIno = -1L
         var lastLine: String? = null
+        var parseErrors = 0
         var mod = ModuleStatus.read()
         val path = HelperMain.STATUS_FILE.path
         while (!stopped.get()) {
@@ -267,9 +268,10 @@ developer:
             val ino = runCatching { Os.stat(path).st_ino }.getOrDefault(0L)
             if (ino != lastIno || moduleTick || lastLine == null) {
                 val parsedHelper = runCatching { JSONObject(HelperMain.STATUS_FILE.readText()).toString() }.getOrNull()
-                if (parsedHelper == null && lastLine != null && HelperMain.STATUS_FILE.isFile) {
+                if (parsedHelper == null && lastLine != null && HelperMain.STATUS_FILE.isFile && ++parseErrors < 10) {
                     // Transient read/parse race during atomic swap; retry on the next tick.
                 } else {
+                    parseErrors = 0
                     lastIno = ino
                     val rawHelper = parsedHelper ?: "null"
                     val modJson = mod.toJson().toString()
@@ -454,7 +456,7 @@ developer:
     } catch (e: Exception) {
         val msg = "failed to load settings: ${e.message ?: e.javaClass.simpleName}"
         System.err.println("shizuka: $msg")
-        if (json) println(JSONObject().put("ok", false).put("error", msg).toString())
+        if (json) println(JSONObject().put("ok", false).put("message", msg).toString())
         null
     }
 
@@ -670,6 +672,7 @@ developer:
                     if (rssi != null) 0 else 1
                 } finally {
                     reader.close()
+                    bridge.close()
                 }
             }
             cmd == "patch-gsl" && args.size == 5 -> patchGsl(args.drop(1))

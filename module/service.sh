@@ -73,7 +73,14 @@ fi
 # Unexpected crashes are also retried up to 3 times within a 5-minute window.
 (
   hp=""
-  trap 'if [ -n "$hp" ]; then kill "$hp" 2>/dev/null || true; fi; rm -f "$STATE/helper.pid" "$STATE/service.pid"; exit 143' TERM INT
+  sp=""
+  trap 'if [ -n "$sp" ]; then kill "$sp" 2>/dev/null || true; fi; if [ -n "$hp" ]; then kill "$hp" 2>/dev/null || true; fi; rm -f "$STATE/helper.pid" "$STATE/service.pid"; exit 143' TERM INT
+  sleep_int() {
+    sleep "$1" &
+    sp=$!
+    wait "$sp" 2>/dev/null || true
+    sp=""
+  }
   crash_count=0
   window_start=0
   while :; do
@@ -88,8 +95,8 @@ fi
       crash_count=0
       log "system_server restarted; starting the helper again"
       # Let the new system_server come up before connecting to it again.
-      sleep 20
-      until nsenter -t 1 -m -- pm path android >/dev/null 2>&1; do sleep 2; done
+      sleep_int 20
+      until nsenter -t 1 -m -- pm path android >/dev/null 2>&1; do sleep_int 2; done
       continue
     fi
     case "$code" in
@@ -110,7 +117,7 @@ fi
       break
     fi
     log "helper exited ($code); restarting ($crash_count/3) in 5s"
-    sleep 5
+    sleep_int 5
   done
 ) </dev/null &
 echo $! >"$STATE/service.pid.tmp" && mv -f "$STATE/service.pid.tmp" "$STATE/service.pid"

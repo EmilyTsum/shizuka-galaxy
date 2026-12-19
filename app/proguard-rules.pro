@@ -14,10 +14,7 @@
 }
 
 # Looked up by name via Intent extras in SubActivity.
--keepclassmembers enum dev.shizuka.galaxy.ui.Screen {
-    public static **[] values();
-    public static ** valueOf(java.lang.String);
-}
+-keep enum dev.shizuka.galaxy.ui.Screen { *; }
 
 # On-device Bluetooth.apk patching (smali / baksmali / dexlib2 / ANTLR runtime).
 -keep class com.android.tools.smali.** { *; }

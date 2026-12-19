@@ -197,7 +197,7 @@ class LinkObserver(
                 }
             }
         } finally {
-            if (rssiThread === Thread.currentThread()) runCatching { reader.close() }
+            runCatching { reader.close() }
         }
     }
 
@@ -305,7 +305,7 @@ class LinkObserver(
         val newPid = Sys.restartService(DAEMON, 10_000)
         val end = System.currentTimeMillis() + 3000
         while (System.currentTimeMillis() < end && !watches(newPid, inode)) Thread.sleep(200)
-        return true
+        return watches(newPid, inode)
     }
 
     private fun watches(pid: Int, inode: Long): Boolean {

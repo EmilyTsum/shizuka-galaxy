@@ -120,8 +120,9 @@ object BtaoQleaPatcher {
         if (rx.vaddr + newSz > pageEnd || rx.vaddr + newSz > nextVa || rx.offset + newSz > nextOff || rx.offset + newSz > stock.size) {
             throw PatchException("RX page slack too small for QLEA hook stub")
         }
-        for (i in 0 until STUB_BYTES) {
-            if (stock[caveFileOff + i] != 0.toByte()) {
+        val slackEnd = (rx.offset + newSz).toInt()
+        for (off in caveFileOff until slackEnd) {
+            if (stock[off] != 0.toByte()) {
                 throw PatchException("RX code cave at 0x${caveVa.toString(16)} is not zero-filled")
             }
         }
@@ -217,17 +218,19 @@ object BtaoQleaPatcher {
             0x0f, 0xff.toByte(), 0x0a, 0x00, 0x0b, 0x11, 0x00, 0x02,
             0x28, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         )
+        val tagBytes = "QLEA_PROTO\u0000".toByteArray(Charsets.US_ASCII)
+        val fmtBytes = "btaudio_offload_if: QLEA V2 active! fmt=0x30000000 sr=%u oct=%u fd=%u bits=%u\u0000".toByteArray(Charsets.US_ASCII)
+        if (cur + vsBytes.size + tagBytes.size + fmtBytes.size > s.caveVa + STUB_BYTES) {
+            throw PatchException("QLEA btao stub overflow")
+        }
         System.arraycopy(vsBytes, 0, out, (rx.offset + (vsVa - rx.vaddr)).toInt(), vsBytes.size)
         cur += vsBytes.size
 
         val tagVa = cur
-        val tagBytes = "QLEA_PROTO\u0000".toByteArray(Charsets.US_ASCII)
         System.arraycopy(tagBytes, 0, out, (rx.offset + (tagVa - rx.vaddr)).toInt(), tagBytes.size)
         cur += tagBytes.size
 
         val fmtVa = cur
-        val fmtBytes = "btaudio_offload_if: QLEA V2 active! fmt=0x30000000 sr=%u oct=%u fd=%u bits=%u\u0000".toByteArray(Charsets.US_ASCII)
-        require(cur + fmtBytes.size <= s.caveVa + STUB_BYTES) { "QLEA btao stub overflow" }
         System.arraycopy(fmtBytes, 0, out, (rx.offset + (fmtVa - rx.vaddr)).toInt(), fmtBytes.size)
 
         w.putInt(adrVsOff, adrInsn(9, adrVsPc, vsVa).toInt())
@@ -310,15 +313,25 @@ object BtaoQleaPatcher {
         if ((insn and 0xfc000000L) == 0x14000000L) pc + signExtend(insn and 0x3ffffffL, 26) * 4 else null
     private fun signExtend(v: Long, bits: Int): Long = (v shl (64 - bits)) shr (64 - bits)
 
-    private fun ldrWSp(rt: Int, off: Int): Long = 0xb94003e0L or (((off / 4).toLong() and 0xfffL) shl 10) or rt.toLong()
-    private fun ldrWImm(rt: Int, rn: Int, off: Int): Long =
-        0xb9400000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
-    private fun strWImm(rt: Int, rn: Int, off: Int): Long =
-        0xb9000000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
+    private fun ldrWSp(rt: Int, off: Int): Long {
+        require(off in 0..0x3ffc && off % 4 == 0) { "ldrWSp offset out of range: $off" }
+        return 0xb94003e0L or (((off / 4).toLong() and 0xfffL) shl 10) or rt.toLong()
+    }
+    private fun ldrWImm(rt: Int, rn: Int, off: Int): Long {
+        require(off in 0..0x3ffc && off % 4 == 0) { "ldrWImm offset out of range: $off" }
+        return 0xb9400000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
+    }
+    private fun strWImm(rt: Int, rn: Int, off: Int): Long {
+        require(off in 0..0x3ffc && off % 4 == 0) { "strWImm offset out of range: $off" }
+        return 0xb9000000L or (((off / 4).toLong() and 0xfffL) shl 10) or (rn.toLong() shl 5) or rt.toLong()
+    }
     private fun movzW(rd: Int, imm16: Int): Long = 0x52800000L or ((imm16.toLong() and 0xffffL) shl 5) or rd.toLong()
     private fun movzWShift16(rd: Int, imm16: Int): Long = 0x52a00000L or ((imm16.toLong() and 0xffffL) shl 5) or rd.toLong()
     private fun cmpW(rn: Int, rm: Int): Long = 0x6b00001fL or (rm.toLong() shl 16) or (rn.toLong() shl 5)
-    private fun bCond(cond: Int, byteOff: Int): Long = 0x54000000L or (((byteOff / 4).toLong() and 0x7ffffL) shl 5) or cond.toLong()
+    private fun bCond(cond: Int, byteOff: Int): Long {
+        require(byteOff % 4 == 0 && byteOff >= -(1 shl 20) && byteOff < (1 shl 20)) { "bCond offset out of range: $byteOff" }
+        return 0x54000000L or (((byteOff / 4).toLong() and 0x7ffffL) shl 5) or cond.toLong()
+    }
     private fun bInsn(from: Long, to: Long): Long {
         val d = to - from
         require(d % 4 == 0L && d >= -(1L shl 27) && d < (1L shl 27)) { "branch out of range" }

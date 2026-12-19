@@ -173,6 +173,7 @@ object ApkRewriter {
         }
         val cdOffset = out.size()
         val cd = central.toByteArray()
+        require(list.size < 0xffff) { "APK has too many ZIP32 entries (${list.size})" }
         out.write(cd)
         val end = buf(ByteArray(22))
         end.putInt(END).putShort(0).putShort(0).putShort(list.size.toShort()).putShort(list.size.toShort())

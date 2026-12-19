@@ -51,6 +51,7 @@ object StreamRestart {
         val hold = holdMs ?: if (key == LE_AUDIO) LE_AUDIO_HOLD_MS else A2DP_HOLD_MS
         var suspended = Int.MIN_VALUE
         var resumed = Int.MIN_VALUE
+        var primaryErr: Throwable? = null
         try {
             suspended = set("$key=true")
             if (whileSuspended != null) {
@@ -62,6 +63,9 @@ object StreamRestart {
             } else {
                 Thread.sleep(hold)
             }
+        } catch (t: Throwable) {
+            primaryErr = t
+            throw t
         } finally {
             var lastErr: Throwable? = null
             for (attempt in 0 until 3) {
@@ -74,7 +78,9 @@ object StreamRestart {
                     if (attempt < 2) runCatching { Thread.sleep(150) }
                 }
             }
-            if (lastErr != null) throw lastErr
+            if (lastErr != null) {
+                if (primaryErr != null) primaryErr.addSuppressed(lastErr) else throw lastErr
+            }
         }
         return suspended to resumed
     }

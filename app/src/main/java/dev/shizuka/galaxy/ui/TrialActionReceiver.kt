@@ -19,7 +19,7 @@ class TrialActionReceiver : BroadcastReceiver() {
             // the request before Android reclaims the process; the helper posts the result.
             runBounded(
                 goAsync(),
-                onStartFailure = { TrialReceiver().showApplyResult(app, false, it.message ?: it.toString()) },
+                onFailure = { TrialReceiver().showApplyResult(app, false, it.message ?: it.toString()) },
                 "apply",
             )
             return
@@ -35,24 +35,36 @@ class TrialActionReceiver : BroadcastReceiver() {
         // so `su` starts cleanly without risking the 10 s broadcast timeout.
         runBounded(
             goAsync(),
-            onStartFailure = { TrialReceiver().showTrialError(app, feature, it.message ?: it.toString()) },
+            onFailure = { TrialReceiver().showTrialError(app, feature, it.message ?: it.toString()) },
             "trial", op, feature,
         )
     }
 
-    private fun runBounded(pending: PendingResult, onStartFailure: ((Throwable) -> Unit)?, vararg args: String) {
+    private fun runBounded(pending: PendingResult, onFailure: ((Throwable) -> Unit)?, vararg args: String) {
         Thread({
             try {
                 val proc = try {
                     RootShell.start(*args)
                 } catch (t: Throwable) {
-                    onStartFailure?.invoke(t)
+                    onFailure?.invoke(t)
                     return@Thread
                 }
                 runCatching { proc.outputStream.close() }
-                drainAsync(proc.inputStream, "trial-action-out")
-                drainAsync(proc.errorStream, "trial-action-err")
-                runCatching { proc.waitFor(WAIT_SECONDS, TimeUnit.SECONDS) }
+                val outBuf = StringBuilder()
+                val errBuf = StringBuilder()
+                val tOut = drainAsync(proc.inputStream, "trial-action-out", outBuf)
+                val tErr = drainAsync(proc.errorStream, "trial-action-err", errBuf)
+                val exited = runCatching { proc.waitFor(WAIT_SECONDS, TimeUnit.SECONDS) }.getOrDefault(false)
+                if (exited) {
+                    runCatching { tOut.join(300) }
+                    runCatching { tErr.join(300) }
+                    val rc = runCatching { proc.exitValue() }.getOrDefault(0)
+                    if (rc != 0) {
+                        val detail = errBuf.toString().trim().ifEmpty { outBuf.toString().trim() }
+                            .ifEmpty { "shizuka exited $rc" }
+                        onFailure?.invoke(java.io.IOException(detail))
+                    }
+                }
             } finally {
                 pending.finish()
             }
@@ -62,21 +74,26 @@ class TrialActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun drainAsync(stream: InputStream, name: String) {
+    private fun drainAsync(stream: InputStream, name: String, sink: StringBuilder): Thread =
         Thread({
             runCatching {
                 stream.use { s ->
                     val buf = ByteArray(4096)
-                    while (s.read(buf) != -1) Unit
+                    while (true) {
+                        val n = s.read(buf)
+                        if (n == -1) break
+                        if (sink.length < 4096) {
+                            sink.append(String(buf, 0, n, Charsets.UTF_8))
+                        }
+                    }
                 }
             }
         }, name).apply {
             isDaemon = true
             start()
         }
-    }
 
     companion object {
-        private const val WAIT_SECONDS = 3L
+        private const val WAIT_SECONDS = 7L
     }
 }

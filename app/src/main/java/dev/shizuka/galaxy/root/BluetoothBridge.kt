@@ -41,11 +41,16 @@ class BluetoothBridge private constructor(
     private val pendingTransportRunnables = mutableListOf<Runnable>()
     private val transportGeneration = AtomicLong(0L)
     @Volatile private var pendingHeadsetPolicy: PendingHeadsetPolicy? = null
+    @Volatile private var closed = false
     private val a2dp: BluetoothProfile? get() = proxies[BluetoothProfile.A2DP]
     private val leAudio: BluetoothProfile? get() = proxies[PROFILE_LE_AUDIO]
 
     private val listener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            if (closed) {
+                runCatching { adapter.closeProfileProxy(profile, proxy) }
+                return
+            }
             bindRequestedAt.remove(profile)
             val prev = proxies.put(profile, proxy)
             if (prev != null && prev !== proxy) {
@@ -245,7 +250,10 @@ class BluetoothBridge private constructor(
                 log("transport: profile $profId setConnectionPolicy(${device.address}, $pol) failed: ${it.message}")
             }
         }
-        if (updated == 0) throw IllegalStateException("Bluetooth profile proxies rejected policy update")
+        if (updated == 0) {
+            pendingHeadsetPolicy = null
+            throw IllegalStateException("Bluetooth profile proxies rejected policy update")
+        }
         // Disconnect old transport first, then connect preferred transport asynchronously.
         if (preferLeAudio) {
             invokeProfileAction(BluetoothProfile.A2DP, "disconnect", device)
@@ -397,6 +405,7 @@ class BluetoothBridge private constructor(
     }
 
     fun close() {
+        closed = true
         cancelPendingTransport()
         for ((id, p) in proxies.toMap()) {
             runCatching { adapter.closeProfileProxy(id, p) }
@@ -469,16 +478,25 @@ class BluetoothBridge private constructor(
         private val SAMPLE_RATES = mapOf(0x1 to 44100, 0x2 to 48000, 0x4 to 88200, 0x8 to 96000, 0x10 to 176400, 0x20 to 192000)
         private val BITS = mapOf(0x1 to 16, 0x2 to 24, 0x4 to 32)
 
-        /** The process-wide system context; ActivityThread.systemMain may run only once. */
-        private val systemContext: Context by lazy {
-            val manager = Class.forName("android.os.BluetoothServiceManager")
-            Class.forName("android.bluetooth.BluetoothFrameworkInitializer")
-                .getMethod("setBluetoothServiceManager", manager)
-                .invoke(null, manager.getConstructor().newInstance())
-            val activityThread = Class.forName("android.app.ActivityThread")
-            val thread = activityThread.getMethod("systemMain").invoke(null)
-            activityThread.getMethod("getSystemContext").invoke(thread) as Context
-        }
+        private var btFrameworkInitialized = false
+        private var activityThreadInstance: Any? = null
+
+        /** The process-wide system context; each one-shot framework init runs at most once. */
+        private val systemContext: Context
+            @Synchronized get() {
+                if (!btFrameworkInitialized) {
+                    val manager = Class.forName("android.os.BluetoothServiceManager")
+                    Class.forName("android.bluetooth.BluetoothFrameworkInitializer")
+                        .getMethod("setBluetoothServiceManager", manager)
+                        .invoke(null, manager.getConstructor().newInstance())
+                    btFrameworkInitialized = true
+                }
+                val activityThread = Class.forName("android.app.ActivityThread")
+                val thread = activityThreadInstance ?: activityThread.getMethod("systemMain").invoke(null).also {
+                    activityThreadInstance = it
+                }
+                return activityThread.getMethod("getSystemContext").invoke(thread) as Context
+            }
 
         /** Needs Looper.prepareMainLooper() first. Can be retried (early in boot the package manager may be missing). */
         fun connect(log: (String) -> Unit = {}): BluetoothBridge {

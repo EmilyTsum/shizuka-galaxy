@@ -319,6 +319,10 @@ class QleaFeature(
         lastLatencyApplied = null
     }
 
+    /** True when both 0xFC51 QHS enable and Tag 248 latency override succeeded for [btPid]. */
+    fun isHciSynced(btPid: Int?, latency: QleaLatency): Boolean =
+        btPid != null && lastQhsSentBtPid == btPid && lastLatencyBtPid == btPid && lastLatencyApplied == latency
+
     override fun isLive(mounts: List<FeatureMount>): Boolean {
         val hal = Sys.servicePid(halService) ?: return false
         val end = System.currentTimeMillis() + 20_000
@@ -339,12 +343,18 @@ class QleaFeature(
         }
         for (m in mounts) {
             val pid = if (FeatureMount.ZYGOTE in m.namespaces) bt else hal
-            if (Sys.sha256(Sys.view(pid, m.target)) != m.payloadSha256) return false
+            if (Sys.sha256(Sys.view(pid, m.target)) != m.payloadSha256) {
+                resetQhsHciCache()
+                return false
+            }
         }
         val mappedOk = mounts.filter { it.target.endsWith(".so") }.all { m ->
             Sys.mapsFile(if (FeatureMount.ZYGOTE in m.namespaces) bt else hal, m.target, File(m.payload))
         }
-        if (!mappedOk) return false
+        if (!mappedOk) {
+            resetQhsHciCache()
+            return false
+        }
         if (lastQhsSentBtPid != bt) {
             adapter()?.let { a ->
                 runCatching { sendQhsEnableHci(a, btPid = bt) }

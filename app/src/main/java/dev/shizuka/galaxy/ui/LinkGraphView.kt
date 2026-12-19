@@ -113,7 +113,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         var minVal = Double.POSITIVE_INFINITY
         var maxVal = Double.NEGATIVE_INFINITY
         for (i in values.indices) {
-            val v = values[i]?.toDouble() ?: continue
+            val v = values[i]?.toDouble()?.takeIf { it.isFinite() } ?: continue
             hasAny = true
             hasValue = true
             if (v < minVal) minVal = v
@@ -121,7 +121,7 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         }
         if (dashed != null) {
             for (i in dashed.indices) {
-                val v = dashed[i]?.toDouble() ?: continue
+                val v = dashed[i]?.toDouble()?.takeIf { it.isFinite() } ?: continue
                 hasAny = true
                 if (v < minVal) minVal = v
                 if (v > maxVal) maxVal = v
@@ -174,7 +174,8 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
         var lastY = 0f
         for (i in slice.indices) {
             val num = slice[i]
-            if (num == null) {
+            val v = num?.toDouble()?.takeIf { it.isFinite() }
+            if (v == null) {
                 if (fill != null && segmentLen >= 2) {
                     fillPath.lineTo(lastX, chartBottom)
                     fillPath.lineTo(segStartX, chartBottom)
@@ -185,7 +186,6 @@ class LinkGraphView @JvmOverloads constructor(context: Context, attrs: Attribute
                 segmentLen = 0
                 continue
             }
-            val v = num.toDouble()
             val x = left + plotW * (offset + i) / denom
             val y = (chartBottom - chartSpan * ((v - lo) / valSpan)).toFloat()
             if (open) {

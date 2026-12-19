@@ -19,6 +19,10 @@ if [ "$ok" -eq 1 ]; then
   echo "Shizuka app opened"
 else
   [ -n "$out" ] && echo "$out"
-  echo "Shizuka app is not installed. Run: shizuka status"
-  "$MODDIR/system/bin/shizuka" status
+  if nsenter -t 1 -m -- pm path dev.shizuka.galaxy >/dev/null 2>&1; then
+    echo "Could not open Shizuka app. Status:"
+  else
+    echo "Shizuka app is not installed. Run: shizuka status"
+  fi
+  nsenter -t 1 -m -- "$MODDIR/system/bin/shizuka" status
 fi
