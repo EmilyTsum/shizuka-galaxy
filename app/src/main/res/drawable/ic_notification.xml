@@ -6,7 +6,7 @@
     android:viewportWidth="66"
     android:viewportHeight="66">
     <group android:translateX="-21" android:translateY="-15">
-    <!-- A drop falling onto still water: 静か, and a sound fading out. -->
+    <!-- A drop falling onto still water: Shizuka, and a sound fading out. -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M54,26.5C54,26.5 47,36.5 47,41.8A7,7 0,0 0,61 41.8C61,36.5 54,26.5 54,26.5Z" />

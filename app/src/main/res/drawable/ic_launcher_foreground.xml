@@ -4,7 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 静か (Shizuka): pure acoustic droplet suspended above concentric lossless soundwave arcs. -->
+    <!-- Shizuka: pure acoustic droplet suspended above concentric lossless soundwave arcs. -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M54,30C54,30 45,40.5 45,46.2A9,9 0,0 0,63 46.2C63,40.5 54,30 54,30Z" />

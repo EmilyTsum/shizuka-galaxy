@@ -1,21 +1,21 @@
 # profiles
 
-機種（とファームウェア）ごとのパッチ定義。モジュール ZIP の `profiles/` にそのまま入り、ヘルパーが端末上で純正ファイルにパッチを当てます。ベンダーのバイナリそのものは入れません。
+Per-device (and per-firmware) patch definitions. These files are packaged under `profiles/` in the module ZIP and used by the helper to patch stock files on the device. Vendor binaries are never included.
 
-`<機種 ID>/` に、機能ごとに次のファイルを置きます。`device.json` の `match` が端末のプロパティと一致したフォルダが使われます。
+Place each feature's JSON definition inside `<profile-id>/`. A folder is selected when `match` in `device.json` matches the device's system properties.
 
-| ファイル | 使う機能 | 中身 |
+| File | Feature | Contents |
 |---|---|---|
-| `device.json` | 全体 | 端末の一致条件、オーディオ HAL のサービス名、コーデック ID、エンコーダ INIT のレート値 |
-| `gsl-quality-lock.json` | 品質固定 | `libar-gsl.so` のビルドごとの sha と PLT フック位置（`native/qlock`） |
-| `aptx.json` | aptX Adaptive | フック位置・純正バイト・追加するペイロード（`native/aptx`）、設定するプロパティ |
-| `bluetooth-apk.json` | aptX Adaptive | `Bluetooth.apk` の smali の置換（`aptx.json` から参照） |
-| `qhs.json` | QHS | コントローラの NVM ファイルのバイト置換 |
-| `controller-fw.json` | コントローラのファームウェア | 差し替えるファームウェアの取り込み元（端末上でユーザーが用意）と検証用 sha |
-| `qlea.json` | aptX Adaptive LE | `btaudio_offload_if.so`・`libbluetooth_jni.so` の置換（`native/qlea`）と XML の 1 行修正 |
+| `device.json` | All | Device match rules, audio HAL service name, codec IDs, encoder INIT rate codes |
+| `gsl-quality-lock.json` | Quality lock | Verified `libar-gsl.so` SHA-256 digests and PLT hook offsets (`native/qlock`) |
+| `aptx.json` | aptX Adaptive | Hook sites, stock bytes, payload references (`native/aptx`), and managed properties |
+| `bluetooth-apk.json` | aptX Adaptive | `Bluetooth.apk` smali edits (referenced by `aptx.json`) |
+| `qhs.json` | QHS | Controller NVM byte replacements |
+| `controller-fw.json` | Controller firmware | User-supplied firmware source metadata and verification SHA-256 hashes |
+| `qlea.json` | aptX Adaptive LE | `btaudio_offload_if.so` / `libbluetooth_jni.so` edits (`native/qlea`) and XML fix |
 
-どの置換も純正の sha（またはバイトパターンの一意一致）を確かめてから当て、結果の sha が記録どおりかを確かめます。
+Every replacement verifies the stock hash (or unique byte-pattern match) before patching and checks the resulting SHA-256 digest.
 
-現在の検証済み機種: `samsung-sm-s931z-dzif`（Galaxy S25 SM-S931Z、S931ZSCU1DZIF）。
+Currently verified profile: `samsung-sm-s931z-dzif` (Galaxy S25 `SM-S931Z`, `S931ZSCU1DZIF`).
 
-これ以外の Snapdragon 版 Samsung Galaxy では自動で `samsung-qcom-generic` にフォールバックし、各機能の動的解析（`AptxPort` / `GslAnalyzer` / `BtaoQleaPatcher` / `QleaJniPatcher` / `QualcommBtSoc`）で移植を試みます。他機種の事前診断（`shizuka dev probe`）や専用プロファイルの追加手順は [docs/adding-a-device.md](../docs/adding-a-device.md) を参照してください。
+Other Snapdragon Samsung Galaxy models automatically fall back to `samsung-qcom-generic` and port patches dynamically (`AptxPort`, `GslAnalyzer`, `BtaoQleaPatcher`, `QleaJniPatcher`, `QualcommBtSoc`). See [docs/adding-a-device.md](../docs/adding-a-device.md) for `shizuka dev probe` and instructions for adding a dedicated profile.
