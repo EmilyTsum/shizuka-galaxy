@@ -33,6 +33,7 @@ data class AptxProfile(
     val targets: List<AppendTarget>,
     val apk: ApkTarget,
     val properties: List<ManagedProperty>,
+    val halKind: String? = null,
 ) {
     companion object {
         private fun hex(s: String): Long = java.lang.Long.decode(s)
@@ -97,7 +98,14 @@ data class AptxProfile(
             val all = targets.map { it.path } + apk.path
             require(all.toSet().size == all.size) { "duplicate target path" }
             require((targets.flatMap { it.namespaces } + apk.namespaces).all { it == "init" || it == "zygote" }) { "unknown namespace" }
-            return AptxProfile(j.getString("backend"), hex(j.getString("metadata_va")), targets, apk, props)
+            return AptxProfile(
+                backend = j.getString("backend"),
+                metadataVa = hex(j.getString("metadata_va")),
+                targets = targets,
+                apk = apk,
+                properties = props,
+                halKind = optNullableString(j, "hal_kind"),
+            )
         }
     }
 }

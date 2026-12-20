@@ -44,9 +44,32 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     private val propsFile = File(Paths.STATE_DIR, "aptx-properties.json")
 
     private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
+    @Volatile private var cachedHal: BtAudioHal.ProbeResult? = null
+
+    private fun detectedHal(): BtAudioHal.ProbeResult {
+        cachedHal?.takeIf { it.kind != BtAudioHal.Kind.UNKNOWN }?.let { return it }
+        return BtAudioHal.detect().also { cachedHal = it }
+    }
+
+    private fun halCompatibilityError(a: AptxProfile): String? {
+        val detected = detectedHal()
+        val expected = BtAudioHal.kindOfProfile(a.halKind, a.targets.firstOrNull { it.key == "hal" }?.path)
+        return when {
+            detected.kind == BtAudioHal.Kind.BOTH ->
+                "both Samsung SEH and AOSP Bluetooth audio HAL services are registered; refusing to guess"
+            detected.kind == BtAudioHal.Kind.AOSP && expected == BtAudioHal.Kind.SEH ->
+                "device uses AOSP Bluetooth audio HAL (${BtAudioHal.AOSP_LIB}); this build only includes a Samsung SEH aptX payload"
+            detected.kind == BtAudioHal.Kind.SEH && expected == BtAudioHal.Kind.AOSP ->
+                "device uses Samsung SEH Bluetooth audio HAL (${BtAudioHal.SEH_LIB}); this build targets AOSP HAL"
+            else -> null
+        }
+    }
 
     /** This device's path of [t]: libbluetooth_jni.so is in com.android.bt or com.android.btservices. */
-    private fun pathOf(t: AppendTarget): String = Sys.resolveBtApexPath(t.path)
+    private fun pathOf(t: AppendTarget): String = when {
+        t.key == "hal" && aptx?.halKind?.equals("aosp", ignoreCase = true) == true -> BtAudioHal.AOSP_LIB
+        else -> Sys.resolveBtApexPath(t.path)
+    }
 
     private val jniPath: String? get() = jniTarget?.let(::pathOf)
 
@@ -143,6 +166,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     override fun unsupportedReason(): String? {
         val a = aptx ?: return if (aptxFile.isFile) "native/aptx.json is unreadable" else "no aptX patch for this device"
+        halCompatibilityError(a)?.let { return it }
         for (t in a.targets) {
             if (!File(moduleDir, "native/${t.payload}").isFile) return "native/${t.payload} is missing from the module"
         }
@@ -168,6 +192,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     override fun build(outDir: File): List<FeatureMount> {
         val a = aptx ?: throw Unsupported("no aptX patch for this device")
+        halCompatibilityError(a)?.let { throw Unsupported(it) }
         val zygote = Sys.zygotePid() ?: throw Unsupported("zygote64 is not running")
         val mounts = mutableListOf<FeatureMount>()
         fun stock(path: String, namespaces: List<String>): ByteArray {
