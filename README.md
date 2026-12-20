@@ -2,7 +2,7 @@
 
 A root module and companion app for Snapdragon Galaxy devices that enables aptX Adaptive / Lossless (A2DP) and aptX Adaptive LE (LE Audio), with per-earbud encoder quality locking.
 
-> **Work in progress**: no release is available yet. See [docs/adding-a-device.md](docs/adding-a-device.md) for multi-device support, hardware notes, and `shizuka dev probe`.
+Download the latest release from [GitHub Releases](https://github.com/EmilyTsum/shizuka-galaxy/releases). See [docs/adding-a-device.md](docs/adding-a-device.md) for multi-device support, hardware notes, and `shizuka dev probe`.
 
 ## Supported Devices
 
@@ -22,7 +22,7 @@ Also includes an LE Audio / A2DP Quick Settings tile, a playback status notifica
 
 ## Install
 
-1. Flash the module ZIP in KernelSU / APatch / Magisk and reboot.
+1. Download `shizuka-galaxy-<version>.zip` from [GitHub Releases](https://github.com/EmilyTsum/shizuka-galaxy/releases), flash it in KernelSU / APatch / Magisk, and reboot.
 2. Open the auto-installed Shizuka app and grant it root access in your root manager.
 3. Turn on features in the app (first run is a trial that reverts automatically if not kept).
 4. After each reboot, features wait for manual apply via the notification, the app, or `shizuka apply`.
