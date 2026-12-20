@@ -2,6 +2,7 @@
 package dev.shizuka.galaxy.root
 
 import android.system.Os
+import android.system.OsConstants
 import dev.shizuka.galaxy.core.LinkStats
 import dev.shizuka.galaxy.core.Paths
 import java.io.File
@@ -28,9 +29,14 @@ class LinkObserver(
     private val stats = LinkStats()
     private val lock = Any()
     private val procLock = Any()
+    private val daemonLock = Any()
+    private val cleanupSpawnLock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var rssiThread: Thread? = null
+    @Volatile private var daemonCleanupThread: Thread? = null
+    @Volatile private var daemonCleanupPending = false
+    @Volatile private var daemonCleanupNextAtMs = 0L
     @Volatile private var deviceAddress: String? = null
     @Volatile private var backgroundWanted = false
     @Volatile private var streaming = false
@@ -91,6 +97,10 @@ class LinkObserver(
         } else if (running && !streaming) {
             if (pausedSinceMs == 0L) pausedSinceMs = now
             if (shouldStopDsplogForPause(streaming, pausedSinceMs, now)) stopDsplog()
+        }
+        if (daemonCleanupPending && !running && now >= daemonCleanupNextAtMs && StreamRestart.phoneState() == 0) {
+            daemonCleanupNextAtMs = now + DAEMON_CHECK_RETRY_MS
+            scheduleDaemonCleanup(settleMs = 0L)
         }
     }
 
@@ -204,6 +214,7 @@ class LinkObserver(
     private fun run() {
         val started = System.currentTimeMillis()
         var proc: Process? = null
+        var dsplogStarted = false
         try {
             if (!ensureWatched()) {
                 retryAt = System.currentTimeMillis() + RETRY_MS
@@ -211,6 +222,7 @@ class LinkObserver(
             }
             if (thread !== Thread.currentThread()) return // stopped meanwhile
             val p = ProcessBuilder(reader.path, RUN_SECONDS.toString()).redirectErrorStream(false).start()
+            dsplogStarted = true
             val keep = synchronized(procLock) {
                 if (thread !== Thread.currentThread()) {
                     false
@@ -284,28 +296,129 @@ class LinkObserver(
                 runCatching { p.outputStream.close() }
                 runCatching { p.inputStream.close() }
                 runCatching { p.errorStream.close() }
-                if (p.isAlive) p.destroy()
+                if (p.isAlive) {
+                    Thread.interrupted()
+                    p.destroy()
+                    runCatching { p.waitFor(1500, TimeUnit.MILLISECONDS) }
+                }
             }
             synchronized(procLock) {
                 if (proc != null && process === proc) process = null
             }
+            if (dsplogStarted) scheduleDaemonCleanup()
         }
     }
 
-    /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory. */
-    private fun ensureWatched(): Boolean {
+    /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory or is spinning. */
+    private fun ensureWatched(): Boolean = synchronized(daemonLock) {
         val pid = Sys.servicePid(DAEMON) ?: return true
         val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull() ?: return true
-        if (watches(pid, inode)) return true
+        val isWatching = watches(pid, inode)
+        val spinning = isDaemonSpinning(pid)
+        if (isWatching && !spinning) return true
         if (StreamRestart.phoneState() != 0) {
-            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart during call")
+            if (spinning) daemonCleanupPending = true
+            val reason = if (spinning) "is spinning" else "does not watch $FARF_DIR"
+            log("link: audioadsprpcd ($pid) $reason; skipping restart during call")
             return false
         }
-        log("link: audioadsprpcd ($pid) does not watch $FARF_DIR (started before /data); restarting it")
+        val reason = if (spinning) {
+            "is spinning (libadsprpc IN_DELETE bug)"
+        } else {
+            "does not watch $FARF_DIR (started before /data)"
+        }
+        log("link: audioadsprpcd ($pid) $reason; restarting it")
         val newPid = Sys.restartService(DAEMON, 10_000)
+        daemonCleanupPending = false
         val end = System.currentTimeMillis() + 3000
         while (System.currentTimeMillis() < end && !watches(newPid, inode)) Thread.sleep(200)
         return watches(newPid, inode)
+    }
+
+    private fun scheduleDaemonCleanup(settleMs: Long = SPIN_SETTLE_MS) {
+        synchronized(cleanupSpawnLock) {
+            if (daemonCleanupThread?.isAlive == true) return
+            daemonCleanupThread = Thread({
+                try {
+                    recoverSpinningDaemon(settleMs)
+                } finally {
+                    synchronized(cleanupSpawnLock) {
+                        if (daemonCleanupThread === Thread.currentThread()) daemonCleanupThread = null
+                    }
+                }
+            }, "link-daemon-cleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    /**
+     * Qualcomm's libadsprpc.so calls adspmsgd_stop_thread() before ADSPMSGD_DEINIT on
+     * IN_DELETE of audioadsprpcd.farf. If playback has already stopped, file_watcher_thread
+     * spins at 100% CPU indefinitely. Restart the daemon once dsplog has removed the file.
+     */
+    private fun recoverSpinningDaemon(settleMs: Long) {
+        try {
+            if (settleMs > 0L) Thread.sleep(settleMs)
+            // Wait briefly if dsplog's watchdog child is still finishing unlink of the FARF file.
+            val farf = File(FARF_FILE)
+            var waits = 0
+            while (farf.exists() && thread?.isAlive != true && waits < 5) {
+                Thread.sleep(200L)
+                waits++
+            }
+            synchronized(daemonLock) {
+                if (thread?.isAlive == true || farf.exists()) return
+                val pid = Sys.servicePid(DAEMON) ?: run {
+                    daemonCleanupPending = false
+                    return
+                }
+                if (!isDaemonSpinning(pid)) {
+                    daemonCleanupPending = false
+                    return
+                }
+                if (thread?.isAlive == true || farf.exists()) return
+                if (StreamRestart.phoneState() != 0) {
+                    daemonCleanupPending = true
+                    daemonCleanupNextAtMs = System.currentTimeMillis() + DAEMON_CHECK_RETRY_MS
+                    log("link: audioadsprpcd ($pid) is spinning after dsplog exit; deferring restart during call")
+                    return
+                }
+                log("link: audioadsprpcd ($pid) is spinning after dsplog exit (libadsprpc IN_DELETE bug); restarting it")
+                val newPid = Sys.restartService(DAEMON, 10_000)
+                daemonCleanupPending = false
+                val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull()
+                if (inode != null) {
+                    val end = System.currentTimeMillis() + 3000
+                    while (System.currentTimeMillis() < end && !watches(newPid, inode)) Thread.sleep(200)
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (t: Throwable) {
+            log("link: audioadsprpcd spin recovery failed: ${t.message}")
+        }
+    }
+
+    private fun readThreadStats(pid: Int): Map<Int, ThreadStat> {
+        val tasks = File("/proc/$pid/task").listFiles() ?: return emptyMap()
+        val out = HashMap<Int, ThreadStat>(tasks.size)
+        for (dir in tasks) {
+            val tid = dir.name.toIntOrNull() ?: continue
+            val text = runCatching { File(dir, "stat").readText() }.getOrNull() ?: continue
+            parseThreadStat(text)?.let { out[tid] = it }
+        }
+        return out
+    }
+
+    private fun isDaemonSpinning(pid: Int): Boolean {
+        val before = readThreadStats(pid)
+        if (!hasRunningThread(before)) return false
+        Thread.sleep(SPIN_SAMPLE_MS)
+        val after = readThreadStats(pid)
+        val clkTck = runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrDefault(100L).takeIf { it > 0L } ?: 100L
+        return hasSpinningThread(before, after, SPIN_SAMPLE_MS, clkTck)
     }
 
     private fun watches(pid: Int, inode: Long): Boolean {
@@ -333,13 +446,50 @@ class LinkObserver(
         const val SAMPLE_MS = 100L
         internal const val PAUSE_GRACE_MS = 5_000L
         internal const val MODE_LOG_MIN_INTERVAL_MS = 1_000L
+        internal const val SPIN_SETTLE_MS = 250L
+        internal const val SPIN_SAMPLE_MS = 250L
+        internal const val SPIN_THRESHOLD_PERCENT = 40L
+        private const val DAEMON_CHECK_RETRY_MS = 10_000L
         private const val FARF_DIR = "/data/vendor/audio_dsp"
+        private const val FARF_FILE = "$FARF_DIR/audioadsprpcd.farf"
         private const val DAEMON = "vendor.audioadsprpcd_audiopd"
         private const val LINGER_MS = 12_000L
         private const val RETRY_MS = 30_000L
         private const val RSSI_FAST_MS = 100L
         private const val RSSI_SLOW_MS = 1_000L
         private const val RUN_SECONDS = 600
+
+        internal data class ThreadStat(val state: Char, val utime: Long)
+
+        internal fun parseThreadStat(statText: String): ThreadStat? {
+            val end = statText.lastIndexOf(") ")
+            if (end < 0) return null
+            val fields = statText.substring(end + 2).trim().split(' ')
+            if (fields.size <= 11) return null
+            val state = fields[0].firstOrNull() ?: return null
+            val utime = fields[11].toLongOrNull() ?: return null
+            return ThreadStat(state, utime)
+        }
+
+        internal fun hasRunningThread(stats: Map<Int, ThreadStat>): Boolean =
+            stats.values.any { it.state == 'R' }
+
+        internal fun hasSpinningThread(
+            before: Map<Int, ThreadStat>,
+            after: Map<Int, ThreadStat>,
+            sampleMs: Long,
+            clkTck: Long,
+            thresholdPercent: Long = SPIN_THRESHOLD_PERCENT,
+        ): Boolean {
+            if (sampleMs <= 0L || clkTck <= 0L || thresholdPercent <= 0L) return false
+            val limit = sampleMs * clkTck * thresholdPercent
+            for ((tid, prev) in before) {
+                val next = after[tid] ?: continue
+                val delta = next.utime - prev.utime
+                if (delta > 0L && delta * 1000L * 100L >= limit) return true
+            }
+            return false
+        }
 
         internal fun shouldStopDsplogForPause(
             streaming: Boolean,
