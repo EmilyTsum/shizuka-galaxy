@@ -108,6 +108,39 @@ object Sys {
         if (mountedIn(pid, target)) check("nsenter", "-t", pid.toString(), "-m", "--", "umount", "-l", target)
     }
 
+    /** Returns the `mnt:[inode]` identifier for [path] (e.g. `/proc/1/ns/mnt` or an open ns fd), or null. */
+    fun mountNsId(path: String): String? =
+        runCatching { Os.readlink(path) }.getOrNull()?.takeIf { it.startsWith("mnt:[") }
+
+    /** Checks whether [target] appears as a mount point inside the mount namespace referenced by [nsFdPath]. */
+    fun mountedInMountNs(nsFdPath: String, target: String): Boolean {
+        val out = run("nsenter", "--mount=$nsFdPath", "--", "cat", "/proc/self/mountinfo", timeoutS = 5)
+        if (out.code != 0) return false
+        return out.text.lineSequence().any { line ->
+            line.split(' ').getOrNull(4) == target
+        }
+    }
+
+    /** Binds [source] over [target] inside a saved mount namespace fd if it still matches [expectedNsId]. */
+    fun bindInMountNs(nsFdPath: String, expectedNsId: String, source: String, target: String) {
+        val actual = mountNsId(nsFdPath)
+        if (actual != expectedNsId) {
+            throw IOException("mount namespace fd $nsFdPath changed ($actual != $expectedNsId)")
+        }
+        if (mountedInMountNs(nsFdPath, target)) {
+            throw IOException("$target already has a mount in saved namespace $expectedNsId")
+        }
+        check("nsenter", "--mount=$nsFdPath", "--", "mount", "-o", "bind", source, target)
+    }
+
+    /** Lazily unmounts [target] inside a saved mount namespace fd if it still matches [expectedNsId]. */
+    fun unmountInMountNs(nsFdPath: String, expectedNsId: String, target: String) {
+        if (mountNsId(nsFdPath) != expectedNsId) return
+        if (mountedInMountNs(nsFdPath, target)) {
+            check("nsenter", "--mount=$nsFdPath", "--", "umount", "-l", target)
+        }
+    }
+
     fun mountedInInit(target: String) = mountedIn(1, target)
     fun bindInInit(source: String, target: String) = bindIn(1, source, target)
     fun unmountInInit(target: String) = unmountIn(1, target)

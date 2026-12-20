@@ -199,6 +199,39 @@ class FeatureManager(
         if (cur != want) runCatching { RootFiles.setLabel(src, want) }
     }
 
+    private fun bindZygiskSavedNamespaces(payload: String, target: String) {
+        val saved = runCatching { MountEnv.findSavedNamespaces() }.getOrDefault(emptyList())
+        for (ns in saved) {
+            runCatching {
+                Sys.bindInMountNs(ns.fdPath, ns.nsId, payload, target)
+                log("mount: bound $target in Zygisk saved namespace ${ns.nsId} (${ns.procName}:${ns.pid})")
+            }.onFailure {
+                log("mount: failed to bind $target in Zygisk saved namespace ${ns.nsId}: ${it.message}")
+            }
+        }
+    }
+
+    private fun unmountZygiskSavedNamespaces(target: String, errors: MutableList<String>? = null) {
+        val saved = runCatching { MountEnv.findSavedNamespaces() }.getOrDefault(emptyList())
+        for (ns in saved) {
+            runCatching {
+                Sys.unmountInMountNs(ns.fdPath, ns.nsId, target)
+                log("mount: unmounted $target in Zygisk saved namespace ${ns.nsId} (${ns.procName}:${ns.pid})")
+            }.onFailure {
+                val msg = "Zygisk saved namespace ${ns.nsId}: ${it.message}"
+                errors?.add(msg)
+                log("mount: failed to unmount $target in $msg")
+            }
+        }
+    }
+
+    private fun logMountEnvIfSuspicious(context: String) {
+        val env = runCatching { MountEnv.inspect() }.getOrNull() ?: return
+        if (env.umountSuspected || env.savedNamespaces.isNotEmpty()) {
+            log("$context: mount env: ${env.probeSummary()}")
+        }
+    }
+
     private fun mountAll(mounts: List<FeatureMount>, onMounted: () -> Unit = {}) {
         for (m in mounts) {
             ensurePayloadLabel(m.payload, m.target)
@@ -207,6 +240,9 @@ class FeatureManager(
                 if (!payloadIn(pid, m)) {
                     Sys.bindIn(pid, m.payload, m.target)
                     onMounted()
+                }
+                if (ns == FeatureMount.ZYGOTE) {
+                    bindZygiskSavedNamespaces(m.payload, m.target)
                 }
             }
             if (!isMountedPayload(m)) throw IllegalStateException("${m.target} does not show the patched file after mounting")
@@ -217,6 +253,9 @@ class FeatureManager(
         for (m in mounts.reversed()) for (ns in m.namespaces.reversed()) {
             val pid = nsPid(ns) ?: continue
             runCatching { Sys.unmountIn(pid, m.target) }.onFailure { errors?.add("${it.message}") }
+            if (ns == FeatureMount.ZYGOTE) {
+                unmountZygiskSavedNamespaces(m.target, errors)
+            }
         }
     }
 
@@ -227,11 +266,14 @@ class FeatureManager(
             val pid = Sys.namespacePid(ns)
             if (payload == null || payloadSha == null) {
                 Sys.unmountIn(pid, target)
+                if (ns == FeatureMount.ZYGOTE) unmountZygiskSavedNamespaces(target)
                 continue
             }
             if (Sys.mountedIn(pid, target) && runCatching { Sys.sha256(Sys.view(pid, target)) }.getOrNull() == payloadSha) continue
             Sys.unmountIn(pid, target)
+            if (ns == FeatureMount.ZYGOTE) unmountZygiskSavedNamespaces(target)
             Sys.bindIn(pid, payload, target)
+            if (ns == FeatureMount.ZYGOTE) bindZygiskSavedNamespaces(payload, target)
         }
     }
 
@@ -532,9 +574,15 @@ class FeatureManager(
             install(composed, activeAfter) { mountedAny = true }
             restarted = true
             restart(listOf(spec), true)
-            if (!spec.isLive(mounts)) throw IllegalStateException(NOT_LOADED)
+            if (!spec.isLive(mounts)) {
+                logMountEnvIfSuspicious("${id.key} enable")
+                throw IllegalStateException(NOT_LOADED)
+            }
             for (o in coActive) {
-                if (specs[o]?.isLive(record(o).mounts) == false) throw IllegalStateException("${o.key} did not load the shared patched file")
+                if (specs[o]?.isLive(record(o).mounts) == false) {
+                    logMountEnvIfSuspicious("${o.key} shared enable")
+                    throw IllegalStateException("${o.key} did not load the shared patched file")
+                }
             }
             watchAll(spec)
         } catch (e: Exception) {
@@ -620,7 +668,10 @@ class FeatureManager(
             for (m in newExclusive) swapMount(m.target, m.namespaces, m.payload, m.payloadSha256)
             install(composed, active)
             Restarts.run(plan) { spec.whileBluetoothOff(true) }
-            if (!spec.isLive(newExclusive + shared(id, record(id).mounts))) throw IllegalStateException("the restarted processes did not load the updated files")
+            if (!spec.isLive(newExclusive + shared(id, record(id).mounts))) {
+                logMountEnvIfSuspicious("${id.key} reconfigure")
+                throw IllegalStateException("the restarted processes did not load the updated files")
+            }
             watchAll(spec)
         } catch (e: Exception) {
             unmountAll(newExclusive.filter { n -> oldExclusive.none { it.target == n.target } })
@@ -754,6 +805,7 @@ class FeatureManager(
                 records[id] = r.copy(mounts = mounts, confirmed = confirmed, note = null, noteMs = 0, recipeVersion = spec.recipeVersion)
                 applied += id.key
             } else {
+                if (restartError == null) logMountEnvIfSuspicious("${id.key} apply")
                 unmountAll(built.getValue(id))
                 val stillMounted = built.getValue(id).filter { runCatching { isMountedPayload(it) }.getOrDefault(false) }
                 revert += spec

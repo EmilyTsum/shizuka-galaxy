@@ -710,6 +710,10 @@ developer:
             println("firmware     : $extra")
         }
         println("profile      : ${profile?.let { "${it.id} (audio_hal=${it.audioHalService})" } ?: "unsupported"}")
+        val btHal = dev.shizuka.galaxy.root.BtAudioHal.detect()
+        println("bt audio hal : ${btHal.summary()}")
+        val mountEnv = dev.shizuka.galaxy.root.MountEnv.inspect()
+        println("mount env    : ${mountEnv.probeSummary()}")
 
         // 1. libar-gsl.so (quality_lock)
         val gslFile = Sys.initView("/vendor/lib64/libar-gsl.so")
@@ -829,6 +833,12 @@ developer:
             val meta = aptx!!.metadataVa
             val path = if (t.key == "jni") jniPath ?: t.path else t.path
             println("aptx ${t.key.padEnd(8)}: " + when {
+                t.key == "hal" && btHal.kind == dev.shizuka.galaxy.root.BtAudioHal.Kind.BOTH ->
+                    "unsupported (both Samsung SEH and AOSP HAL services registered)"
+                t.key == "hal" &&
+                    btHal.kind == dev.shizuka.galaxy.root.BtAudioHal.Kind.AOSP &&
+                    dev.shizuka.galaxy.root.BtAudioHal.kindOfProfile(aptx.halKind, t.path) == dev.shizuka.galaxy.root.BtAudioHal.Kind.SEH ->
+                    "unsupported (device uses AOSP HAL; module payload targets Samsung SEH)"
                 !Sys.initView(path).isFile -> "$path not found"
                 Sys.mountedInInit(path) -> "$path is mounted (aptX applied); turn it off to probe"
                 else -> runCatching {
@@ -851,7 +861,8 @@ developer:
         for (p in listOf(
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
-            "/vendor/lib64/libsehbluetooth_audio_session_aidl.so",
+            dev.shizuka.galaxy.root.BtAudioHal.SEH_LIB,
+            dev.shizuka.galaxy.root.BtAudioHal.AOSP_LIB,
         )) {
             val f = Sys.initView(p)
             if (f.isFile) {

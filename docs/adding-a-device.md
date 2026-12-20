@@ -24,11 +24,13 @@ su -c 'shizuka dev probe'
 
 The output reports:
 - Model, hardware, platform, `ro.soc.manufacturer`, `persist.vendor.qcom.bluetooth.soc`, One UI version, Bluetooth firmware version, and selected profile
+- `bt audio hal`: active Bluetooth Audio AIDL HAL determined from `service list` (`seh`, `aosp`, `both`, or `unknown`), plus which session libraries exist on disk
+- `mount env`: detected Zygisk daemons / saved mount namespaces and whether `com.android.bluetooth` sees all Shizuka mounts from `zygote64` (flags KernelSU "Umount modules" / Zygisk isolation)
 - `quality_lock` (`libar-gsl.so`) dynamic analysis status
 - `nvm (qhs/fw)` discovered NVM files and TLV patchability
 - `qlea btao` (`btaudio_offload_if.so`), `le audio cfg`, and `usecase kv` analysis results
 - `bluetooth.apk` semantic smali validation status
-- `qlea jni` and `aptx` porting status plus stock binary SHA-256 digests
+- `qlea jni` and `aptx` porting status plus stock binary SHA-256 digests (including both SEH and AOSP Bluetooth audio session libraries)
 
 ## 3. Adding a Dedicated Profile
 

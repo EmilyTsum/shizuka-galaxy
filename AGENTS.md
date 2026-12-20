@@ -138,6 +138,8 @@ When changing file permissions in `module/customize.sh`, keep `tools/deploy-dev.
 - `DeviceProfile.detect()` matches exact strings, prefix wildcards (`"SM-S93*"`), or arrays in `profiles/*/device.json`, falling back to `samsung-qcom-generic` for Snapdragon Samsung Galaxy devices.
 - Exynos, MediaTek, Tensor, and Samsung-SoC Galaxies are explicitly rejected in `DeviceProfile` even if `persist.vendor.qcom.bluetooth.soc` is set.
 - Dynamic analyzers (`AptxPort`, `GslAnalyzer`, `BtaoQleaPatcher`, `QleaJniPatcher`, `SemanticDexPatcher`, `QualcommBtSoc`, `QualcommNvm`) require unique instruction-window / symbol matches and fail closed rather than guessing offsets.
+- `BtAudioHal` determines the active Bluetooth Audio AIDL HAL (`seh`, `aosp`, `both`, `unknown`) from `service list` rather than checking `/vendor/lib64/` files (devices like Galaxy S25 ship both `.so` libraries on disk). `aptx.json` supports an optional `"hal_kind": "aosp" | "seh"` field; mismatched or ambiguous HALs fail closed.
+- `MountEnv` detects running Zygisk daemons and saved mount namespaces (`/proc/<pid>/fd/*` -> `mnt:[...]`), and checks whether `com.android.bluetooth` sees all Shizuka mounts from `zygote64` (flagging KernelSU "Umount modules" or Zygisk isolation). `FeatureManager` propagates `ZYGOTE` bind mounts/unmounts into any detected Zygisk saved namespaces and logs `MountEnv` diagnostics if `isLive()` fails.
 - Always test compatibility read-only first with `su -c 'shizuka dev probe'`.
 - Remember Android APEX paths can live under either `/apex/com.android.bt/` or `/apex/com.android.btservices/`.
 
