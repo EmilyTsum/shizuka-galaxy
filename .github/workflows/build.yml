@@ -35,6 +35,34 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
+      - name: Configure persistent APK signing
+        id: signing
+        env:
+          SHIZUKA_KEYSTORE_BASE64: ${{ secrets.SHIZUKA_KEYSTORE_BASE64 }}
+          SHIZUKA_KEYSTORE_PASSWORD: ${{ secrets.SHIZUKA_KEYSTORE_PASSWORD }}
+          SHIZUKA_KEY_ALIAS: ${{ secrets.SHIZUKA_KEY_ALIAS }}
+          SHIZUKA_KEY_PASSWORD: ${{ secrets.SHIZUKA_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SHIZUKA_KEYSTORE_BASE64" ]; then
+            KEYSTORE="$RUNNER_TEMP/shizuka-release.p12"
+            printf '%s' "$SHIZUKA_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE"
+            chmod 600 "$KEYSTORE"
+            echo "SHIZUKA_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+            echo "SHIZUKA_KEYSTORE_PASSWORD=$SHIZUKA_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SHIZUKA_KEY_ALIAS=$SHIZUKA_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "SHIZUKA_KEY_PASSWORD=$SHIZUKA_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache debug keystore fallback
+        if: steps.signing.outputs.has_release_key != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Run unit tests
         run: ./gradlew :app:testReleaseUnitTest
 
