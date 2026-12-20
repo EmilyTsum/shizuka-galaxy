@@ -695,9 +695,20 @@ developer:
         val model = RootFiles.systemProperty("ro.product.model")
         val hw = RootFiles.systemProperty("ro.hardware")
         val plat = RootFiles.systemProperty("ro.board.platform")
+        val socMfr = RootFiles.systemProperty("ro.soc.manufacturer")
         val btSoc = RootFiles.systemProperty("persist.vendor.qcom.bluetooth.soc")
+        val oneUi = RootFiles.systemProperty("ro.build.version.oneui")
+        val btFw = RootFiles.systemProperty("vendor.bluetooth_fw_ver")
         val profile = DeviceProfile.detect(moduleDir)
-        println("device       : $mfr $model (hardware=$hw, platform=$plat, bt_soc=$btSoc)")
+        val socPart = if (socMfr.isNotEmpty()) ", soc=$socMfr" else ""
+        println("device       : $mfr $model (hardware=$hw, platform=$plat$socPart, bt_soc=$btSoc)")
+        if (oneUi.isNotEmpty() || btFw.isNotEmpty()) {
+            val extra = listOfNotNull(
+                oneUi.takeIf { it.isNotEmpty() }?.let { "oneui=$it" },
+                btFw.takeIf { it.isNotEmpty() }?.let { "bt_fw=$it" },
+            ).joinToString(", ")
+            println("firmware     : $extra")
+        }
         println("profile      : ${profile?.let { "${it.id} (audio_hal=${it.audioHalService})" } ?: "unsupported"}")
 
         // 1. libar-gsl.so (quality_lock)
