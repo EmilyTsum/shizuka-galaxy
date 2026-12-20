@@ -96,28 +96,35 @@ When changing file permissions in `module/customize.sh`, keep `tools/deploy-dev.
 - **Live updates**: Changes between locked levels `1..5` use `native/agmlock` (queries open sessions via read-only `agm_get_buffer_timestamp`, sends `PARAM_IMCL_SIDEBAND` / `PARAM_BR_LEVEL` to `ENCODER_MIID` `0x43fb` via `agm_session_set_params`) with no stream restart. Transitions involving `0` (`0 <-> 1..5`) reopen A2DP because the IMCL link changes.
 - **RSSI while locked**: Because IMCL feedback is stripped, `ControllerRssi` reads live BR/EDR raw RSSI via Qualcomm vendor HCI OCF `0x3ff` (payload `01 <handleLo> <handleHi>`). `HciVendor` shares a single vendor-command callback registration process-wide (the stack rejects a second registration).
 
-### 4.3 `qhs` and `controller_fw`
+### 4.3 `qhs` and `controller_fw` (Firmware Extraction, Merging & Tuning)
 - **Mutual exclusion**: Both replace `/vendor/firmware/hmtnv20.b*`; do not mount both at once (`controller_fw` firmware/NVM already enables QHS).
-- **QHS TLV patching**: `QualcommNvm` dynamically patches TLV Tag 161 (byte 0 `02 -> 03`) and Tag 162 (byte 0 `00 -> 01`) across all discovered board NVMs for the SoC (`QualcommBtSoc`: `hamilton`, `hastings`, `moselle`, `ganges`, `kiwi`, `evros`).
-- **Radio power cycle (`RadioCycle`)**: Turning Bluetooth off alone can leave the controller powered up under `BLE_ON`. Always: disable `ble_scan_always_enabled` (save previous value so crashes restore it) -> BT off -> kill BT process -> BT on -> restore scan setting. Verify QHS via vendor HCI OCF `0x1d` (byte 8 mask `0x30`).
-- **`controller_fw` (WCN7850 / Hamilton ROM 2.0)**:
-  - User supplies a matched firmware + NVM pair in `/data/adb/shizuka_galaxy/import/controller_fw/` (primary: Xiaomi 17 `pudding` `BTFW.HAMILTON.2.0.3-00035-PATCHZ-3`; fallback: Xiaomi 14 `houji` `BTFW.HAMILTON.2.0.1-00355`).
-  - `QualcommNvm.mergeBoard` preserves each board NVM's tags that differ from the reference board (while keeping common length-changed tags from the source NVM to avoid `NVM_LENGTH_ERROR`).
-  - `QualcommNvm.tuneQhsIso` tunes:
-    - Tag 248 `max_ft`/`nominal_ft`: `0x05 -> 0x07` (overridden live at runtime via HCI `0xFC0B`).
-    - Tag 248 Entry 1 `Max_PDU(QHS6)`: `982 -> 856` bytes (`1,712 B/ch ≈ 1,826 kbps` stereo; clears Hamilton FW's 3-slot `1,875 µs` `eClk/sClk` cliff).
-    - Tag 161 (+0x6c) & Tag 162 (+0x44) QHS6 PER step-down threshold: `1670 (16.7%) -> 2500 (25.0%)`.
+- **Obtaining & importing firmware (user-supplied, never redistributed)**:
+  - Source: `btfm` partition (`image/` directory) from a compatible WCN7850 (Hamilton, ROM 2.0) firmware package (primary: Xiaomi 17 `pudding` HyperOS `OS3.0.337.0` `BTFW.HAMILTON.2.0.3-00035-PATCHZ-3`; fallback: Xiaomi 14 `houji` HyperOS `OS3.0.305.0.WNCMIXM` `BTFW.HAMILTON.2.0.1-00355`).
+  - Extract `btfm.bin` (FAT/VFAT image containing `image/hmtbtfw20.tlv` and `image/hmtnv20.b39`) from a fastboot/OTA image, and copy both files to `/data/adb/shizuka_galaxy/import/controller_fw/` on the phone.
+  - Both files must come from the same release pair; `ControllerFwFeature` validates both SHA-256 hashes against `profiles/samsung-sm-s931z-dzif/controller-fw.json` (`firmware.source_sha256` / `nvm.source_sha256` or `alternatives[]`).
+  - To add a newer Hamilton release pair: record `source_name`, `build`, `firmware_source_sha256`, `nvm_source_sha256`, and `nvm_merged_sha256` in `controller-fw.json`, and verify locally with `SHIZUKA_STOCK_NVM` / `SHIZUKA_SOURCE_NVM` / `SHIZUKA_BOARD_NVMS` unit tests.
+- **NVM patching mechanics (`QualcommNvm`)**:
+  - `qhs` (`enableQhs`): patches stock NVM TLV Tag 161 (`0x00a1`, byte 0 `02 -> 03`) and Tag 162 (`0x00a2`, byte 0 `00 -> 01`) across all board NVMs discovered for the SoC (`QualcommBtSoc`: `hamilton`, `hastings`, `moselle`, `ganges`, `kiwi`, `evros`).
+  - `controller_fw` (`mergeBoard`): uses the source NVM as the base (so tags whose lengths changed between FW builds, e.g., 153/178/206, match the new firmware and avoid `NVM_LENGTH_ERROR`), appends stock-only board calibration tags (e.g., 6, 45, 179, 247), and for secondary board NVMs (`.b20`, `.b3c`) keeps tags that differ from the reference board (`.b39`).
+  - `tuneQhsIso`: patches Tag 248 (`0x00f8`) Entry 0 (+0x20/+0x21) & Entry 1 (+0x4a/+0x4b) `max_ft`/`nominal_ft` `0x05 -> 0x07` (overridden live at runtime via HCI `0xFC0B`), Entry 1 `Max_PDU(QHS6)` at +0x2a `982 (0x03d6) -> 856 (0x0358)` (`1,712 B/ch ≈ 1,826 kbps` stereo, clearing Hamilton FW's 3-slot `1,875 µs` `eClk/sClk` drop wall), and Tag 161 (+0x6c) / Tag 162 (+0x44) QHS6 PER step-down threshold `1670 (16.7%) -> 2500 (25.0%)`.
+- **Radio power cycle & verification (`RadioCycle`)**:
+  - Turning Bluetooth off alone can leave the controller powered up under `BLE_ON`. Always: disable `ble_scan_always_enabled` (save previous value so crashes restore it) -> BT off -> stop BT process so the HAL closes -> BT on -> restore scan setting.
+  - Verify live controller QHS capability with `adb shell "su -c 'shizuka dev hci 0x1d \"\"'"` (features bytes 5..10 change from `1c7d7fcc31` stock to `1c7d7ffc31` patched; byte 8 mask `0x30` = QHS on).
 
-### 4.4 LE Audio `qlea` (`native/qlea`)
+### 4.4 LE Audio `qlea` (`native/qlea`, aptX Adaptive LE & Low-Latency Game Mode)
+- **Prerequisite**: Enable `controller_fw` (recommended for Hamilton 2.0.3 BLE/ISO firmware & NVM tags) or `qhs` first so QHS 3–6 ISO link rates are available.
 - **Layering on shared `libbluetooth_jni.so`**: `QleaFeature.layerOrder = 10`, `AptxFeature.layerOrder = 20` (`qlea` patches apply before `aptx` appends its payload).
-- **Patched targets**: `libbluetooth_jni.so` (`zygote64`), `btaudio_offload_if.so` (`init`), `audio_set_configurations.json` & `audio_set_scenarios.json` (`zygote64`), and `usecaseKvManager.xml` (`init`: remove GKV `0xB5000000`/`0xB5000007` on `PAL_DEVICE_IN_BLUETOOTH_BLE` / `CODEC_TYPE_APTX_AD_QLEA` so ACDB wires COPv2 Depacketizer `0x40a4` to QLEA encoder `0x44bf`).
-- **DSP config (`/data/vendor/audio_dsp/aptxble-config.cfg`)**:
-  - `spf-aptx-adaptive3-ble-enc.so.1` parses with `strtok` without trimming whitespace — emit **strict `Key=Value` with zero spaces around `=`**.
-  - Emit `global_settings.dynamic_ft=0` (setting `1` is a no-op for lossless states and leaves `ft_hold_ms=0`, blocking `HQ4 -> HQ5`).
-  - Default `AUTO5` sets `min_qhs=4, max_qhs=5` with no `force_qhs` to start directly in `HQ4_LOSSLESS` (`BN=2`), avoiding the audible `HQ3 -> HQ4` glitch and L/R desync.
-- **Latency (`QleaLatency`)**: 4 runtime steps via live `0xFC0B` Tag 248 updates without BT restart: `NORMAL` (`FT=7`, ~104 ms), `BALANCED` (`FT=5`, ~74 ms), `LOW` (`FT=2`, ~29 ms), `ULTRA` (`FT=1`, ~14 ms). QHS 6 profiles (`AUTO6`, `AUTO56`, `LOCK6`) require `FT >= 5` and cap to QHS 5 (`AUTO5` / `LOCK5`) under `LOW`/`ULTRA`.
-- **Game mode (`lc3_ll`)**: LC3 7.5 ms / 155-octet (`330.7 kbps` stereo) low-latency config; skips QLEA DSP config.
-- **Live reload / CIS reopen**: `LeAudioSuspended=true/false` (`StreamRestart.restart(..., LE_AUDIO)`) reloads `aptxble-config.cfg`. `shizuka qlea restart` re-establishes the CIS link cleanly.
+- **Full 5-component patch stack**:
+  1. `libbluetooth_jni.so` (`zygote64` only): `native/qlea/samsung-dzif/btjni_hook.S`, ported across builds by `QleaJniPatcher` via 15 instruction windows + `.dynsym`/`.gnu_debugdata` xz MiniDebugInfo. Adds vendor codec `0xff / 0x000a / 0x0001`, 15 ms frame duration enum 2, QLEA V2 metadata on ASCS Enable, CIS status length fix, and dynamic `0x2063` CIG Test hook for `lc3_ll`.
+  2. `btaudio_offload_if.so` (`init`): `native/qlea/samsung-dzif/btao_hook.S`, ported across 16 B / 24 B PLTs by `BtaoQleaPatcher`.
+  3. `audio_set_configurations.json` & `audio_set_scenarios.json` (`zygote64`): `QleaProfile` inserts 48 kHz Lossless / 96 kHz HQ QLEA V2 entries, `VND_QoS_Config_R15_L110` / `R10_L74` / `R3_L8` / `R3_L15` / `R2_L6`, and `SHZ_Two-OneChan-SnkAse-Lc3_48_3_155octs` for 7.5 ms / 330.7 kbps `lc3_ll`.
+  4. `usecaseKvManager.xml` (`init`): removes GKV `0xB5000000`/`0xB5000007` on `PAL_DEVICE_IN_BLUETOOTH_BLE` / `CODEC_TYPE_APTX_AD_QLEA` so ACDB wires COPv2 Depacketizer `0x40a4` to QLEA encoder `0x44bf` via IMCL.
+  5. Runtime DSP & HCI control:
+     - `/data/vendor/audio_dsp/aptxble-config.cfg`: `spf-aptx-adaptive3-ble-enc.so.1` parses with `strtok` without trimming whitespace — emit **strict `Key=Value` with zero spaces around `=`**. Emit `global_settings.dynamic_ft=0` (setting `1` is a no-op for lossless states and leaves `ft_hold_ms=0`, blocking `HQ4 -> HQ5`). Default `AUTO5` sets `min_qhs=4, max_qhs=5` with no `force_qhs` to start directly in `HQ4_LOSSLESS` (`BN=2`), avoiding the audible `HQ3 -> HQ4` glitch and L/R desync.
+     - QHS HCI enable commands (`ocf 0x51`: `010003`, `010103`, `010203`).
+     - Live 4-step transport latency via `0xFC0B` Tag 248 updates (no BT restart): `normal` (`FT=7`, ~104 ms), `balanced` (`FT=5`, ~74 ms), `low` (`FT=2`, ~29 ms), `ultra` (`FT=1`, ~14 ms). QHS 6 profiles (`auto6`, `auto56`, `lock6`) require `FT >= 5` and cap to QHS 5 (`auto5` / `lock5`) under `low`/`ultra`.
+     - Game mode (`lc3_ll`): LC3 7.5 ms / 155-octet (`330.7 kbps` stereo) low-latency config; skips QLEA DSP config.
+     - Live reload / CIS reopen: `LeAudioSuspended=true/false` (`StreamRestart.restart(..., LE_AUDIO)`) reloads `aptxble-config.cfg`; `shizuka qlea restart` re-establishes the CIS link cleanly.
 
 ### 4.5 Telemetry (`native/dsplog`)
 - Writes `/data/vendor/audio_dsp/audioadsprpcd.farf` only during active playback while observed (`--observe` or playback notification enabled), reads the 256 KiB log ring read-only via `pidfd_getfd` + `mmap`, and always deletes the FARF file on exit (including crash watchdog child).
@@ -131,7 +138,48 @@ When changing file permissions in `module/customize.sh`, keep `tools/deploy-dev.
 - Always test compatibility read-only first with `su -c 'shizuka dev probe'`.
 - Remember Android APEX paths can live under either `/apex/com.android.bt/` or `/apex/com.android.btservices/`.
 
-## 5. Common Pitfalls
+## 5. End-to-End Environment Bring-Up Playbook
+
+After flashing the module ZIP, rebooting, and granting Shizuka root access (or deploying with `tools/deploy-dev.sh`):
+
+```bash
+# 1. Read-only compatibility probe (check SoC, NVM, HAL, JNI, APK patchers)
+adb shell "su -c 'shizuka dev probe'"
+
+# 2. (Optional, recommended for WCN7850) Import matching firmware/NVM pair
+adb push hmtbtfw20.tlv hmtnv20.b39 /data/local/tmp/
+adb shell "su -c 'mkdir -p /data/adb/shizuka_galaxy/import/controller_fw && mv /data/local/tmp/hmtbtfw20.tlv /data/local/tmp/hmtnv20.b39 /data/adb/shizuka_galaxy/import/controller_fw/ && chmod 0600 /data/adb/shizuka_galaxy/import/controller_fw/*'"
+
+# 3. Enable controller_fw (or qhs on stock firmware), verify QHS bit (byte 8 & 0x30), confirm trial
+adb shell "su -c 'shizuka feature controller_fw on'"   # or: shizuka feature qhs on
+adb shell "su -c 'shizuka dev hci 0x1d \"\"'"
+adb shell "su -c 'shizuka trial confirm'"
+
+# 4. Enable A2DP aptX Adaptive and quality_lock, confirming each trial
+adb shell "su -c 'shizuka feature aptx on'"
+adb shell "su -c 'shizuka trial confirm'"
+adb shell "su -c 'shizuka feature quality_lock on'"
+adb shell "su -c 'shizuka trial confirm'"
+
+# 5. Enable LE Audio (aptX Adaptive LE) and confirm trial
+adb shell "su -c 'shizuka feature qlea on'"
+adb shell "su -c 'shizuka trial confirm'"
+
+# 6. Configure LE Audio defaults and switch Dual Mode earbuds to LE Audio
+adb shell "su -c 'shizuka qlea priority 48k'"
+adb shell "su -c 'shizuka qlea quality auto5'"
+adb shell "su -c 'shizuka qlea latency normal'"
+adb shell "su -c 'shizuka qlea transport le'"
+
+# 7. Observe live telemetry (or reopen CIS if anchor/L-R skew occurs)
+adb shell "su -c 'shizuka --json status --observe'"
+adb shell "su -c 'shizuka qlea restart'"
+
+# 8. After any future reboot (features wait in pending_apply until triggered)
+adb shell "su -c 'shizuka apply'"
+```
+
+## 6. Common Pitfalls
 
 - Do not assume `tools/build-qlea.sh` output is shipped separately — it verifies that `native/qlea/samsung-dzif/*.S` still matches `profiles/samsung-sm-s931z-dzif/qlea.json` byte-for-byte.
 - Do not assume `libbluetooth_jni.so` is mounted on stock during `shizuka dev probe` — if `aptx` or `qlea` is currently applied, the probe reports it as mounted and skips porting self-checks until disabled.

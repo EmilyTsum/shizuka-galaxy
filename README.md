@@ -29,6 +29,8 @@ Also includes an LE Audio / A2DP Quick Settings tile, a playback status notifica
 
 Only patch definitions are packaged; vendor binaries are patched on the device and never redistributed. Uninstalling restores modified system properties on the next boot (uninstall the app separately).
 
+For aptX Lossless and aptX Adaptive LE QHS rates, enable either `qhs` or `controller_fw` (mutually exclusive, since `controller_fw` already enables QHS). For `controller_fw`, copy your own matching WCN7850 `hmtbtfw20.tlv` and `hmtnv20.b39` pair into `/data/adb/shizuka_galaxy/import/controller_fw/` (verified by SHA-256 against `profiles/*/controller-fw.json`; see [AGENTS.md](AGENTS.md) for the full bring-up guide).
+
 ## Build
 
 Requires Android SDK, NDK `26.1.10909125`, JDK 17 or 21, Docker, and `zip`:
