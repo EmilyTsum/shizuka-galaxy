@@ -1,74 +1,49 @@
 # Shizuka
 
-aptX Adaptive が無効化された Snapdragon 版 Galaxy で、aptX Adaptive / aptX Lossless（A2DP）と
-aptX Adaptive LE（LE Audio）を使えるようにし、エンコーダの品質を固定する root モジュール＋操作アプリです。
+Snapdragon 版 Galaxy で aptX Adaptive / aptX Lossless（A2DP）および aptX Adaptive LE（LE Audio）を有効化し、エンコーダ品質を固定する root モジュール＋操作アプリです。
 
-開発中でリリースはまだありません。設計メモは [docs/design-decisions.md](docs/design-decisions.md)、他機種での対応・診断手順は [docs/adding-a-device.md](docs/adding-a-device.md) にあります。
+> 開発中のためリリースはまだありません。他機種での対応・診断手順は [docs/adding-a-device.md](docs/adding-a-device.md) を参照してください。
 
 ## 対応機種
 
-実機検証済みは Galaxy S25（`SM-S931Z`）ですが、**他の Snapdragon 版 Samsung Galaxy（S23 / S24 / S25 Ultra / Z Fold / Z Flip / Tab S 等）** でも、専用プロファイルがなければ汎用プロファイル（`samsung-qcom-generic`）へ自動フォールバックし、端末上のバイナリを動的解析してパッチを移植します（`shizuka dev probe` で事前に互換性を診断可能）。詳しくは [docs/adding-a-device.md](docs/adding-a-device.md) を参照してください。
+実機検証済みは Galaxy S25（`SM-S931Z`）。専用プロファイルがない他の Snapdragon 版 Galaxy でも `samsung-qcom-generic` へ自動フォールバックし、端末上で動的解析してパッチを移植します（`shizuka dev probe` で互換性を事前確認可能。詳細は [docs/adding-a-device.md](docs/adding-a-device.md)）。
 
 ## 機能
 
-機能ごとにアプリでオン／オフします。初めてオンにするときは試用として適用され、確定しなければ自動で元に戻ります。
+各機能はアプリで個別にオン／オフできます（初回は試用モードで適用され、確定しなければ自動で戻ります）。
 
-| 機能 | 内容 |
-|---|---|
-| aptX Adaptive | A2DP で aptX Adaptive（最大 96 kHz / 24 bit）・aptX Lossless・aptX HD を使えるようにする |
-| 品質固定 | A2DP の aptX Adaptive の品質レベルをイヤホン×モードごとに固定する |
-| コントローラのファームウェア | 同じチップ向けの新しい Bluetooth ファームウェアに差し替える（QHS も有効になる） |
-| QHS | 純正ファームウェアのまま QHS（コントローラの高速リンク）だけを有効にする |
-| aptX Adaptive LE | LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）や低遅延ゲームモード（LC3 7.5 ms、`lc3_ll`）を使えるようにする。品質（QHS 3〜6 の自動／固定）、伝送遅延（標準 ~104 ms・バランス ~74 ms・低遅延 ~29 ms・超低遅延 ~14 ms）、CIS の再確立（`shizuka qlea restart`）を Bluetooth 再起動なしで切り替えられる |
+- **aptX Adaptive**: A2DP で aptX Adaptive（最大 96 kHz / 24 bit）・aptX Lossless・aptX HD を有効化
+- **品質固定**: A2DP の aptX Adaptive の品質レベルをイヤホン×モードごとに固定
+- **コントローラのファームウェア**: 同一チップ向けの新しい Bluetooth ファームウェアに差し替え（QHS も有効化）
+- **QHS**: 純正ファームウェアのまま QHS（高速リンク）のみ有効化
+- **aptX Adaptive LE**: LE Audio で aptX Adaptive（48 kHz Lossless・96 kHz）および低遅延ゲームモード（LC3 7.5 ms、`lc3_ll`）を有効化。品質（QHS 3〜6 の自動／固定）、4 段階の伝送遅延（約 104 / 74 / 29 / 14 ms）、CIS の再確立（`shizuka qlea restart`）を Bluetooth 再起動なしで切り替え可能
 
-ほかに、LE Audio / A2DP を切り替えるクイック設定タイル、再生中のステータス通知、同じ操作ができる CLI（`shizuka help`）があります。
+ほかに LE Audio / A2DP 切り替え用クイック設定タイル、再生中ステータス通知、CLI（`shizuka help`）を備えています。
 
-## 構成
+## インストール
 
-| ディレクトリ | 中身 |
-|---|---|
-| `app/` | Android アプリ（Kotlin＋OneUI）。同じ APK を root ヘルパーと CLI も `app_process` で使う |
-| `module/` | KernelSU / APatch / Magisk 用モジュール（ID `shizuka_galaxy`） |
-| `native/` | 端末上で純正ライブラリに追加するペイロード（品質固定・aptX・aptX Adaptive LE）とヘルパー用の小さなツール |
-| `profiles/` | 機種ごとのパッチ定義（バイトパターン＋置換、検証済みハッシュ） |
-| `tools/` | ビルドとパッケージングのスクリプト |
-| `docs/` | 設計と実機検証の記録 |
+1. KernelSU / APatch / Magisk でモジュール ZIP をインストールし、再起動します。
+2. 起動後にアプリが自動導入されるので、root マネージャーで Shizuka に root 権限を許可します。
+3. アプリから必要な機能をオンにします（初回は試用となり、確定しなければ自動で元に戻ります）。
+4. 再起動後は自動適用されません。通知・アプリの「適用」・`shizuka apply` のいずれかで適用してください。
 
-ZIP にはパッチ定義だけを入れ、ベンダーのバイナリは再配布しません。パッチは端末上で当てます。
-
-## インストールと動作
-
-1. root マネージャー（KernelSU / APatch / Magisk）でモジュール ZIP を入れて再起動します。インストールの時点では端末に何も変更を加えません。
-2. 起動後、モジュールが Shizuka アプリを自動で入れ、root のヘルパーを起動します。
-3. アプリを開き、root マネージャーで Shizuka に root 権限を許可します（KernelSU / APatch はマネージャーのスーパーユーザー画面）。通知の権限はモジュールが付けます。
-4. 機能をアプリでオンにします。初回は試用で、確定しなければ数分で元に戻ります。
-5. 再起動したあとは、オンの機能も「未適用」で待ちます。通知・アプリの「適用」・`shizuka apply` で適用します（起動時に自動では適用しません）。
-
-モジュールを削除すると、次の起動の完了後に、機能が変えたシステムプロパティ（aptX の `persist.*` など）を元に戻し、状態フォルダ（`/data/adb/shizuka_galaxy`）を消します。Bluetooth は次に再起動したときに元の値を読みます。アプリは別にアンインストールしてください。
+ZIP にはパッチ定義のみを含み、端末上で純正ファイルにパッチを当てます。アンインストール後の再起動時に変更したシステムプロパティと状態フォルダは元に戻ります（アプリは別途アンインストール）。
 
 ## ビルド
 
-Android SDK（`local.properties` の `sdk.dir` か `ANDROID_HOME`）、SDK 配下の NDK `26.1.10909125`（別の場所なら `ANDROID_NDK_HOME`）、JDK 17、Docker、`zip` が必要です。
+Android SDK・NDK `26.1.10909125`・JDK 17 または 21・Docker・`zip` が必要です。
 
 ```bash
 tools/build-module.sh
 ```
 
-`out/shizuka-galaxy-<version>.zip` ができます（Gradle 8.10 は JDK 17 または 21 が必要で、JDK 27 では動きません）。
+`out/shizuka-galaxy-<version>.zip` が生成されます。
 
-### 開発中の実機への反映
+## 免責事項
 
-モジュールを一度入れた端末には、再起動なしで次のように反映します。
-
-```bash
-tools/deploy-dev.sh
-```
-
-ZIP をビルドしてモジュールのフォルダを丸ごと置き換え、アプリを入れ、helper を再起動します。
-
-アプリだけを `adb install` したり、`shizuka.apk` や `native/` を手でモジュールにコピーしたりしないでください。次の起動で `service.sh` がモジュール側の APK を入れ直します。また、root マネージャーで ZIP を入れて再起動を待っている間は、その ZIP が次の起動でモジュールを丸ごと置き換えます。`deploy-dev.sh` はこの再起動待ちの ZIP も消します。
-
-`shizuka status` の `module` 行には、ビルド元のコミットと日時が出ます。再起動待ちの ZIP がある間は警告も出ます。
+- root 権限でシステムを改変するため、**自己責任**で利用してください。
+- Samsung / Qualcomm / Xiaomi 等とは無関係の非公式プロジェクトです。
+- ベンダーのバイナリやファームウェアは再配布しません。
 
 ## ライセンス
 
@@ -78,28 +53,51 @@ GPL-3.0-or-later（[LICENSE](LICENSE)）。OneUI デザインライブラリ（O
 
 # Shizuka (English)
 
-A root module and companion app for Snapdragon Galaxy phones where aptX Adaptive is disabled.
-It enables aptX Adaptive / aptX Lossless over A2DP and aptX Adaptive LE over LE Audio, and can lock the encoder quality level.
+A root module and companion app for Snapdragon Galaxy devices that enables aptX Adaptive / Lossless (A2DP) and aptX Adaptive LE (LE Audio), with per-earbud encoder quality locking.
 
-Features (each turned on and off in the app; the first time runs as a trial that is undone unless you keep it):
-aptX Adaptive (including aptX Lossless and aptX HD), quality lock (A2DP, per earbuds and mode), controller firmware (newer Bluetooth firmware for the same chip, with QHS),
-QHS alone, and aptX Adaptive LE (48 kHz Lossless and 96 kHz over LE Audio, with QHS quality profiles, 4-step transport latency — ~104 / 74 / 29 / 14 ms — manual CIS reopen via `shizuka qlea restart`, and a low-latency LC3 7.5 ms `lc3_ll` game mode).
-Also a quick settings tile to switch between LE Audio and A2DP, a playback status notification, and a CLI (`shizuka help`).
+> **Work in progress**: no release is available yet. See [docs/adding-a-device.md](docs/adding-a-device.md) for multi-device support and `shizuka dev probe`.
 
-> **Work in progress**: there is no working release yet. See [docs/design-decisions.md](docs/design-decisions.md) (Japanese) and [docs/adding-a-device.md](docs/adding-a-device.md) (multi-device support & `shizuka dev probe`).
+## Supported Devices
 
-Verified on Galaxy S25 (`SM-S931Z`), and designed to auto-port across other Snapdragon Samsung Galaxy devices via `samsung-qcom-generic` dynamic binary/NVM analysis (`AptxPort`, `GslAnalyzer`, `BtaoQleaPatcher`, `QleaJniPatcher`, and `QualcommBtSoc`).
+Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)).
 
-- `app/`: Android app (Kotlin + OneUI). The same APK also runs the root helper and the CLI through `app_process`.
-- `module/`: KernelSU / APatch / Magisk module (ID `shizuka_galaxy`).
-- `native/`: payloads added to stock libraries on the device (quality lock, aptX, aptX Adaptive LE) and small tools the helper runs.
-- `profiles/`: per-device patch definitions (byte patterns + replacements, verified hashes).
-- `tools/`: build and packaging scripts.
+## Features
 
-Install: flash the ZIP in KernelSU / APatch / Magisk and reboot (the installer changes nothing on the phone).
-After boot the module installs the app and starts the root helper. Open the app and allow it root access in your root manager.
-After each reboot, features that are on wait for Apply (notification, the app, or `shizuka apply`); nothing is applied automatically at boot.
+Each feature is toggled individually in the app (first activation runs as a trial with automatic rollback):
 
-The ZIP carries patch definitions only. Vendor binaries are never redistributed; patches are applied on the device.
+- **aptX Adaptive**: enables aptX Adaptive (up to 96 kHz / 24-bit), aptX Lossless, and aptX HD over A2DP
+- **Quality lock**: locks A2DP aptX Adaptive encoder level per earbuds and mode
+- **Controller firmware**: uses newer Bluetooth firmware for the same chip (includes QHS)
+- **QHS**: enables QHS alone on stock firmware
+- **aptX Adaptive LE**: enables aptX Adaptive (48 kHz Lossless, 96 kHz) and low-latency game mode (LC3 7.5 ms, `lc3_ll`) over LE Audio, with QHS 3–6 profiles, 4-step transport latency (~104 / 74 / 29 / 14 ms), and CIS reopen (`shizuka qlea restart`) without restarting Bluetooth
 
-License: GPL-3.0-or-later.
+Also includes an LE Audio / A2DP Quick Settings tile, a playback status notification, and a CLI (`shizuka help`).
+
+## Install
+
+1. Flash the module ZIP in KernelSU / APatch / Magisk and reboot.
+2. Open the auto-installed Shizuka app and grant it root access in your root manager.
+3. Turn on features in the app (first run is a trial that reverts automatically if not kept).
+4. After each reboot, features wait for manual apply via the notification, the app, or `shizuka apply`.
+
+Only patch definitions are packaged; vendor binaries are patched on the device and never redistributed. Uninstalling restores modified system properties on the next boot (uninstall the app separately).
+
+## Build
+
+Requires Android SDK, NDK `26.1.10909125`, JDK 17 or 21, Docker, and `zip`:
+
+```bash
+tools/build-module.sh
+```
+
+Outputs `out/shizuka-galaxy-<version>.zip`.
+
+## Disclaimer
+
+- This module modifies system components with root access. **Use at your own risk.**
+- Unofficial project, not affiliated with Samsung, Qualcomm, or Xiaomi.
+- Vendor binaries and firmware are not redistributed.
+
+## License
+
+GPL-3.0-or-later ([LICENSE](LICENSE)). OneUIProject design libraries are MIT / Apache-2.0.
