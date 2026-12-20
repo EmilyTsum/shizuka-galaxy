@@ -41,5 +41,6 @@ To pin verified hashes or handle models where the generic fallback needs overrid
 
 ## Notes
 
+- **Non-Snapdragon SoCs excluded**: Exynos, MediaTek, Tensor, and Samsung-SoC devices are rejected in `DeviceProfile` even if a Qualcomm Bluetooth/Wi-Fi combo chip property is present.
 - **ADSP PCM input**: For aptX Adaptive, Qualcomm's ADSP expects **24-bit PCM** across sample rates and detects 16-bit sources when the lowest 8 bits are zero.
 - **Controller firmware (`controller_fw`) sources**: For WCN7850 (Hamilton, ROM 2.0), the user must supply a matching `hmtbtfw20.tlv` and `hmtnv20.b39` pair from a compatible release (never redistributed by this project) into `/data/adb/shizuka_galaxy/import/controller_fw/`.

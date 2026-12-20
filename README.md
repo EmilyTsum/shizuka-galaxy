@@ -6,7 +6,7 @@ A root module and companion app for Snapdragon Galaxy devices that enables aptX 
 
 ## Supported Devices
 
-Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)).
+Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)). Exynos and MediaTek Galaxy models are excluded even when paired with a Qualcomm wireless chip.
 
 ## Features
 

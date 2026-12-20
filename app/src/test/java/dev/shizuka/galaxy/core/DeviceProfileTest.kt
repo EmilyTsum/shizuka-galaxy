@@ -76,4 +76,37 @@ class DeviceProfileTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun rejectsExynosAndMediaTekGalaxiesEvenWithQcomRadio() {
+        val root = Files.createTempDirectory("device-profile-non-qcom").toFile()
+        try {
+            writeProfile(root, "samsung-sm-s931z-dzif", """{"ro.product.model": "SM-S931Z"}""")
+
+            val exynos = mapOf(
+                "ro.product.manufacturer" to "samsung",
+                "ro.soc.manufacturer" to "Samsung",
+                "ro.board.platform" to "s5e9945",
+                "persist.vendor.qcom.bluetooth.soc" to "hamilton",
+            )
+            assertNull(DeviceProfile.detect(root, property = { exynos[it].orEmpty() }, fileExists = { false }))
+
+            val mediatek = mapOf(
+                "ro.product.manufacturer" to "samsung",
+                "ro.board.platform" to "mt6895",
+                "persist.vendor.qcom.bluetooth.soc" to "hamilton",
+            )
+            assertNull(DeviceProfile.detect(root, property = { mediatek[it].orEmpty() }, fileExists = { false }))
+
+            val qtiOnly = mapOf(
+                "ro.product.manufacturer" to "samsung",
+                "ro.soc.manufacturer" to "QTI",
+            )
+            val detected = DeviceProfile.detect(root, property = { qtiOnly[it].orEmpty() }, fileExists = { false })
+            assertNotNull(detected)
+            assertEquals(DeviceProfile.GENERIC_QCOM_ID, detected!!.id)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

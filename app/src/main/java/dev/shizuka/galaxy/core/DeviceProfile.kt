@@ -53,6 +53,14 @@ data class DeviceProfile(
     companion object {
         const val GENERIC_QCOM_ID = "samsung-qcom-generic"
         private const val DEFAULT_FALLBACK_ID = "samsung-sm-s931z-dzif"
+        private val NON_QCOM_TOKENS = listOf("exynos", "mediatek", "tensor", "s5e", "mtk", "google", "samsung")
+        private val NON_QCOM_BOARD_REGEX = Regex("^(mt|gs)[0-9].*|^zuma.*")
+
+        private fun isNonSnapdragonValue(raw: String): Boolean {
+            val v = raw.trim().lowercase(java.util.Locale.ROOT)
+            if (v.isEmpty()) return false
+            return NON_QCOM_TOKENS.any { v.contains(it) } || NON_QCOM_BOARD_REGEX.matches(v)
+        }
 
         fun parse(text: String): DeviceProfile {
             val j = JSONObject(text)
@@ -138,7 +146,15 @@ data class DeviceProfile(
             fileExists: (String) -> Boolean,
         ): DeviceProfile? {
             if (!property("ro.product.manufacturer").equals("samsung", ignoreCase = true)) return null
-            val isQcom = property("ro.hardware").equals("qcom", ignoreCase = true) ||
+            // Reject Exynos / MediaTek / Tensor / Samsung-SoC Galaxies even if a Qualcomm radio chip is present.
+            val socVendor = property("ro.soc.manufacturer").trim().lowercase(java.util.Locale.ROOT)
+            if (isNonSnapdragonValue(socVendor)) return null
+            if (listOf("ro.board.platform", "ro.soc.model", "ro.hardware").any { isNonSnapdragonValue(property(it)) }) {
+                return null
+            }
+            val isQcom = socVendor == "qti" ||
+                socVendor.contains("qualcomm") ||
+                property("ro.hardware").equals("qcom", ignoreCase = true) ||
                 property("persist.vendor.qcom.bluetooth.soc").isNotEmpty() ||
                 property("ro.hardware.egl").equals("adreno", ignoreCase = true) ||
                 fileExists("/proc/1/root/vendor/lib64/libar-gsl.so") ||
