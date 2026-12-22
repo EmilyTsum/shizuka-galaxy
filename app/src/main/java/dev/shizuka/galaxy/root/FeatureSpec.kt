@@ -131,6 +131,7 @@ internal fun writePayload(outDir: File, name: String, bytes: ByteArray, label: S
 class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec {
     override val id = FeatureId.QUALITY_LOCK
     private val service = profile.audioHalService
+    private val supported = profile.qualityLockSupported
     override val watches = listOf<Watch>(ServiceWatch(service))
 
     private val profileFile = profile.file(moduleDir, "gsl-quality-lock.json")
@@ -148,6 +149,7 @@ class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec 
     }
 
     override fun unsupportedReason(): String? {
+        if (!supported) return "quality lock is not yet supported on this device"
         if (!payloadFile.isFile) return "native/qlock.elf is missing from the module"
         val stock = Sys.initView(target)
         if (!stock.isFile) return "$target not found"

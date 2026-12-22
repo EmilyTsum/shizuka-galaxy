@@ -166,6 +166,15 @@ object HelperMain {
             RootFiles.writeAtomic(File(Paths.HELPER_PID), "${Os.getpid()}\n", 0b110_000_000)
         }.onFailure { log("failed to write ${Paths.HELPER_PID}: ${it.message}") }
         log("shizuka-helper ${BuildConfig.VERSION_NAME} started (module=$moduleDir, pid=${Os.getpid()})")
+        // service.sh runs this on boot, but a soft reboot of system_server can restart
+        // only the helper while the module APK is already newer. Ensure the installed
+        // app follows the module without waiting for another full boot.
+        Thread({
+            runCatching {
+                Thread.sleep(3_000)
+                ensureModuleApkInstalled(moduleDir)
+            }.onFailure { log("app auto-update failed: ${it.message}") }
+        }, "app-auto-update").apply { isDaemon = true; start() }
         // app_process's default handler reports a crash to ActivityManager,
         // which has no app record for us and files it as a system_server
         // crash (One UI then shows "Serious software issue"). Log and exit.
@@ -1148,4 +1157,42 @@ object HelperMain {
     }.getOrElse { hookAddress = null; null }
 
     private fun log(msg: String) = println("${System.currentTimeMillis()} $msg")
+
+    /** Installs the module's bundled app when the installed package/marker is stale. */
+    private fun ensureModuleApkInstalled(moduleDir: File) {
+        val apk = File(moduleDir, "shizuka.apk")
+        if (!apk.isFile) {
+            log("app auto-update: ${apk.path} is missing")
+            return
+        }
+        val sha = runCatching { Sys.sha256(apk) }.getOrNull() ?: run {
+            log("app auto-update: failed to hash ${apk.path}")
+            return
+        }
+        val marker = File(Paths.STATE_DIR, "app.sha256")
+        fun packagePresent(): Boolean = runCatching {
+            val out = Sys.run("pm", "path", "dev.shizuka.galaxy", timeoutS = 10)
+            out.code == 0 && out.text.contains("package:")
+        }.getOrDefault(false)
+        val marked = runCatching { marker.readText().trim() }.getOrDefault("")
+        if (marked == sha && packagePresent()) return
+        log("app auto-update: installing dev.shizuka.galaxy ($sha)")
+        val quoted = apk.path.replace("'", "'\\''")
+        val cmd = "cat '$quoted' | pm install -r -d -g -S ${apk.length()} 2>&1"
+        var last = ""
+        for (attempt in 1..2) {
+            val out = runCatching {
+                Sys.runProcess(ProcessBuilder("sh", "-c", cmd), timeoutMs = 90_000, timeoutText = "pm install timeout")
+            }.getOrElse { Sys.Out(-1, it.message ?: it.toString()) }
+            last = out.text
+            if (out.code == 0 && out.text.contains("Success")) {
+                runCatching { RootFiles.writeAtomic(marker, "$sha\n", 0b110_000_000) }
+                log("app auto-update: installed $sha")
+                return
+            }
+            log("app auto-update attempt $attempt failed (code=${out.code}): ${out.text.take(500)}")
+            if (attempt < 2) Thread.sleep(2_000)
+        }
+        log("app auto-update: giving up: ${last.take(500)}")
+    }
 }

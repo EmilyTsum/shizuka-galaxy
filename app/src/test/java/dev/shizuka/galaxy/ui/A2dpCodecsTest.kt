@@ -55,9 +55,9 @@ class A2dpCodecsTest {
         assertEquals(Setting(LOSSLESS, HQ, 44100, 16), A2dpCodecs.change(offered, from, family = LOSSLESS))
     }
 
-    @Test fun backToAdaptiveFromLosslessKeepsTheRateAndTakesTheHighestDepth() {
+    @Test fun backToAdaptiveFromLosslessPicksTheHighestRateAndDepth() {
         val from = Setting(LOSSLESS, HQ, 44100, 16)
-        assertEquals(Setting(ADAPTIVE, HQ, 44100, 24), A2dpCodecs.change(offered, from, family = ADAPTIVE))
+        assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, from, family = ADAPTIVE))
     }
 
     @Test fun aDepthPickedWithinTheSameCodecIsKept() {

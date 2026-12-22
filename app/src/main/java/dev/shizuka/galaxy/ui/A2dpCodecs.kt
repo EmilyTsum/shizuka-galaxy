@@ -76,16 +76,17 @@ internal object A2dpCodecs {
         val m = if (f == LOSSLESS || !allowLl) HQ else mode ?: from?.mode?.takeIf { from.family == ADAPTIVE } ?: HQ
         val llLimited = f == ADAPTIVE && m == LL && llMaxRateHz != null
         val returnFromLl = f == ADAPTIVE && m == HQ && from?.family == ADAPTIVE && from.mode == LL
+        val returnFromLossless = f == ADAPTIVE && from?.family == LOSSLESS
         val wantRate = when {
             llLimited -> llMaxRateHz!!
-            returnFromLl -> caps.rates.first()
+            returnFromLl || returnFromLossless -> caps.rates.first()
             else -> rate ?: from?.rate ?: caps.rates.first()
         }
         val r = wantRate.takeIf { it in caps.rates }
             ?: caps.rates.minWith(compareBy<Int> { abs(it - wantRate) }.thenByDescending { it })
         val wantBits = when {
             llLimited -> 24
-            returnFromLl -> caps.bits.first()
+            returnFromLl || returnFromLossless -> caps.bits.first()
             else -> bits ?: from?.takeIf { it.family == f }?.bits
         }
         val b = wantBits?.takeIf { it in caps.bits } ?: caps.bits.first()

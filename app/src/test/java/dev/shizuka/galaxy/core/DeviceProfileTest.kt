@@ -117,6 +117,7 @@ class DeviceProfileTest {
         org.junit.Assert.assertTrue(profile.aptxLlSupported)
         assertEquals(48000, profile.aptxLlMaxRateHz)
         assertNull(profile.modeOf(ActiveCodec("AA", null, 12, 44100, 16, 0)))
+        assertNull(profile.modeOf(ActiveCodec("AA", null, 7, 96000, 24, 4096)))
         val s25 = DeviceProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/device.json").readText())
         org.junit.Assert.assertTrue(s25.aptxLlSupported)
         assertNull(s25.aptxLlMaxRateHz)
