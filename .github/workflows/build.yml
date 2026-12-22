@@ -6,6 +6,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: "Device profile (SHIZUKA_PROFILE)"
+        required: false
+        default: "samsung-sm-s931z-dzif"
+        type: choice
+        options:
+          - samsung-sm-s931z-dzif
+          - samsung-sm-f971b
 
 permissions:
   contents: read
@@ -67,6 +76,8 @@ jobs:
         run: ./gradlew :app:testReleaseUnitTest
 
       - name: Build module ZIP
+        env:
+          SHIZUKA_PROFILE: ${{ inputs.profile || 'samsung-sm-s931z-dzif' }}
         run: tools/build-module.sh
 
       - name: Upload module ZIP
