@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Engineering guide for coding agents working on `shizuka-galaxy` (`shizuka_galaxy` root module + companion app for Snapdragon Samsung Galaxy devices).
+Engineering guide for coding agents working on `shizuka-galaxy` (`shizuka_galaxy` root module + companion app for Snapdragon Samsung Galaxy devices). If you want to adapt this project to your own Galaxy, please read this markdown file.
 
 ## 1. Non-Negotiable Rules
 
