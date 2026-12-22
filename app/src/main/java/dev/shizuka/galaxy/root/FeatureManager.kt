@@ -110,6 +110,15 @@ class FeatureManager(
 
     private fun record(id: FeatureId) = records[id] ?: FeatureRecord()
 
+    /** QHS or controller_fw supplies the QHS-capable NVM that qlea requires. */
+    private fun qhsOrControllerFwEnabled(): Boolean =
+        record(FeatureId.QHS).phase != Phase.OFF || record(FeatureId.CONTROLLER_FW).phase != Phase.OFF
+
+    private fun isMountedFeature(id: FeatureId): Boolean {
+        val r = record(id)
+        return r.phase != Phase.OFF && r.mounts.isNotEmpty() && r.mounts.all { isMountedPayload(it) }
+    }
+
     /** True when an ON feature's stored mounts were built with a different recipe version than its current spec. */
     private fun isStale(id: FeatureId): Boolean {
         val spec = specs[id] ?: return false
@@ -556,6 +565,9 @@ class FeatureManager(
 
     private fun apply(id: FeatureId, spec: FeatureSpec, trialSeconds: Int): JSONObject {
         spec.unsupportedReason()?.let { return failOff(id, "${id.key} is not supported: $it") }
+        if (id == FeatureId.QLEA && !(isMountedFeature(FeatureId.QHS) || isMountedFeature(FeatureId.CONTROLLER_FW))) {
+            return failOff(id, "${id.key} cannot be applied now: turn QHS or controller_fw on first")
+        }
         spec.notReadyReason()?.let { return failOff(id, "${id.key} cannot be applied now: $it") }
         val sharedTargets = sharedTargetsOf(id)
         val activeBefore = activeMountedIds(excluding = setOf(id))
@@ -789,13 +801,25 @@ class FeatureManager(
                 drop(id, "${e.message}")
             }
         }
-        // QLEA requires controller_fw: if controller_fw was turned off before restart, drop QLEA too.
-        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF) {
-            if (mounted.remove(FeatureId.QLEA)) {
-                built[FeatureId.QLEA]?.let { runCatching { unmountAll(it) } }
-                drop(FeatureId.QLEA, "controller_fw failed to apply")
-            } else if (FeatureId.QLEA in pendingApply) {
-                drop(FeatureId.QLEA, "controller_fw failed to apply")
+        // QLEA requires qhs or controller_fw: it must be successfully mounted in this apply
+        // (or already mounted); merely being ON and pending after a reboot is not enough.
+        fun dependencyAvailable(id: FeatureId): Boolean = id in mounted || isMountedFeature(id)
+        if (!(dependencyAvailable(FeatureId.QHS) || dependencyAvailable(FeatureId.CONTROLLER_FW))) {
+            val depStillOn = qhsOrControllerFwEnabled()
+            val qleaTouched = FeatureId.QLEA in built || FeatureId.QLEA in pendingApply || FeatureId.QLEA in ids
+            if (qleaTouched) {
+                if (depStillOn) {
+                    // Dependency is ON but not ready yet (e.g. Bluetooth off): keep QLEA pending.
+                    if (mounted.remove(FeatureId.QLEA)) {
+                        built[FeatureId.QLEA]?.let { runCatching { unmountAll(it) } }
+                    }
+                    pendingApply.add(FeatureId.QLEA)
+                } else {
+                    if (mounted.remove(FeatureId.QLEA)) {
+                        built[FeatureId.QLEA]?.let { runCatching { unmountAll(it) } }
+                    }
+                    drop(FeatureId.QLEA, "qhs/controller_fw failed to apply")
+                }
             }
         }
         // Recompose for exactly the features that passed, then restart once for all of them.
@@ -823,16 +847,16 @@ class FeatureManager(
                 failed += "${id.key} ($why)"
             }
         }
-        // If controller_fw failed post-restart and was turned off, revert QLEA before resync/restart.
-        if (record(FeatureId.CONTROLLER_FW).phase == Phase.OFF && isFeatureEnabled(FeatureId.QLEA)) {
+        // If both qhs and controller_fw failed post-restart and were turned off, revert QLEA before resync/restart.
+        if (!qhsOrControllerFwEnabled() && isFeatureEnabled(FeatureId.QLEA)) {
             val qleaMounts = built[FeatureId.QLEA] ?: exclusive(FeatureId.QLEA, record(FeatureId.QLEA).mounts)
             runCatching { unmountAll(qleaMounts) }
             specs[FeatureId.QLEA]?.let { if (it !in revert) revert += it }
             applied.remove(FeatureId.QLEA.key)
             pendingApply.remove(FeatureId.QLEA)
             touched += sharedTargetsOf(FeatureId.QLEA)
-            setOff(FeatureId.QLEA, "failed to apply: controller_fw failed to apply")
-            failed += "${FeatureId.QLEA.key} (controller_fw failed to apply)"
+            setOff(FeatureId.QLEA, "failed to apply: qhs/controller_fw failed to apply")
+            failed += "${FeatureId.QLEA.key} (qhs/controller_fw failed to apply)"
         }
         if (revert.isNotEmpty()) resync(touched, activeMountedIds())
         runCatching { restart(revert, false) }
@@ -874,11 +898,19 @@ class FeatureManager(
      * the user's choice; [done] is the user-facing verb ("turned off").
      */
     fun disable(id: FeatureId, note: String?, done: String = "turned off"): JSONObject {
-        if (id == FeatureId.CONTROLLER_FW && isFeatureEnabled(FeatureId.QLEA)) {
+        if (id == FeatureId.CONTROLLER_FW && isFeatureEnabled(FeatureId.QLEA) &&
+            record(FeatureId.QHS).phase == Phase.OFF) {
             if (note == null) {
                 return fail("controller_fw cannot be turned off while qlea is on: turn qlea off first")
             }
             disable(FeatureId.QLEA, "turned off: controller_fw was disabled")
+        }
+        if (id == FeatureId.QHS && isFeatureEnabled(FeatureId.QLEA) &&
+            record(FeatureId.CONTROLLER_FW).phase == Phase.OFF) {
+            if (note == null) {
+                return fail("qhs cannot be turned off while qlea is on: turn qlea off first")
+            }
+            disable(FeatureId.QLEA, "turned off: qhs was disabled")
         }
         val r = record(id)
         val spec = specs[id]

@@ -43,7 +43,7 @@ To pin verified hashes or handle models where the generic fallback needs overrid
 
 ## Notes
 
-- **Galaxy Z Fold8 experimental profile**: `profiles/samsung-sm-f971b/` is a static ROM port for `SM-F971B` (One UI 9, ganges, AOSP Bluetooth Audio HAL, analyzed from `F971BXXS5AZL5`). It includes QHS NVM hashes and an AOSP aptX Adaptive payload; dynamic QLEA/quality-lock patching is expected to work from the same analysis. It is not yet verified on a device. Build a Fold8 module with `SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh` (the profile's `aptx.json` carries the AOSP payload defines and hook map).
+- **Galaxy Z Fold8 experimental profile**: `profiles/samsung-sm-f971b/` is a static ROM port for `SM-F971B` (One UI 9, ganges, AOSP Bluetooth Audio HAL, analyzed from `F971BXXS5AZL5`). It includes QHS NVM hashes, an AOSP aptX Adaptive payload, and dynamic QLEA/quality-lock patching, but the quality-lock encoder SG and all runtime behavior are unverified on a device. Build a Fold8 module with `SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh` (the profile's `aptx.json` carries the AOSP payload defines and hook map).
 
 - **Non-Snapdragon SoCs excluded**: Exynos, MediaTek, Tensor, and Samsung-SoC devices are rejected in `DeviceProfile` even if a Qualcomm Bluetooth/Wi-Fi combo chip property is present.
 - **ADSP PCM input**: For aptX Adaptive, Qualcomm's ADSP expects **24-bit PCM** across sample rates and detects 16-bit sources when the lowest 8 bits are zero.

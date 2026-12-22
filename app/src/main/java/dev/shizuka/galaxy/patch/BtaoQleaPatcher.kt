@@ -18,7 +18,7 @@ import java.nio.ByteOrder
  * Ganges (Z Fold8) has two LC3-config fill paths in `audio_get_codec_config`
  * that converge on one continuation; both are hooked at that common point.
  *
- * The 248-byte AArch64 hook stub is placed in the zero-filled page slack at the end
+ * The AArch64 hook stub (248 bytes for one path, up to 512 bytes for multiple paths) is placed in the zero-filled page slack at the end
  * of the executable PT_LOAD segment (extending `p_filesz` and `p_memsz` within the
  * existing 16 KB page, requiring no new program header).
  */
@@ -32,7 +32,7 @@ object BtaoQleaPatcher {
         val cfgBranchSite: Long,               // vaddr of `b <returnTarget>`
         val cfgReturnTarget: Long,             // original branch target
         val cfgBaseReg: Int,                   // register holding audio_le_audio_config* (e.g. x20)
-        val frameDurSpOffset: Int,             // stack offset of frame_duration (e.g. 0x90)
+        val frameDurSpOffset: Int,             // stack offset of frame_duration (e.g. 0x90 on S25, 0x80 on Fold8)
         val logPrintPlt: Long,                 // vaddr of __android_log_print@plt
         val rxPhdrIndex: Int,                  // PT_LOAD index of RX segment
         val caveVa: Long,                      // aligned VA inside RX page slack
@@ -138,12 +138,23 @@ object BtaoQleaPatcher {
                 }
             }
             val word = u32At(elf, target)
-            if (A64.target(word, target) != null) {
-                throw PatchException("audio_le_audio_config continuation is PC-relative")
+            if (!isSafeReplay(word)) {
+                throw PatchException("audio_le_audio_config continuation is not a safe register move")
             }
             branchSite = target
             returnTarget = target + 4
             replayWord = word
+        }
+        // Each fill path must reach its hook point straight-line after the qword store.
+        for ((sturPc, branch, _) in blocks) {
+            val end = branch?.first ?: branchSite
+            var pc2 = sturPc + 4
+            while (pc2 < end) {
+                if (isControlTransfer(u32At(elf, pc2))) {
+                    throw PatchException("audio_le_audio_config path branches before its hook point")
+                }
+                pc2 += 4
+            }
         }
 
         // 4. Find code cave in RX PT_LOAD page slack (64-byte aligned).
@@ -314,6 +325,20 @@ object BtaoQleaPatcher {
                     if ((bi and 0xffc003ffL) == (0xb94003e0L or fdReg.toLong())) {
                         return (((bi shr 10) and 0xfffL) * 4L).toInt()
                     }
+                    // ldp wA, wB, [sp, #imm] => 0x29400000; second register is at imm+4.
+                    if ((bi and 0xbfc00000L) == 0x29400000L) {
+                        val rn = ((bi shr 5) and 0x1fL).toInt()
+                        val rt = (bi and 0x1fL).toInt()
+                        val rt2 = ((bi shr 10) and 0x1fL).toInt()
+                        if (rt == fdReg || rt2 == fdReg) {
+                            if (rn != 31) return null
+                            val imm = signExtend((bi shr 15) and 0x7fL, 7).toInt() * 4
+                            if (imm < 0) return null
+                            return imm + if (rt2 == fdReg) 4 else 0
+                        }
+                    }
+                    // A load from any other base overwrites fdReg; do not reach past it.
+                    if ((bi and 0xffc003ffL) == (0xb9400000L or fdReg.toLong())) return null
                     back -= 4
                 }
             }
@@ -362,6 +387,9 @@ object BtaoQleaPatcher {
             (insn and 0x7e000000L) == 0x34000000L ||    // cbz, cbnz
             (insn and 0x7e000000L) == 0x36000000L ||    // tbz, tbnz
             (insn and 0xfe000000L) == 0xd6000000L       // br, blr, ret
+    /** Only a register-to-register `mov xD, xM` is replayed after the hook. */
+    private fun isSafeReplay(insn: Long): Boolean =
+        (insn and 0xffe0ffe0L) == 0xaa0003e0L
     private fun signExtend(v: Long, bits: Int): Long = (v shl (64 - bits)) shr (64 - bits)
 
     private fun ldrWSp(rt: Int, off: Int): Long {

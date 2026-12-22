@@ -14,15 +14,16 @@ import java.io.IOException
 /**
  * qhs: Qualcomm High Speed on the Bluetooth controller, which aptX Lossless
  * needs for its link rate (ported from the old module's qhs-nvm.sh). Two
- * bytes of the controller NVM (/vendor/firmware/hmtnv20.b39) are patched and
+ * bytes of the controller NVM (e.g. Hamilton hmtnv20.b39, Ganges gngbtnv20.b3f) are patched and
  * bind-mounted in init's namespace; the Bluetooth HAL sends the NVM to the
  * controller each time the radio powers up.
  *
  * Bringing it live (as the old module did): BLE "always scanning" off for
  * the moment, Bluetooth off, the Bluetooth process stopped so the HAL closes
  * and the controller powers down even if BLE stays in use, Bluetooth on, the
- * setting back. The controller's feature bits (vendor command 0x1d) show
- * whether it took the NVM. Re-applied by the helper after boot.
+ * setting back. Hamilton's feature bits (vendor command 0x1d) show whether it
+ * took the NVM; Ganges profiles can disable that readback explicitly.
+ * Re-applied by the helper after boot.
  */
 class QhsFeature(
     moduleDir: File,

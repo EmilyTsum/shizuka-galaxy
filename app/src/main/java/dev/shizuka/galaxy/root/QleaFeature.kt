@@ -57,6 +57,8 @@ class QleaFeature(
      * the device profile's own `qlea.json`.
      */
     private fun resolveQleaProfileFile(moduleDir: File, profile: DeviceProfile): File {
+        val own = File(moduleDir, "profiles/${profile.id}/qlea.json")
+        if (own.isFile) return own
         val jniSha = listOf(
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
@@ -417,6 +419,10 @@ class QleaFeature(
     fun sendQhsEnableHci(btAdapter: BluetoothAdapter, btPid: Int? = Sys.bluetoothPid(), force: Boolean = false): QhsHciResult {
         val q = qlea ?: return QhsHciResult.FAILED
         if (!btAdapter.isEnabled) return QhsHciResult.FAILED
+        if (!q.qhsHciEnabled) {
+            if (btPid != null) lastQhsSentBtPid = btPid
+            return QhsHciResult.ALREADY_SENT
+        }
         if (!force && btPid != null && btPid == lastQhsSentBtPid) return QhsHciResult.ALREADY_SENT
         var allOk = true
         for (cmd in q.qhsHciCommands) {
@@ -460,6 +466,14 @@ class QleaFeature(
         force: Boolean = false,
     ): QhsHciResult {
         if (!btAdapter.isEnabled) return QhsHciResult.FAILED
+        val q = qlea ?: return QhsHciResult.FAILED
+        if (!q.qhsHciEnabled) {
+            if (btPid != null) {
+                lastLatencyBtPid = btPid
+                lastLatencyApplied = latency
+            }
+            return QhsHciResult.ALREADY_SENT
+        }
         if (!force && btPid != null && btPid == lastLatencyBtPid && latency == lastLatencyApplied) {
             return QhsHciResult.ALREADY_SENT
         }

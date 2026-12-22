@@ -94,11 +94,17 @@ class QhsProfileTest {
     }
 
     @Test
-    fun parsesProfileWithoutControllerFeatureReadback() {
-        val p = QhsProfile.parse(qhsJson().replace(Regex(""",\s*"controller_features":\s*\{[^}]*\}"""), ""))
+    fun parsesProfileWithExplicitlyDisabledControllerReadback() {
+        val noFeatures = qhsJson().replace(Regex(""",\s*"controller_features":\s*\{[^}]*\}"""), "")
+        val p = QhsProfile.parse(noFeatures.replace("\"schema\": 1,", "\"schema\": 1,\n  \"controller_readback\": false,"))
         assertFalse(p.controllerReadback)
         assertEquals(29, p.ocf)
         assertTrue(profile.controllerReadback)
+    }
+
+    @Test(expected = PatchException::class)
+    fun parseRejectsMissingControllerFeaturesWhenReadbackNotDisabled() {
+        QhsProfile.parse(qhsJson().replace(Regex(""",\s*"controller_features":\s*\{[^}]*\}"""), ""))
     }
 
     @Test

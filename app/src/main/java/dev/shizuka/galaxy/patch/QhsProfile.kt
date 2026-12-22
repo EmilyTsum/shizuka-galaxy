@@ -67,34 +67,42 @@ data class QhsProfile(
 
     companion object {
         fun parse(text: String): QhsProfile {
-            val j = JSONObject(text)
-            if (j.getInt("schema") != 1) throw PatchException("unsupported qhs profile schema")
-            val e = j.getJSONArray("edits")
-            val fw = j.getJSONObject("firmware")
-            val soc = j.getJSONObject("soc")
-            val cf = j.optJSONObject("controller_features")
-            return QhsProfile(
-                target = j.getString("target"),
-                stockSha256 = j.getString("stock_sha256"),
-                patchedSha256 = j.getString("patched_sha256"),
-                edits = (0 until e.length()).map { i ->
-                    val o = e.getJSONObject(i)
-                    Edit(
-                        o.getInt("offset"),
-                        parseHexByte(o.getString("before"), "edits[$i].before"),
-                        parseHexByte(o.getString("after"), "edits[$i].after"),
-                    )
-                },
-                firmwarePath = fw.getString("path"),
-                firmwareSha256 = fw.getString("sha256"),
-                socProperty = soc.getString("property"),
-                socValue = soc.getString("value"),
-                halService = j.getString("hal_service"),
-                ocf = cf?.optInt("ocf", 29) ?: 29,
-                enabledHex = cf?.optString("enabled_hex").orEmpty(),
-                disabledHex = cf?.optString("disabled_hex").orEmpty(),
-                controllerReadback = cf != null,
-            )
+            try {
+                val j = JSONObject(text)
+                if (j.getInt("schema") != 1) throw PatchException("unsupported qhs profile schema")
+                val e = j.getJSONArray("edits")
+                val fw = j.getJSONObject("firmware")
+                val soc = j.getJSONObject("soc")
+                val readback = j.optBoolean("controller_readback", true)
+                val cf = j.optJSONObject("controller_features")
+                if (readback && cf == null) throw PatchException("qhs profile is missing controller_features")
+                return QhsProfile(
+                    target = j.getString("target"),
+                    stockSha256 = j.getString("stock_sha256"),
+                    patchedSha256 = j.getString("patched_sha256"),
+                    edits = (0 until e.length()).map { i ->
+                        val o = e.getJSONObject(i)
+                        Edit(
+                            o.getInt("offset"),
+                            parseHexByte(o.getString("before"), "edits[$i].before"),
+                            parseHexByte(o.getString("after"), "edits[$i].after"),
+                        )
+                    },
+                    firmwarePath = fw.getString("path"),
+                    firmwareSha256 = fw.getString("sha256"),
+                    socProperty = soc.getString("property"),
+                    socValue = soc.getString("value"),
+                    halService = j.getString("hal_service"),
+                    ocf = cf?.getInt("ocf") ?: 29,
+                    enabledHex = cf?.getString("enabled_hex").orEmpty(),
+                    disabledHex = cf?.getString("disabled_hex").orEmpty(),
+                    controllerReadback = readback,
+                )
+            } catch (e: PatchException) {
+                throw e
+            } catch (e: Exception) {
+                throw PatchException("invalid qhs profile: ${e.message}")
+            }
         }
 
         private fun parseHexByte(raw: String, field: String): Byte {

@@ -3,6 +3,7 @@ package dev.shizuka.galaxy.patch
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -37,8 +38,14 @@ class AppendPatcherTest {
     fun reproducesTestedLibraries() {
         for (t in profile.targets) {
             val r = AppendPatcher.patch(stock(t), File(native, t.payload).readBytes(), t, profile.metadataVa)
-            assertEquals(t.key, t.testedPatchedSha256, r.sha256)
-            assertTrue(r.tested)
+            if (t.testedPatchedSha256 != null) {
+                assertEquals(t.key, t.testedPatchedSha256, r.sha256)
+                assertTrue(r.tested)
+            } else {
+                // Experimental device profiles (e.g. Fold8) have no device-tested hash yet.
+                assertFalse(r.tested)
+                assertTrue(r.sha256.isNotEmpty())
+            }
         }
     }
 

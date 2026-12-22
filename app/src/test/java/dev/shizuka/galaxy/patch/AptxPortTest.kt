@@ -60,8 +60,12 @@ class AptxPortTest {
             val lib = spec.libTable
             if (t.key == "jni") {
                 // S25 has 14 entries; the AOSP Fold8 profile appends active_peer_codec/bta_av_co.
-                assertTrue(lib!!.words >= 14)
+                assertTrue(lib!!.words == 14 || lib.words == 16)
                 assertEquals(0xea65e0L, pl.u64(pl.fileOffset(lib.vaddr + 8L * 13, 8)))
+                if (lib.words == 16) {
+                    assertEquals(0x64a204L, pl.u64(pl.fileOffset(lib.vaddr + 8L * 14, 8)))
+                    assertEquals(0xf14388L, pl.u64(pl.fileOffset(lib.vaddr + 8L * 15, 8)))
+                }
             } else {
                 assertEquals(null, lib)
             }
@@ -94,7 +98,12 @@ class AptxPortTest {
     fun portsOnTopOfTheQleaLayer() {
         val t = profile.targets.first { it.key == "jni" }
         val q = QleaProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/qlea.json").readText())
-        val layered = q.patchElf(q.jni, stock(t))
+        val stockBytes = stock(t)
+        val layered = if (AppendPatcher.sha256(stockBytes) == q.jni.stockSha256) {
+            q.patchElf(q.jni, stockBytes)
+        } else {
+            QleaJniPatcher.patch(stockBytes, q.jni)
+        }
         val p = AptxPort.port(layered, payload(t), t, profile.metadataVa)
         for ((a, b) in t.edits.zip(p.target.edits)) {
             assertEquals(a.what, a.vaddr, b.vaddr)
@@ -129,16 +138,16 @@ class AptxPortTest {
         refuses(t, bytes, "hook equal: 0 matches")
     }
 
-    /** The HAL: a build where ReportAudioConfig's entry changed is refused. */
+    /** The HAL: a build where the hooked validator/config entry changed is refused. */
     @Test
     fun refusesAHalWhoseHookDiffers() {
         val t = profile.targets.first { it.key == "hal" }
         val bytes = stock(t)
-        val w = t.port!!.windows.first { it.name == "hook report_config" }
+        val w = t.port!!.windows.first { it.name.startsWith("hook ") }
         val elf = Elf64(bytes)
         val off = elf.fileOffset(w.templateVa + 8, 4)
         bytes[off] = (bytes[off] + 1).toByte()
-        refuses(t, bytes, "hook report_config: 0 matches")
+        refuses(t, bytes, "${w.name}: 0 matches")
     }
 
     /** Without the GOT slot the payload frees through, nothing is patched. */

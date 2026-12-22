@@ -20,8 +20,8 @@ import org.json.JSONObject
 /**
  * aptx: turns on aptX Adaptive (ported from the old s25_aptx_adaptive module).
  * Patches libbluetooth_jni.so and Bluetooth.apk (Bluetooth app, mounted in
- * zygote64's namespace only) and libsehbluetooth_audio_session_aidl.so
- * (audio HAL, init's namespace), and sets the Bluetooth codec properties.
+ * zygote64's namespace only) and the profile's Bluetooth audio session HAL
+ * (Samsung SEH or AOSP AIDL, init's namespace), and sets the codec properties.
  * The APK is never in init's namespace: a zygote restarted by a soft reboot
  * would copy it, and the new system_server would take it for an update of
  * the Bluetooth app (a shared-UID system app) and reset its permissions.

@@ -146,16 +146,7 @@
           "before": "3f2303d55e8600f8"
         }
       ],
-      "dispatch": [
-        {
-          "name": "offload",
-          "site": "0x648b88",
-          "match": "0x648bc4",
-          "resume": "0x648b8c",
-          "other": 2,
-          "before": "1f090071"
-        }
-      ],
+      "dispatch": [],
       "patches": [
         {
           "what": "enable-hd-slot",
@@ -166,7 +157,7 @@
         {
           "what": "dispatch-private-adaptive-offload-builder",
           "vaddr": "0x648ba4",
-          "after": "e1060054",
+          "after": "61070054",
           "before": "c1050054"
         }
       ],
@@ -389,28 +380,28 @@
             "hex": "d503233ff800865ed101c3ffa9047bfdf9002bf5a9064ff4910103fdd53bd055aa0003f4f94016a8f81f83a8f9400413aa1303e097f42f10f9401288b40000a8"
           },
           {
+            "name": "patch enable-hd-slot+0",
+            "function": "_ZN10A2dpCodecs18isSupportedCodecSsE23btav_a2dp_codec_index_t",
+            "va": "0x95c4a0",
+            "hex": "b9000fe0528000205400030c71000d1f540006c07100151f54000ac07100191f54001001"
+          },
+          {
             "name": "lib bta_av_co adrp, lib bta_av_co use",
             "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
             "va": "0x648af4",
             "hex": "528002c0390003f4d63f01001400015590004660910e2000940005beaa0003f491106a60940c504b"
           },
           {
-            "name": "dispatch offload site, dispatch offload resume, patch dispatch-private-adaptive-offload-builder+0, dispatch offload match",
+            "name": "patch dispatch-private-adaptive-offload-builder+0",
             "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
-            "va": "0x648b78",
-            "hex": "a904abe9f9002fe8942057f9b9402fe87100091f5400012d7100151f540001cc71000d1f540007a07100111f540005c15280021b14000053340001a87100051f540007407100091f540004e15280009b1400004c7100191f540006407100211f"
+            "va": "0x648b94",
+            "hex": "540001cc71000d1f540007a07100111f540005c15280021b14000053340001a87100051f"
           },
           {
             "name": "patch dispatch-private-adaptive-offload-builder+0 target",
             "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
-            "va": "0x648c70",
-            "hex": "b0ffd2c391201863f90053ffd102c3a2910283e5528000c052800244140000a05280011b"
-          },
-          {
-            "name": "patch enable-hd-slot+0",
-            "function": "_ZN10A2dpCodecs18isSupportedCodecSsE23btav_a2dp_codec_index_t",
-            "va": "0x95c4a0",
-            "hex": "b9000fe0528000205400030c71000d1f540006c07100151f54000ac07100191f54001001"
+            "va": "0x648c80",
+            "hex": "910283e5528000c052800244140000a05280011b140000195280081b140000175280005b"
           },
           {
             "name": "lib operator_new call",

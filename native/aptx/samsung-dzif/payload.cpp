@@ -426,7 +426,9 @@ static bool finish_adaptive(uint8_t *out, void *codec) {
     if (*(uint32_t *)(out + 0x58) != 3)
         return false;
     auto new_bytes = reinterpret_cast<void *(*)(size_t)>(base() + s25_lib[s25::lib::operator_new]);
-    auto *stream = (uint8_t *)new_bytes(S25_LATENCY_TAGGED_BYTES);
+    // AOSP HAL has no S25 report_config hook to strip an APSS-only suffix on UPDATE;
+    // use the plain 11-byte controller stream (same as the S26 Ultra fork).
+    auto *stream = (uint8_t *)new_bytes(S25_LATENCY_STREAM_BYTES);
     if (!stream)
         return false;
     memcpy(stream, selected + 18, 11);
@@ -447,10 +449,10 @@ static bool finish_adaptive(uint8_t *out, void *codec) {
         a->buffering[3] = 100;
     }
     a->fade_ms = 255;
-    a->stream = {stream, stream + S25_LATENCY_TAGGED_BYTES, stream + S25_LATENCY_TAGGED_BYTES};
+    a->stream = {stream, stream + S25_LATENCY_STREAM_BYTES, stream + S25_LATENCY_STREAM_BYTES};
     *(uint32_t *)(out + 0x58) = 4;
     *(uint32_t *)out = S25_HAL_ADAPTIVE_TYPE;
-    return s25::latency_tag_write(out, flags) && s25::adaptive_valid(out);
+    return s25::adaptive_valid(out);
 }
 extern "C" bool s25_hal_codec(const uint8_t *ahal, uint8_t *out) {
     if (!ahal || !out || *(const int32_t *)(ahal + 0x20) != s25::kPrivateAdaptive)

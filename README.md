@@ -8,7 +8,7 @@ Download the latest release from [GitHub Releases](https://github.com/EmilyTsum/
 
 Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)). Exynos and MediaTek Galaxy models are excluded even when paired with a Qualcomm wireless chip.
 
-**Galaxy Z Fold8 (`SM-F971B`) — experimental, not yet verified on a device**: the `samsung-sm-f971b` profile covers the Ganges QHS NVM overlay, QLEA dynamic patching, quality lock, and an AOSP Bluetooth Audio HAL aptX Adaptive payload (`SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh`). Treat it as a static ROM port until on-device testing is done.
+**Galaxy Z Fold8 (`SM-F971B`) — experimental, not yet verified on a device**: the `samsung-sm-f971b` profile includes the Ganges QHS NVM overlay, dynamic QLEA patching, and an AOSP Bluetooth Audio HAL aptX Adaptive payload (`SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh`). Quality-lock dynamic analysis passes, but its encoder SG and all features still need on-device verification; treat this as a static ROM port for now.
 
 ## Features
 

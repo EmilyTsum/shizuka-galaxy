@@ -83,9 +83,9 @@ object QualcommNvm {
     }
 
     /**
-     * Enables Qualcomm High Speed (QHS) in any Hamilton-family TLV NVM by
-     * patching Tag 161 byte 0 (set bit 0: 0x02 -> 0x03) and Tag 162 byte 0
-     * (0x00 -> 0x01), without relying on hardcoded byte offsets.
+     * Enables Qualcomm High Speed (QHS) in a Qualcomm TLV NVM by patching
+     * Tag 161 byte 0 to 0x03 (Hamilton stock 0x02, Ganges stock 0x00) and
+     * Tag 162 byte 0 to 0x01 (stock 0x00), without relying on hardcoded byte offsets.
      */
     fun enableQhs(stock: ByteArray): ByteArray {
         val list = entries(stock)
@@ -97,8 +97,8 @@ object QualcommNvm {
         val cur161 = out[t161.valueOffset].toInt() and 0xff
         val cur162 = out[t162.valueOffset].toInt() and 0xff
         // Hamilton ships 0x02 (bit 1 set) and enabling adds bit 0 -> 0x03.
-        // Ganges ships 0x00 and uses the same enabled value 0x03.
-        val next161 = if (cur161 == 0x00) 0x03 else cur161 or 0x01
+        // Ganges ships 0x00 and uses the same enabled value 0x03 (both low bits).
+        val next161 = if (cur161 in 0x00..0x03) 0x03 else cur161 or 0x01
         val next162 = if (cur162 == 0) 0x01 else cur162
         if (next161 == cur161 && next162 == cur162) {
             throw PatchException("NVM already has QHS enabled")

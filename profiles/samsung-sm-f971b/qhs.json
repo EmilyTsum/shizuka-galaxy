@@ -13,5 +13,6 @@
   },
   "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "ganges" },
   "hal_service": "vendor.bluetooth-aidl-qti",
+  "controller_readback": false,
   "notes": "Ganges (SM-F971B, F971BXXS5AZL5) BT NVM: Tag 161 byte 0 0x00 -> 0x03 and Tag 162 byte 0 0x00 -> 0x01 at value offsets 4348 / 4486. Ganges does not report QHS in its vendor feature bytes, so controller feature readback is skipped; the mounted NVM hash is still verified."
 }

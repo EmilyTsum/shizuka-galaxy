@@ -24,6 +24,8 @@ class QleaProfile(
     val dspConfigPath: String,
     val qhsHciOcf: Int,
     val qhsHciCommands: List<ByteArray>,
+    /** Ganges does not use the Hamilton BTM_ConfigQHS / Tag 248 host requests until verified. */
+    val qhsHciEnabled: Boolean = true,
 ) {
     class FileEdit(val offset: Int, val before: ByteArray, val after: ByteArray) {
         init {
@@ -195,11 +197,23 @@ class QleaProfile(
 
         val kvSlice = stockXml.substring(kvStart, kvEnd)
         val lineRegex = Regex(
-            """^[ \t]*<graph_kv\s+key="${Regex.escape(usecaseKv.removeKey)}"\s+value="${Regex.escape(usecaseKv.removeValue)}"\s*/>\r?\n""",
+            """^[ \t]*<graph_kv\b[^>]*\bkey\s*=\s*"${Regex.escape(usecaseKv.removeKey)}"[^>]*\bvalue\s*=\s*"${Regex.escape(usecaseKv.removeValue)}"[^>]*/>[ \t]*\r?\n""",
             RegexOption.MULTILINE,
         )
         val matches = lineRegex.findAll(kvSlice).toList()
-        if (matches.isEmpty()) return stockXml // already in the desired state (e.g. Ganges stock XML)
+        if (matches.isEmpty()) {
+            // Only a block with no such graph_kv key is already in the desired state (Ganges stock).
+            // If the key is present in an unexpected layout, fail instead of silently keeping it.
+            val keyPresent = Regex(
+                """<graph_kv\b[^>]*\bkey\s*=\s*"${Regex.escape(usecaseKv.removeKey)}"[^>]*>""",
+            ).containsMatchIn(kvSlice)
+            if (keyPresent) {
+                throw PatchException(
+                    "usecaseKvManager.xml has ${usecaseKv.removeKey} in an unexpected layout in ${usecaseKv.codecFormat}",
+                )
+            }
+            return stockXml
+        }
         if (matches.size > 1) {
             throw PatchException(
                 "usecaseKvManager.xml expected at most 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}",
@@ -239,9 +253,10 @@ class QleaProfile(
             require(allPaths.toSet().size == allPaths.size) { "duplicate target path in qlea.json" }
             val qhsHciOcf = parseHexInt(j.getString("qhs_hci_ocf"))
             require(qhsHciOcf in 0..0x3ff) { "invalid qhs_hci_ocf 0x${qhsHciOcf.toString(16)}" }
+            val qhsHciEnabled = j.optBoolean("qhs_hci_enabled", true)
             val cmds = j.getJSONArray("qhs_hci_commands")
             val qhsHciCommands = List(cmds.length()) { decodeHex(cmds.getString(it)) }
-            require(qhsHciCommands.isNotEmpty() && qhsHciCommands.all { it.isNotEmpty() }) {
+            require(!qhsHciEnabled || (qhsHciCommands.isNotEmpty() && qhsHciCommands.all { it.isNotEmpty() })) {
                 "qhs_hci_commands must be non-empty"
             }
             QleaProfile(
@@ -253,6 +268,7 @@ class QleaProfile(
                 dspConfigPath = j.getString("dsp_config_path"),
                 qhsHciOcf = qhsHciOcf,
                 qhsHciCommands = qhsHciCommands,
+                qhsHciEnabled = qhsHciEnabled,
             )
         } catch (e: JSONException) {
             throw PatchException("invalid qlea.json: ${e.message}")
