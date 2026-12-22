@@ -46,6 +46,15 @@ class FeatureManager(
 ) {
     companion object {
         const val DEFAULT_TRIAL_S = 180
+        internal val OTHER_OPS = setOf(
+            "codec",
+            "qlea_config",
+            "qlea_restart",
+            "transport_policy",
+            "hci_vendor",
+            "notify",
+            "lock",
+        )
         private const val TRIAL_CRASHES = 2
         private const val ON_CRASHES = 3
         private const val ON_CRASH_WINDOW_MS = 120_000L
@@ -486,7 +495,7 @@ class FeatureManager(
 
     fun handle(req: JSONObject): JSONObject {
         val op = req.optString("op")
-        if (op == "codec" || op == "qlea_config" || op == "qlea_restart" || op == "transport_policy" || op == "hci_vendor") {
+        if (op in OTHER_OPS) {
             return otherRequest(req) ?: fail("$op is not available")
         }
         if (op == "apply") {
