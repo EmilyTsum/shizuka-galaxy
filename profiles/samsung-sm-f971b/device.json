@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "samsung-sm-f971b",
+  "match": {
+    "ro.product.model": "SM-F971B"
+  },
+  "audio_hal_service": "vendor.audio-hal-aidl",
+  "codec_types": {
+    "aptx_adaptive": 7,
+    "aptx_lossless": 12,
+    "aptx_ll": 13
+  },
+  "aptx_adaptive_specific1": {
+    "hq": 4096,
+    "ll": 8192
+  },
+  "init_rate_codes": {
+    "44100": 2,
+    "48000": 1,
+    "96000": 3
+  },
+  "notes": "Galaxy Z Fold8 (SM-F971B). Static ROM analysis: ganges Bluetooth controller, AOSP Bluetooth Audio HAL, One UI 9. qhs.json hashes are from F971BXXS5AZL5 (EUX, 2026-12-02). Other feature profiles fall back to the S25 template and use the dynamic patchers; aptX Adaptive A2DP over the AOSP HAL is experimental."
+}

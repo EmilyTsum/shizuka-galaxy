@@ -77,7 +77,7 @@ internal class FeaturesFragment : ShizukaFragment() {
 
     /** Why a feature cannot be turned on: in the user's words where there is something to do, else the helper's. */
     private fun unavailableText(reason: String): String = when {
-        "turn controller_fw on first" in reason -> getString(R.string.unavailable_needs_fw)
+        "turn QHS or controller_fw on first" in reason -> getString(R.string.unavailable_needs_fw)
         reason.startsWith("already on with controller_fw") -> getString(R.string.unavailable_in_fw)
         "turn qhs off first" in reason -> getString(R.string.unavailable_qhs_on)
         reason == "the Bluetooth process is not running" -> getString(R.string.unavailable_bt_off)

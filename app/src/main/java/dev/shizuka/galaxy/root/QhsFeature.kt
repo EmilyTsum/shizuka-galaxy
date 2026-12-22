@@ -112,7 +112,7 @@ class QhsFeature(
         val q = qhs ?: return false
         val hal = Sys.servicePid(RadioCycle.halService(q.halService)) ?: return false
         if (mounts.any { Sys.sha256(Sys.view(hal, it.target)) != it.payloadSha256 }) return false
-        if (!radio.readController(q.ocf) { q.features(it).qhsOn }) {
+        if (q.controllerReadback && !radio.readController(q.ocf) { q.features(it).qhsOn }) {
             throw IOException("controller does not report QHS after loading the patched NVM")
         }
         return true

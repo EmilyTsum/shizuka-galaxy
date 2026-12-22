@@ -57,12 +57,8 @@ class QleaProfileTest {
         assertFalse(patched.contains("0xB5000007"))
         assertTrue(patched.contains("0xB5000005"))
         assertTrue(patched.contains("0xB4000003"))
-        try {
-            p.patchUsecaseKvManager(patched)
-            fail("expected failure when line already removed")
-        } catch (_: PatchException) {
-            // expected
-        }
+        // Already in the desired state (Ganges stock): idempotent no-op.
+        assertEquals(patched, p.patchUsecaseKvManager(patched))
     }
 
     @Test
@@ -239,10 +235,17 @@ class QleaProfileTest {
         assertPatchEx("missing Media scenario") {
             p.patchAudioSetScenarios("""{"scenarios": []}""", QleaPriority.LOSSLESS_48)
         }
-        assertPatchEx("missing graph_kv line") {
-            p.patchUsecaseKvManager(
-                """<device id="PAL_DEVICE_IN_BLUETOOTH_BLE"><keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE"></keys_and_values></device>""",
-            )
-        }
+        val alreadyClean =
+            """<device id="PAL_DEVICE_IN_BLUETOOTH_BLE"><keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE"></keys_and_values></device>"""
+        assertEquals(alreadyClean, p.patchUsecaseKvManager(alreadyClean))
+        val duplicated = """
+            <device id="PAL_DEVICE_IN_BLUETOOTH_BLE">
+                <keys_and_values CodecFormat="CODEC_TYPE_APTX_AD_QLEA" Hostless="TRUE">
+                    <graph_kv key="0xB5000000" value="0xB5000007"/>
+                    <graph_kv key="0xB5000000" value="0xB5000007"/>
+                </keys_and_values>
+            </device>
+        """.trimIndent()
+        assertPatchEx("duplicate graph_kv lines") { p.patchUsecaseKvManager(duplicated) }
     }
 }

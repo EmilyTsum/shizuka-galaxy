@@ -111,7 +111,7 @@
     <string name="feature_pending">オン・適用待ち</string>
     <string name="feature_trial_left">試用中・確定しなければ %1$d:%2$02d 後に元に戻ります</string>
     <string name="feature_unsupported">使えません: %1$s</string>
-    <string name="unavailable_needs_fw">先に「コントローラのファームウェア」をオンにしてください</string>
+    <string name="unavailable_needs_fw">先に「QHS」または「コントローラのファームウェア」をオンにしてください</string>
     <string name="unavailable_in_fw">「コントローラのファームウェア」で有効になっています</string>
     <string name="unavailable_qhs_on">先に「QHS」をオフにしてください</string>
     <string name="unavailable_bt_off">Bluetooth をオンにすると使えます</string>

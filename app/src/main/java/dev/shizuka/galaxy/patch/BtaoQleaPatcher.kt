@@ -10,10 +10,13 @@ import java.nio.ByteOrder
  *
  * 1. Two `AUDIO_FORMAT_LC3` (`0x2b000000`) format stores (`mov wD, #0x2b000000; str wD, [xRn]`)
  *    -> overridden to `CODEC_TYPE_APTX_AD_QLEA` (`0x30000000`) when `frame_duration == 15000 us`.
- * 2. One `audio_le_audio_config` fill block (`stur q?, [xBase, #0x59] ... b <return>`)
+ * 2. One or more `audio_le_audio_config` fill blocks (`stur q?, [xBase, #0x59] ... b <return>`)
  *    -> populates `api_version=0x21`, `bit_depth=24`, `mode=1`, and 16-byte QLEA V2
  *       vendor_specific caps (`0f ff 0a 00 0b 11 00 02 28 01 ...`), then logs via
  *       `__android_log_print@plt`.
+ *
+ * Ganges (Z Fold8) has two LC3-config fill paths in `audio_get_codec_config`
+ * that converge on one continuation; both are hooked at that common point.
  *
  * The 248-byte AArch64 hook stub is placed in the zero-filled page slack at the end
  * of the executable PT_LOAD segment (extending `p_filesz` and `p_memsz` within the
@@ -34,6 +37,10 @@ object BtaoQleaPatcher {
         val rxPhdrIndex: Int,                  // PT_LOAD index of RX segment
         val caveVa: Long,                      // aligned VA inside RX page slack
         val caveFileOff: Int,                  // file offset of caveVa
+        /** Original instruction at a shared continuation hook, replayed by the stub. */
+        val cfgReplayWord: Long? = null,
+        /** Space reserved for the hook stub inside the RX page slack. */
+        val stubBytes: Int = STUB_BYTES,
     )
 
     fun analyze(stock: ByteArray): Sites {
@@ -64,7 +71,7 @@ object BtaoQleaPatcher {
             throw PatchException("expected 2 LC3 format sites in btaudio_offload_if.so, found ${fmtSites.size}")
         }
 
-        // 2. Find `stur q?, [xBase, #0x59]` (unique LC3 config block).
+        // 2. Find `stur q?, [xBase, #0x59]` (one or more LC3 config fill blocks).
         val sturSites = mutableListOf<Pair<Long, Int>>()
         pc = textStart
         while (pc + 4 <= textEnd) {
@@ -75,35 +82,72 @@ object BtaoQleaPatcher {
             }
             pc += 4
         }
-        if (sturSites.size != 1) {
-            throw PatchException("expected 1 audio_le_audio_config block in btaudio_offload_if.so, found ${sturSites.size}")
+        if (sturSites.isEmpty()) {
+            throw PatchException("expected at least 1 audio_le_audio_config block in btaudio_offload_if.so, found 0")
         }
-        val (sturPc, baseReg) = sturSites.single()
-        require(baseReg in 19..28) { "audio_le_audio_config base register x$baseReg is not callee-saved (x19..x28)" }
+        val bases = sturSites.map { it.second }.distinct()
+        require(bases.size == 1 && bases.single() in 19..28) {
+            "audio_le_audio_config base registers are not one callee-saved x19..x28"
+        }
+        val baseReg = bases.single()
 
-        // Find the terminating unconditional branch `b <returnTarget>` within +16 instructions of sturPc.
-        var branchSite: Long? = null
-        var returnTarget: Long? = null
-        for (k in 1..16) {
-            val cur = sturPc + k * 4L
-            if (cur + 4 > textEnd) break
-            val target = bTarget(cur, u32At(elf, cur))
-            if (target != null) {
-                branchSite = cur
-                returnTarget = target
-                break
+        val blocks = sturSites.map { (sturPc, _) ->
+            val branch = (1..24).firstNotNullOfOrNull { k ->
+                val cur = sturPc + k * 4L
+                if (cur + 4 > textEnd) null
+                else bTarget(cur, u32At(elf, cur))?.let { cur to it }
             }
+            val frameDur = findFrameDurationSpOffset(elf, sturPc, baseReg, textStart)
+                ?: throw PatchException("could not determine frame_duration stack offset in btaudio_offload_if.so")
+            Triple(sturPc, branch, frameDur)
         }
-        if (branchSite == null || returnTarget == null) {
-            throw PatchException("could not find terminating branch after audio_le_audio_config fill")
-        }
+        val frameDurOff = blocks.map { it.third }.distinct().singleOrNull()
+            ?: throw PatchException("audio_le_audio_config paths use different frame_duration stack offsets")
 
-        // 3. Extract `frame_duration` stack offset: find store to [xBase, #0xc] before sturPc,
-        //    then trace back to `ldr w<FdReg>, [sp, #off]`.
-        val frameDurOff = findFrameDurationSpOffset(elf, sturPc, baseReg, textStart)
-            ?: throw PatchException("could not determine frame_duration stack offset in btaudio_offload_if.so")
+        // 3. Choose the config hook site. A single fill block hooks its terminating branch.
+        //    Multiple fill paths (Ganges) must converge on one continuation; hook it once and replay
+        //    the original instruction there.
+        val branchSite: Long
+        val returnTarget: Long
+        val replayWord: Long?
+        if (blocks.size == 1) {
+            val bw = blocks.single().second
+                ?: throw PatchException("could not find terminating branch after audio_le_audio_config fill")
+            branchSite = bw.first
+            returnTarget = bw.second
+            replayWord = null
+        } else {
+            val branchBlocks = blocks.filter { it.second != null }
+            val targets = branchBlocks.map { it.second!!.second }.distinct()
+            if (targets.size != 1) {
+                throw PatchException("multiple audio_le_audio_config blocks do not share one continuation")
+            }
+            val target = targets.single()
+            if (blocks.any { it.first >= target } || target + 4 > textEnd) {
+                throw PatchException("audio_le_audio_config continuation lies inside a fill block")
+            }
+            for ((sturPc, branch, _) in blocks) {
+                if (branch == null) {
+                    var pc2 = sturPc + 4
+                    while (pc2 < target) {
+                        if (isControlTransfer(u32At(elf, pc2))) {
+                            throw PatchException("audio_le_audio_config path leaves before the shared continuation")
+                        }
+                        pc2 += 4
+                    }
+                }
+            }
+            val word = u32At(elf, target)
+            if (A64.target(word, target) != null) {
+                throw PatchException("audio_le_audio_config continuation is PC-relative")
+            }
+            branchSite = target
+            returnTarget = target + 4
+            replayWord = word
+        }
 
         // 4. Find code cave in RX PT_LOAD page slack (64-byte aligned).
+        val stubBytes = if (blocks.size == 1) STUB_BYTES else 512
         val rxIndex = elf.phdrs.indexOfFirst { it.type == Elf64.PT_LOAD && it.flags == 5 }
         if (rxIndex < 0) throw PatchException("btaudio_offload_if.so has no RX PT_LOAD segment")
         val rx = elf.phdrs[rxIndex]
@@ -113,7 +157,7 @@ object BtaoQleaPatcher {
         val page = rx.align.takeIf { it in MIN_PAGE..MAX_PAGE && (it and (it - 1L)) == 0L } ?: MIN_PAGE
         val caveVa = (rx.vaddr + rx.filesz + 63L) and 63L.inv()
         val caveFileOff = (rx.offset + (caveVa - rx.vaddr)).toInt()
-        val newSz = ((caveVa + STUB_BYTES - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
+        val newSz = ((caveVa + stubBytes - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
         val pageEnd = ((rx.vaddr + rx.memsz + page - 1) / page) * page
         val nextOff = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.offset > rx.offset }.minOfOrNull { it.offset } ?: stock.size.toLong()
         val nextVa = elf.phdrs.filter { it.type == Elf64.PT_LOAD && it.vaddr > rx.vaddr }.minOfOrNull { it.vaddr } ?: Long.MAX_VALUE
@@ -127,7 +171,7 @@ object BtaoQleaPatcher {
             }
         }
 
-        return Sites(fmtSites, branchSite, returnTarget, baseReg, frameDurOff, logPlt, rxIndex, caveVa, caveFileOff)
+        return Sites(fmtSites, branchSite, returnTarget, baseReg, frameDurOff, logPlt, rxIndex, caveVa, caveFileOff, replayWord, stubBytes)
     }
 
     fun patch(stock: ByteArray): ByteArray {
@@ -138,7 +182,7 @@ object BtaoQleaPatcher {
 
         // Extend RX PT_LOAD filesz/memsz to cover the cave (rounded up to 0x800 boundary within page).
         val rx = elf.phdrs[s.rxPhdrIndex]
-        val newSz = ((s.caveVa + STUB_BYTES - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
+        val newSz = ((s.caveVa + s.stubBytes - rx.vaddr) + 0x7ffL) and 0x7ffL.inv()
         val phOff = (elf.phoff + s.rxPhdrIndex * Elf64.PH_SIZE).toInt()
         w.putLong(phOff + 32, newSz)
         w.putLong(phOff + 40, newSz)
@@ -206,6 +250,7 @@ object BtaoQleaPatcher {
         emit(ldrWImm(6, b, 0x10))                       // bit_depth
         emit(blInsn(cur, s.logPrintPlt))                // bl __android_log_print@plt
         val donePc = cur
+        s.cfgReplayWord?.let { emit(it) }               // replay the instruction replaced by the hook
         emit(bInsn(cur, s.cfgReturnTarget))             // b orig_return
 
         // Patch b.ne .Ldone
@@ -220,7 +265,7 @@ object BtaoQleaPatcher {
         )
         val tagBytes = "QLEA_PROTO\u0000".toByteArray(Charsets.US_ASCII)
         val fmtBytes = "btaudio_offload_if: QLEA V2 active! fmt=0x30000000 sr=%u oct=%u fd=%u bits=%u\u0000".toByteArray(Charsets.US_ASCII)
-        if (cur + vsBytes.size + tagBytes.size + fmtBytes.size > s.caveVa + STUB_BYTES) {
+        if (cur + vsBytes.size + tagBytes.size + fmtBytes.size > s.caveVa + s.stubBytes) {
             throw PatchException("QLEA btao stub overflow")
         }
         System.arraycopy(vsBytes, 0, out, (rx.offset + (vsVa - rx.vaddr)).toInt(), vsBytes.size)
@@ -311,6 +356,12 @@ object BtaoQleaPatcher {
     private fun u32At(elf: Elf64, va: Long): Long = elf.u32(elf.fileOffset(va, 4))
     private fun bTarget(pc: Long, insn: Long): Long? =
         if ((insn and 0xfc000000L) == 0x14000000L) pc + signExtend(insn and 0x3ffffffL, 26) * 4 else null
+    private fun isControlTransfer(insn: Long): Boolean =
+        (insn and 0x7c000000L) == 0x14000000L ||        // b, bl
+            (insn and 0xff000010L) == 0x54000000L ||    // b.cond
+            (insn and 0x7e000000L) == 0x34000000L ||    // cbz, cbnz
+            (insn and 0x7e000000L) == 0x36000000L ||    // tbz, tbnz
+            (insn and 0xfe000000L) == 0xd6000000L       // br, blr, ret
     private fun signExtend(v: Long, bits: Int): Long = (v shl (64 - bits)) shr (64 - bits)
 
     private fun ldrWSp(rt: Int, off: Int): Long {

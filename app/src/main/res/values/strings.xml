@@ -112,7 +112,7 @@
     <string name="feature_pending">On · waiting to be applied</string>
     <string name="feature_trial_left">On as a trial · undone in %1$d:%2$02d unless you keep it</string>
     <string name="feature_unsupported">Not available: %1$s</string>
-    <string name="unavailable_needs_fw">Turn on Controller firmware first</string>
+    <string name="unavailable_needs_fw">Turn on QHS or Controller firmware first</string>
     <string name="unavailable_in_fw">Already on: Controller firmware includes it</string>
     <string name="unavailable_qhs_on">Turn off QHS first</string>
     <string name="unavailable_bt_off">Turn on Bluetooth to use it</string>

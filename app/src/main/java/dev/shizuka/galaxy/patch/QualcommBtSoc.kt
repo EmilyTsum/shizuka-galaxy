@@ -27,8 +27,8 @@ enum class QualcommBtSoc(
     /** WCN6750 (mid-range Snapdragon Galaxy models). */
     MOSELLE("moselle", firmwarePrefix = "msbtfw", nvmPrefix = "msnv"),
 
-    /** WCN7851 / newer Qualcomm Bluetooth controllers. */
-    GANGES("ganges", firmwarePrefix = "gnbtfw", nvmPrefix = "gnnv"),
+    /** WCN7851 / newer Qualcomm Bluetooth controllers (Z Fold8 uses gngbtfw/gngbtnv). */
+    GANGES("ganges", firmwarePrefix = "gngbtfw", nvmPrefix = "gngbtnv"),
     KIWI("kiwi", firmwarePrefix = "kwbtfw", nvmPrefix = "kwnv"),
     EVROS("evros", firmwarePrefix = "evbtfw", nvmPrefix = "evnv");
 

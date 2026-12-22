@@ -96,7 +96,9 @@ object QualcommNvm {
         val out = stock.copyOf()
         val cur161 = out[t161.valueOffset].toInt() and 0xff
         val cur162 = out[t162.valueOffset].toInt() and 0xff
-        val next161 = cur161 or 0x01
+        // Hamilton ships 0x02 (bit 1 set) and enabling adds bit 0 -> 0x03.
+        // Ganges ships 0x00 and uses the same enabled value 0x03.
+        val next161 = if (cur161 == 0x00) 0x03 else cur161 or 0x01
         val next162 = if (cur162 == 0) 0x01 else cur162
         if (next161 == cur161 && next162 == cur162) {
             throw PatchException("NVM already has QHS enabled")

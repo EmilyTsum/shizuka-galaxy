@@ -60,6 +60,8 @@ android {
                 "SHIZUKA_QLEA_STOCK_DIR",
                 "SHIZUKA_SOURCE_NVM",
                 "SHIZUKA_BOARD_NVMS",
+                "SHIZUKA_FOLD8_ROM_DIR",
+                "SHIZUKA_APT_JSON",
             )) {
                 providers.environmentVariable(name).orNull?.let { value -> it.environment(name, value) }
             }

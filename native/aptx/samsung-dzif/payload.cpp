@@ -328,6 +328,7 @@ extern "C" void s25_bld_cfg(uint8_t **p, void *cfg) {
     memcpy(*p, ll_output, ll_size);
     *p += ll_size;
 }
+#ifndef S25_AOSP_HAL
 extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     if (!out || !codec)
         return false;
@@ -401,6 +402,72 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     *(uint32_t *)out = 9;
     return s25::latency_tag_write(out, flags) && s25::adaptive_valid(out);
 }
+#else
+// AOSP path: aidl::a2dp::codec::getHalCodecConfiguration(const ahal_codec_configuration &,
+// CodecConfiguration *). The input is flattened: codec index at +0x20 and the btav
+// sample rate / bits / channel enums at +0x28 / +0x2c / +0x30.
+extern "C" __attribute__((visibility("hidden"))) bool tramp_hal_codec(const uint8_t *, uint8_t *);
+static constexpr size_t kAhalCopy = 0x68;
+static bool finish_adaptive(uint8_t *out, void *codec) {
+    if (*(uint32_t *)out != 4)
+        return false;
+    uint8_t proxy[20];
+    memcpy(proxy, (uint8_t *)codec + 0x1a0, sizeof proxy);
+    const uint8_t flags = proxy[13];
+    uint8_t selected[43];
+    if (!s25::proxy_selection(proxy, selected))
+        return false;
+    {
+        Lock guard;
+        memcpy(state.selected, selected, 43);
+        state.selected_seen = 1;
+        state.encoder_mode = s25::hal_mode(s25::flags_mode(flags));
+    }
+    if (*(uint32_t *)(out + 0x58) != 3)
+        return false;
+    auto new_bytes = reinterpret_cast<void *(*)(size_t)>(base() + s25_lib[s25::lib::operator_new]);
+    auto *stream = (uint8_t *)new_bytes(S25_LATENCY_TAGGED_BYTES);
+    if (!stream)
+        return false;
+    memcpy(stream, selected + 18, 11);
+    memset(out + 0x10, 0, 0x48);
+    auto *a = (s25::AdaptiveConfig *)(out + 0x18);
+    a->sample_rate = (selected[9] & 0xf8) == 0xa0   ? 96000
+                     : (selected[9] & 0xf8) == 0x40 ? 44100
+                                                    : 48000;
+    a->channel_mode = 0;
+    a->bits = s25::flags_bits(flags);
+    a->mode = s25::hal_mode(s25::flags_mode(flags));
+    for (unsigned i = 0; i < 6; i++) {
+        a->buffering[i] = i % 2 ? 50 : 20;
+        a->ttp[i] = (int8_t)(selected[11 + i] - 128);
+    }
+    if (s25::flags_mode(flags) == s25::kModeLossless) {
+        a->buffering[2] = 60;
+        a->buffering[3] = 100;
+    }
+    a->fade_ms = 255;
+    a->stream = {stream, stream + S25_LATENCY_TAGGED_BYTES, stream + S25_LATENCY_TAGGED_BYTES};
+    *(uint32_t *)(out + 0x58) = 4;
+    *(uint32_t *)out = S25_HAL_ADAPTIVE_TYPE;
+    return s25::latency_tag_write(out, flags) && s25::adaptive_valid(out);
+}
+extern "C" bool s25_hal_codec(const uint8_t *ahal, uint8_t *out) {
+    if (!ahal || !out || *(const int32_t *)(ahal + 0x20) != s25::kPrivateAdaptive)
+        return tramp_hal_codec(ahal, out);
+    auto current = (void *(*)(void *))(base() + s25_lib[s25::lib::active_peer_codec]);
+    void *codec = current((void *)(base() + s25_lib[s25::lib::bta_av_co]));
+    if (!codec || *(uint32_t *)((uint8_t *)codec + 0x30) != s25::kPrivateAdaptive)
+        return false;
+    alignas(16) uint8_t view[kAhalCopy];
+    memcpy(view, ahal, kAhalCopy);
+    *(int32_t *)(view + 0x20) = 3; // BTAV_A2DP_CODEC_INDEX_SOURCE_APTX_HD
+    *(int32_t *)(view + 0x28) = 2; // BTAV_A2DP_CODEC_SAMPLE_RATE_48000
+    *(int32_t *)(view + 0x2c) = 2; // BTAV_A2DP_CODEC_BITS_PER_SAMPLE_24
+    *(int32_t *)(view + 0x30) = 2; // BTAV_A2DP_CODEC_CHANNEL_MODE_STEREO
+    return tramp_hal_codec(view, out) && finish_adaptive(out, codec);
+}
+#endif
 extern "C" bool s25_adjust_offload(uint8_t *config) {
     if (!config || *(uint32_t *)config != 8)
         return false;
@@ -442,6 +509,7 @@ extern "C" bool s25_specific(void *codec, uint8_t *config) {
     }
     return ok;
 }
+#ifndef S25_AOSP_HAL
 extern "C" bool s25_enabled(const uint8_t *cfg) {
     if (!cfg)
         return false;
@@ -457,14 +525,16 @@ extern "C" bool s25_enabled(const uint8_t *cfg) {
     }
     return tramp_enabled(cfg);
 }
+#endif
 #else
 extern "C" bool s25_validate(const uint8_t *session, const uint8_t *cfg) {
-    if (cfg && *(const uint32_t *)cfg == 9)
+    if (cfg && *(const uint32_t *)cfg == S25_HAL_ADAPTIVE_TYPE)
         return s25::latency_validate_and_capture(session ? *session : 0,
                                                 const_cast<uint8_t *>(cfg));
     s25::latency_context_invalidate();
     return tramp_validate(session, cfg);
 }
+#ifndef S25_AOSP_HAL
 extern "C" void s25_report_config(void *session, const uint8_t *cfg) {
     // START validates before its first copy; UPDATE bypasses validation and instead
     // reaches this entry before both its session copy and its PAL-facing callback.
@@ -475,4 +545,5 @@ extern "C" void s25_report_config(void *session, const uint8_t *cfg) {
         s25::latency_context_invalidate();
     tramp_report_config(session, cfg);
 }
+#endif
 #endif

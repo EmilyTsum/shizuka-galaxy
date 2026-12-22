@@ -10,6 +10,10 @@
 #ifndef S25_R2
 #define S25_R2 1
 #endif
+#ifndef S25_HAL_ADAPTIVE_TYPE
+// Samsung's generated SEH AIDL uses 9; AOSP android.hardware.bluetooth.audio uses 8.
+#define S25_HAL_ADAPTIVE_TYPE 9
+#endif
 namespace s25 {
 int proxy_rate();
 int current_rate();

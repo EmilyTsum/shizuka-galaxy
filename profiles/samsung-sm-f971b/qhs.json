@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "target": "/vendor/firmware/gngbtnv20.b3f",
+  "stock_sha256": "0e206dadbdf77a85f932d5f158a11e38a692e832a094e535e5c766b2e91bbe86",
+  "patched_sha256": "f983323cb97f06a3bb764a58ca7f6e0ca0b5cee01b78ac8668a0140a90bf8e08",
+  "edits": [
+    { "offset": 4348, "before": "00", "after": "03" },
+    { "offset": 4486, "before": "00", "after": "01" }
+  ],
+  "firmware": {
+    "path": "/vendor/firmware/gngbtfw20.tlv",
+    "sha256": "404f23b9ce6e2c37adcb47add40250fc4ba0abefbf85c01848b7167abc566b49"
+  },
+  "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "ganges" },
+  "hal_service": "vendor.bluetooth-aidl-qti",
+  "notes": "Ganges (SM-F971B, F971BXXS5AZL5) BT NVM: Tag 161 byte 0 0x00 -> 0x03 and Tag 162 byte 0 0x00 -> 0x01 at value offsets 4348 / 4486. Ganges does not report QHS in its vendor feature bytes, so controller feature readback is skipped; the mounted NVM hash is still verified."
+}

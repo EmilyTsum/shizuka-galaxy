@@ -189,7 +189,9 @@ object HelperMain {
         qleaFeature = QleaFeature(
             moduleDir, profile, ::adapter,
             settingsProvider = { reloadSettings(); settings.qlea },
-            controllerFwEnabled = { features.isFeatureEnabled(FeatureId.CONTROLLER_FW) },
+            controllerFwEnabled = {
+                features.isFeatureEnabled(FeatureId.QHS) || features.isFeatureEnabled(FeatureId.CONTROLLER_FW)
+            },
             log = ::log,
         )
         features = FeatureManager(

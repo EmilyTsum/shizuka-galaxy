@@ -131,8 +131,10 @@ extern "C" jobjectArray s25_supported(JNIEnv *env, jobject object) {
     if (!found)
         append[extra++] = s25::kPrivateAdaptive;
     append[extra++] = s25::kPublicLossless;
+#ifndef S25_NO_LL
     if (!found_ll)
         append[extra++] = s25::ll::kPublicIndex;
+#endif
     auto *meta = (uintptr_t *)(base() + s25_lib[s25::lib::codec_meta]);
     if (!meta[0])
         return result;

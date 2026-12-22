@@ -2,6 +2,7 @@
 #include "latency_context.h"
 #include "layout.h"
 #include "coexist.h"
+#include "settings.h"
 
 extern "C" {
 __attribute__((visibility("hidden"), aligned(16))) S25LatencyContext s25_latency_context;
@@ -105,7 +106,7 @@ uint32_t latency_config_fingerprint(const uint8_t *cfg) {
     return h;
 }
 bool latency_tag_write(uint8_t *cfg, uint8_t flags) {
-    if (!cfg || le32(cfg) != 9 || le32(cfg + 0x58) != 4) return false;
+    if (!cfg || le32(cfg) != S25_HAL_ADAPTIVE_TYPE || le32(cfg + 0x58) != 4) return false;
     auto &a = *reinterpret_cast<AdaptiveConfig *>(cfg + 0x18);
     if (stream_size(a) != S25_LATENCY_TAGGED_BYTES || !flags_valid(flags) ||
         flags_rate(flags) != a.sample_rate || hal_mode(flags_mode(flags)) != a.mode ||
@@ -118,7 +119,7 @@ bool latency_tag_write(uint8_t *cfg, uint8_t flags) {
     return true;
 }
 bool latency_tag_valid(const uint8_t *cfg) {
-    if (!cfg || le32(cfg) != 9 || le32(cfg + 0x58) != 4) return false;
+    if (!cfg || le32(cfg) != S25_HAL_ADAPTIVE_TYPE || le32(cfg + 0x58) != 4) return false;
     const auto &a = *reinterpret_cast<const AdaptiveConfig *>(cfg + 0x18);
     return stream_size(a) == S25_LATENCY_TAGGED_BYTES &&
            tag_fields_valid(a, a.stream.begin + S25_LATENCY_STREAM_BYTES,
@@ -131,7 +132,7 @@ void latency_context_invalidate() {
 bool latency_validate_and_capture(uint8_t session, uint8_t *cfg) {
     // Validate before trimming: a corrupt tag must never become accepted as legacy.
     bool accepted = (session == 2 || session == 11) && adaptive_valid(cfg);
-    bool adaptive = cfg && le32(cfg) == 9 && le32(cfg + 0x58) == 4;
+    bool adaptive = cfg && le32(cfg) == S25_HAL_ADAPTIVE_TYPE && le32(cfg + 0x58) == 4;
     auto *a = adaptive ? reinterpret_cast<AdaptiveConfig *>(cfg + 0x18) : nullptr;
     size_t n = a ? stream_size(*a) : 0;
     Guard guard;

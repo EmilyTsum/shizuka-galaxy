@@ -59,7 +59,8 @@ class AptxPortTest {
             }
             val lib = spec.libTable
             if (t.key == "jni") {
-                assertEquals(14, lib!!.words)
+                // S25 has 14 entries; the AOSP Fold8 profile appends active_peer_codec/bta_av_co.
+                assertTrue(lib!!.words >= 14)
                 assertEquals(0xea65e0L, pl.u64(pl.fileOffset(lib.vaddr + 8L * 13, 8)))
             } else {
                 assertEquals(null, lib)

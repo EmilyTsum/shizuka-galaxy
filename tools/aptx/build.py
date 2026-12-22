@@ -201,6 +201,7 @@ def build_target(profile, t, out):
         "-mbranch-protection=standard", "-mno-outline-atomics", "-nostdlib", f"-I{gen}",
         f"-DS25_RATE={b['rate']}", f"-DS25_MODE={b['mode']}", f"-DS25_R2={b['r2']}",
     ]
+    cmd += profile.get("defines", [])
     if key == "hal":
         cmd.append("-DS25_HAL_ONLY")
     cmd += [str(SRC / s) for s in SOURCES[profile["backend"]]]
@@ -293,6 +294,8 @@ def build(profile_path, out_dir):
         "apk": profile["apk"],
         "properties": profile["properties"],
     }
+    if "hal_kind" in profile:
+        result["hal_kind"] = profile["hal_kind"]
     (out / "aptx.json").write_text(json.dumps(result, indent=2) + "\n")
     for t in result["targets"]:
         print(t["payload"], t["payload_sha256"])

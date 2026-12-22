@@ -199,9 +199,10 @@ class QleaProfile(
             RegexOption.MULTILINE,
         )
         val matches = lineRegex.findAll(kvSlice).toList()
-        if (matches.size != 1) {
+        if (matches.isEmpty()) return stockXml // already in the desired state (e.g. Ganges stock XML)
+        if (matches.size > 1) {
             throw PatchException(
-                "usecaseKvManager.xml expected 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}",
+                "usecaseKvManager.xml expected at most 1 ${usecaseKv.removeKey}=${usecaseKv.removeValue} line in ${usecaseKv.codecFormat}, found ${matches.size}",
             )
         }
         val m = matches.single()

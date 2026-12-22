@@ -22,6 +22,8 @@ data class QhsProfile(
     val ocf: Int,
     val enabledHex: String,
     val disabledHex: String,
+    /** Ganges does not report QHS in its vendor feature bytes; skip the feature-bit readback there. */
+    val controllerReadback: Boolean = true,
 ) {
     data class Edit(val offset: Int, val before: Byte, val after: Byte)
 
@@ -70,7 +72,7 @@ data class QhsProfile(
             val e = j.getJSONArray("edits")
             val fw = j.getJSONObject("firmware")
             val soc = j.getJSONObject("soc")
-            val cf = j.getJSONObject("controller_features")
+            val cf = j.optJSONObject("controller_features")
             return QhsProfile(
                 target = j.getString("target"),
                 stockSha256 = j.getString("stock_sha256"),
@@ -88,9 +90,10 @@ data class QhsProfile(
                 socProperty = soc.getString("property"),
                 socValue = soc.getString("value"),
                 halService = j.getString("hal_service"),
-                ocf = cf.getInt("ocf"),
-                enabledHex = cf.getString("enabled_hex"),
-                disabledHex = cf.getString("disabled_hex"),
+                ocf = cf?.optInt("ocf", 29) ?: 29,
+                enabledHex = cf?.optString("enabled_hex").orEmpty(),
+                disabledHex = cf?.optString("disabled_hex").orEmpty(),
+                controllerReadback = cf != null,
             )
         }
 

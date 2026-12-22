@@ -73,6 +73,35 @@ class QhsProfileTest {
     }
 
     @Test
+    fun enablesQhsFromGangesStockZero() {
+        fun entry(tag: Int, vararg v: Int): ByteArray {
+            val b = ByteBuffer.allocate(12 + v.size).order(ByteOrder.LITTLE_ENDIAN)
+            b.putShort(tag.toShort()).putShort(v.size.toShort()).putInt(0).putInt(0)
+            v.forEach { b.put(it.toByte()) }
+            return b.array()
+        }
+        fun nvm(vararg es: ByteArray): ByteArray {
+            val body = es.fold(ByteArray(0)) { a, e -> a + e }
+            val n = body.size
+            return byteArrayOf(2, n.toByte(), (n shr 8).toByte(), (n shr 16).toByte()) + body
+        }
+        val stock = nvm(entry(161, 0x00, 0xf0, 0x0f, 0x00), entry(162, 0x00, 0x05, 0x01, 0x00))
+        val patched = QualcommNvm.enableQhs(stock)
+        assertArrayEquals(
+            nvm(entry(161, 0x03, 0xf0, 0x0f, 0x00), entry(162, 0x01, 0x05, 0x01, 0x00)),
+            patched,
+        )
+    }
+
+    @Test
+    fun parsesProfileWithoutControllerFeatureReadback() {
+        val p = QhsProfile.parse(qhsJson().replace(Regex(""",\s*"controller_features":\s*\{[^}]*\}"""), ""))
+        assertFalse(p.controllerReadback)
+        assertEquals(29, p.ocf)
+        assertTrue(profile.controllerReadback)
+    }
+
+    @Test
     fun detectsGenericSnapdragonGalaxy() {
         val s25u = DeviceProfile.detect(root, property = { k ->
             when (k) {

@@ -52,4 +52,33 @@ class QualcommBtSocTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun discoversGangesFirmwareAndNvms() {
+        val dir = Files.createTempDirectory("qcom-bt-ganges-test").toFile()
+        try {
+            listOf(
+                "gngbtfw20.tlv",
+                "gngbtfw20.mbn",
+                "gngbtnv20.b3f",
+                "gngbtnv20.b4c",
+                "gngbtnv20.bin",
+                "unrelated.bin",
+            ).forEach { File(dir, it).writeBytes(byteArrayOf(0)) }
+            assertEquals(
+                listOf("/vendor/firmware/gngbtfw20.tlv"),
+                QualcommBtSoc.findFirmware(QualcommBtSoc.GANGES, dir),
+            )
+            assertEquals(
+                listOf(
+                    "/vendor/firmware/gngbtnv20.b3f",
+                    "/vendor/firmware/gngbtnv20.b4c",
+                    "/vendor/firmware/gngbtnv20.bin",
+                ),
+                QualcommBtSoc.findNvms(QualcommBtSoc.GANGES, dir),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

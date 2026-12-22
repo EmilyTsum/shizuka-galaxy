@@ -186,7 +186,7 @@ class QleaFeature(
     }
 
     override fun notReadyReason(): String? {
-        if (!controllerFwEnabled()) return "turn controller_fw on first"
+        if (!controllerFwEnabled()) return "turn QHS or controller_fw on first"
         Sys.bluetoothNotReady()?.let { return it }
         if (Sys.bluetoothPid() == null) return "the Bluetooth process is not running"
         if (Sys.zygotePid() == null) return "zygote64 is not running"

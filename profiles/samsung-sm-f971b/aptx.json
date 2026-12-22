@@ -1,0 +1,506 @@
+{
+  "schema": 1,
+  "backend": "samsung-dzif",
+  "hal_kind": "aosp",
+  "defines": [
+    "-DS25_AOSP_HAL",
+    "-DS25_NO_LL",
+    "-DS25_HAL_ADAPTIVE_TYPE=8"
+  ],
+  "notes": "aptX Adaptive for Galaxy Z Fold8 (SM-F971B, ganges, AOSP Bluetooth Audio HAL). Hook sites come from the F971BXXS5AZL5 static ROM analysis; the payload uses the AOSP getHalCodecConfiguration path (s25_hal_codec) and the AOSP HAL validator (codec type 8). Not yet validated on a device. tools/build-aptx.sh extract fills before bytes and signature windows from stock files.",
+  "build": {
+    "rate": 96000,
+    "mode": 4096,
+    "r2": 3
+  },
+  "metadata_va": "0x1ff0000",
+  "payload_va": "0x2000000",
+  "targets": [
+    {
+      "key": "jni",
+      "path": "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+      "stock_sha256": "6003ee21c10599a9f4270d9b5634b70b6eaa16e944e201f009525e30dc36dd6b",
+      "namespaces": [
+        "zygote"
+      ],
+      "tested_patched_sha256": null,
+      "hooks": [
+        {
+          "name": "prs_cfg",
+          "vaddr": "0x9ba9f8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "bld_cfg",
+          "vaddr": "0x9ba200",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "hal_codec",
+          "vaddr": "0x8495a0",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "specific",
+          "vaddr": "0x95a1c0",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor",
+          "vaddr": "0x9ea19c",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "new_type",
+          "vaddr": "0x3fb8e4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "supported",
+          "vaddr": "0x3f5de4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "prepare",
+          "vaddr": "0x3f78c4",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "callback",
+          "vaddr": "0x3f8228",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "user",
+          "vaddr": "0x95a5a8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "factory",
+          "vaddr": "0x959ee8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "supported_ss",
+          "vaddr": "0x95c474",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "source_index",
+          "vaddr": "0x95cc44",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "init_codec",
+          "vaddr": "0x96048c",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor_source_index",
+          "vaddr": "0x970e98",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "provider_index",
+          "vaddr": "0x7ffb08",
+          "before": "5f2403d5a8390090"
+        },
+        {
+          "name": "type_eq",
+          "vaddr": "0x95af40",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "equal",
+          "vaddr": "0x95a798",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "vendor_type_eq",
+          "vaddr": "0x970840",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "hd_type_eq",
+          "vaddr": "0x9763b8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "hd_equal",
+          "vaddr": "0x9764c8",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_selectable",
+          "vaddr": "0x64a480",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_sep_index",
+          "vaddr": "0x652e70",
+          "before": "3f2303d55e8600f8"
+        },
+        {
+          "name": "ll_msg_send",
+          "vaddr": "0x9b8924",
+          "before": "3f2303d55e8600f8"
+        }
+      ],
+      "dispatch": [
+        {
+          "name": "offload",
+          "site": "0x648b88",
+          "match": "0x648bc4",
+          "resume": "0x648b8c",
+          "other": 2,
+          "before": "1f090071"
+        }
+      ],
+      "patches": [
+        {
+          "what": "enable-hd-slot",
+          "vaddr": "0x95c4b0",
+          "after": "1f2003d5",
+          "before": "c0060054"
+        },
+        {
+          "what": "dispatch-private-adaptive-offload-builder",
+          "vaddr": "0x648ba4",
+          "after": "e1060054",
+          "before": "c1050054"
+        }
+      ],
+      "lib": {
+        "alarm_new": "0xdeea9c",
+        "alarm_set": "0xdef66c",
+        "free_got": "0xea6568",
+        "operator_new": "0xe627a8",
+        "aptx_ctor": "0x972eb4",
+        "find_peer": "0x6544b8",
+        "peer_cache": "0xf14390",
+        "codec_meta": "0xeae890",
+        "codec_types": "0xeae6c0",
+        "aptx_hd_set_codec_config": "0x9771ec",
+        "aptx_hd_set_peer_caps": "0x977710",
+        "property_get": "0xdf50c4",
+        "aptx_hd_ctor": "0x97711c",
+        "malloc_got": "0xea65e0",
+        "active_peer_codec": "0x64a204",
+        "bta_av_co": "0xf14388"
+      },
+      "signatures": {
+        "windows": [
+          {
+            "name": "hook prs_cfg",
+            "function": "_ZL16avdt_msg_prs_cfgP14AvdtpSepConfigPhtS1_h",
+            "va": "0x9ba9f8",
+            "hex": "d503233ff800865ed10403ffa90a7bfda90b6ffca90c67faa90d5ff8a90e57f6a90f4ff4910283fdd53bd058f9401708f81f83a8b4000160aa0003f372003c5f"
+          },
+          {
+            "name": "hook bld_cfg",
+            "function": "_ZL16avdt_msg_bld_cfgPPhP14AvdtpSepConfig",
+            "va": "0x9ba200",
+            "hex": "d503233ff800865ea9bd7bfdf9000bf5a9024ff4910003fd7940e028aa0103f4aa0003f337080768371008a83941ba8834000268f9400268528000eaaa1403e1"
+          },
+          {
+            "name": "hook hal_codec",
+            "function": "_ZN9bluetooth5audio4aidl4a2dp5codec24getHalCodecConfigurationERKNS0_4a2dp24ahal_codec_configurationEPN4aidl7android8hardware9bluetooth5audio18CodecConfigurationE",
+            "va": "0x8495a0",
+            "hex": "d503233ff800865ed10483ffa90c7bfda90d6ffca90e67faa90f5ff8a91057f6a9114ff4910303fdd53bd056f94016c8f81f03a8b40094e1b9400808b9000428"
+          },
+          {
+            "name": "hook specific",
+            "function": "_ZN15A2dpCodecConfig22getCodecSpecificConfigEP16tBT_A2DP_OFFLOAD",
+            "va": "0x95a1c0",
+            "hex": "d503233ff800865ed10303ffa9087bfdf9004bf7a90a57f6a90b4ff4910203fdd53bd056aa0003f391002000f94016c8aa0103f4f81f83a897e7ef206f00e400"
+          },
+          {
+            "name": "hook vendor",
+            "function": "_Z25BTM_VendorSpecificCommandthPhPFvP13tBTM_VSC_CMPLE",
+            "va": "0x9ea19c",
+            "hex": "d503233ff800865ed102c3ffa9077bfdf90043f7a90957f6a90a4ff49101c3fdd53bd05752802dc92a0103f5f94016e82a0003f6aa0303f3aa0203f49100c3ea"
+          },
+          {
+            "name": "hook new_type",
+            "function": "_ZN7androidL21newBluetoothCodecTypeERNS_11CallbackEnvE23btav_a2dp_codec_index_t",
+            "va": "0x3fb8e4",
+            "hex": "d503233ff800865ed102c3ffa9077bfda9085ff8a90957f6a90a4ff49101c3fdd53bd058f0005589911b0129f9401708f81f83a8a9402528b9000fe1eb09011f"
+          },
+          {
+            "name": "hook supported",
+            "function": "_ZN7androidL28getSupportedCodecTypesNativeEP7_JNIEnv",
+            "va": "0x3f5de4",
+            "hex": "d503233ff800865ed10283ffa9047bfda9056ffca90667faa9075ff8a90857f6a9094ff4910103fdd53bd048b00055db911b037bf90003e8aa1f03e3aa0003f4"
+          },
+          {
+            "name": "hook prepare",
+            "function": "_ZN7androidL23prepareCodecPreferencesEP7_JNIEnvP8_jobjectP13_jobjectArray",
+            "va": "0x3f78c4",
+            "hex": "d503233ff800865ed103c3ffa9097bfda90a6ffca90b67faa90c5ff8a90d57f6a90e4ff4910243fdd53bd053aa0003f5f9401669f81f83a9f9400009a9007d1f"
+          },
+          {
+            "name": "hook callback",
+            "function": "_ZN7androidL28bta2dp_audio_config_callbackERK10RawAddress24btav_a2dp_codec_config_tNSt3__16vectorIS3_NS4_9allocatorIS3_EEEES8_tt",
+            "va": "0x3f8228",
+            "hex": "d503233ff800865ed10683ffa9147bfda9156ffca91667faa9175ff8a91857f6a9194ff4910503fdd53bd0482a0503f32a0403f4a90283e8aa0103e0aa0303f6"
+          },
+          {
+            "name": "hook user",
+            "function": "_ZN15A2dpCodecConfig18setCodecUserConfigERK24btav_a2dp_codec_config_tS2_PK30tA2DP_ENCODER_INIT_PEER_PARAMSPKhbPhPbS9_S9_",
+            "va": "0x95a5a8",
+            "hex": "d503233ff800865ed104c3ffa90d7bfda90e6ffca90f67faa9105ff8a91157f6a9124ff4910343fdd53bd05caa0003f3f94033b4f940178891002000aa0703fb"
+          },
+          {
+            "name": "hook factory",
+            "function": "_ZN15A2dpCodecConfig11createCodecE23btav_a2dp_codec_index_t26btav_a2dp_codec_priority_t",
+            "va": "0x959ee8",
+            "hex": "d503233ff800865ea9bd7bfdf9000bf5a9024ff4910003fd2a0103f32a0003f597fa97253600012052803f0094142225710036bf2a1503e1aa0003f41a9fa7e2"
+          },
+          {
+            "name": "hook supported_ss",
+            "function": "_ZN10A2dpCodecs18isSupportedCodecSsE23btav_a2dp_codec_index_t",
+            "va": "0x95c474",
+            "hex": "d503233ff800865ed10243ffa9077bfdf90043f39101c3fdd53bd0532a0003e8f94016697100181ff81f83a9b9000fe0528000205400030c71000d1f540006c0"
+          },
+          {
+            "name": "hook source_index",
+            "function": "_Z21A2DP_SourceCodecIndexPKh",
+            "va": "0x95cc44",
+            "hex": "d503233ff800865ed10283ffa9077bfdf90043f5a9094ff49101c3fdd53bd054aa0003f3f9401688f81f83a839400815390033f597fa8ba4b70006002a1503e0"
+          },
+          {
+            "name": "hook init_codec",
+            "function": "_Z20A2DP_InitCodecConfig23btav_a2dp_codec_index_tP14AvdtpSepConfig",
+            "va": "0x96048c",
+            "hex": "d503233ff800865ed10243ffa9067bfdf9003bf5a9084ff4910183fdd53bd05551002409aa0103f3f94016a82a0003f47100113ff81f83a854000083121e7688"
+          },
+          {
+            "name": "hook vendor_source_index",
+            "function": "_Z27A2DP_VendorSourceCodecIndexPKh",
+            "va": "0x970e98",
+            "hex": "d503233ff800865ea9be7bfdf9000bf3910003fdb840301397ffa2b071013e7f540000c112003c087100051f54000061528000401400002471035e7f540000c1"
+          },
+          {
+            "name": "hook provider_index",
+            "function": "_ZN9bluetooth5audio4a2dp8provider18source_codec_indexEPKh",
+            "va": "0x7ffb08",
+            "hex": "d503245f900039a8f947ed083940a1087100091f54000161d503233ff800865ea9bf7bfd910003fd94000bb492409c00a8c17bfdf85f8e5ed50323bfd65f03c0"
+          },
+          {
+            "name": "hook type_eq",
+            "function": "_Z20A2DP_CodecTypeEqualsPKhS0_",
+            "va": "0x95af40",
+            "hex": "d503233ff800865ed10243ffa9077bfdf90043f39101c3fdd53bd053f9401668f81f83a839400808394008296b09011f390033e8540007c17103fd1f54000300"
+          },
+          {
+            "name": "hook equal",
+            "function": "_Z16A2DP_CodecEqualsPKhS0_",
+            "va": "0x95a798",
+            "hex": "d503233ff800865ed10143ffa9037bfdf90023f39100c3fdd53bd053f9401668f81f83a8394000097100093f540002a2aa1f03e82a1f03e9aa1f03ea3940002b"
+          },
+          {
+            "name": "hook vendor_type_eq",
+            "function": "_Z26A2DP_VendorCodecTypeEqualsPKhS0_",
+            "va": "0x970840",
+            "hex": "d503233ff800865ea9bc7bfdf9000bf7a90257f6a9034ff4910003fd39400808394008290a0801287103fd1f540003c1b8403016aa0103f3aa0003f497ffa43d"
+          },
+          {
+            "name": "hook hd_type_eq",
+            "function": "_Z32A2DP_VendorCodecTypeEqualsAptxHdPKhS0_",
+            "va": "0x9763b8",
+            "hex": "d503233ff800865ed102c3ffa9097bfda90a4ff4910243fdd53bd054aa0103f3aa0003e1f9401688910083e052800022f81f83a8a9027fff97ffffaa72001c1f"
+          },
+          {
+            "name": "hook hd_equal",
+            "function": "_Z28A2DP_VendorCodecEqualsAptxHdPKhS0_",
+            "va": "0x9764c8",
+            "hex": "d503233ff800865ed102c3ffa9097bfda90a4ff4910243fdd53bd054aa0103f3aa0003e1f9401688910083e052800022f81f83a8a9027fff97ffff6672001c1f"
+          },
+          {
+            "name": "hook ll_selectable",
+            "function": "_ZN7BtaAvCo31UpdateAllSelectableSourceCodecsEP11BtaAvCoPeer",
+            "va": "0x64a480",
+            "hex": "d503233ff800865ed10443ffa90b7bfda90c6ffca90d67faa90e5ff8a90f57f6a9104ff49102c3fdd53bd0595280b10990ffcfdb91116b7bf9401728aa0103f3"
+          },
+          {
+            "name": "hook ll_sep_index",
+            "function": "_Z26bta_av_co_get_sep_info_idxRK10RawAddress",
+            "va": "0x652e70",
+            "hex": "d503233ff800865ed103c3ffa9097bfda90a6ffca90b67faa90c5ff8a90d57f6a90e4ff4910243fdd53bd056aa0003e1f94016c8f81f83a8d0004608f941c908"
+          },
+          {
+            "name": "hook ll_msg_send",
+            "function": "_Z13avdt_msg_sendP8AvdtpCcbP6BT_HDR",
+            "va": "0x9b8924",
+            "hex": "d503233ff800865ed10503ffa90e7bfda90f6ffca91067faa9115ff8a91257f6a9134ff4910383fdd53bd048aa0003f3aa0103f5f90003e82a1f03e0aa1303e1"
+          },
+          {
+            "name": "lib alarm_new",
+            "function": "_ZL18alarm_new_internalPKcb",
+            "va": "0xdeea9c",
+            "hex": "d503233ff800865ed10383ffa9087bfda9096ffca90a67faa90b5ff8a90c57f6a90d4ff4910203fdd53bd05af0000f15aa0003f3f940174890ff98d9911fdf39"
+          },
+          {
+            "name": "lib alarm_set",
+            "function": "_ZL18alarm_set_internalP7alarm_tmPFvPvES1_P13fixed_queue_tb",
+            "va": "0xdef66c",
+            "hex": "d503233ff800865ed10243ffa9047bfda90567faa9065ff8a90757f6a9084ff4910103fdd53bd0592a0503f8aa0403f5f9401728aa0303f3aa0203f6aa0103f7"
+          },
+          {
+            "name": "lib aptx_ctor",
+            "function": "_ZN19A2dpCodecConfigAptxC1E26btav_a2dp_codec_priority_t",
+            "va": "0x972eb4",
+            "hex": "d503233ff800865ed10103ffa9027bfda9034ff4910083fdd53bd0545289ffe22a0103e4f940168852800109910003e35280004172a02002aa0003f3f81f83a8"
+          },
+          {
+            "name": "lib find_peer",
+            "function": "_ZN16BtaAvCoPeerCache8FindPeerERK10RawAddress",
+            "va": "0x6544b8",
+            "hex": "d503245faa0003e8b940002b7940082cb8440d0aaa0803e9794009086b0b015f7a4c010054000260b9449008b94000297949280a7940082b6b09011f7a4b0140"
+          },
+          {
+            "name": "lib aptx_hd_set_codec_config",
+            "function": "_ZN21A2dpCodecConfigAptxHd14setCodecConfigEPKhbPh",
+            "va": "0x9771ec",
+            "hex": "d503233ff800865ea9ba7bfdf9000bfca90267faa9035ff8a90457f6a9054ff4910003fdd107c3ffd53bd057aa0003f391002000f94016e8aa0303f52a0203f4"
+          },
+          {
+            "name": "lib aptx_hd_set_peer_caps",
+            "function": "_ZN21A2dpCodecConfigAptxHd24setPeerCodecCapabilitiesEPKh",
+            "va": "0x977710",
+            "hex": "d503233ff800865ed10483ffa90e7bfda90f5ffca91057f6a9114ff4910383fdd53bd055aa0003f391002000f94016a8aa0103f4d10143b6f81f83a897e779cb"
+          },
+          {
+            "name": "lib property_get",
+            "function": "_Z16osi_property_getPKcPcS0_",
+            "va": "0xdf50c4",
+            "hex": "d503233ff800865ed10283ffa9057bfdf90033f9a9075ff8a90857f6a9094ff4910143fdd53bd059aa0203f4aa0103f3f9401728aa0003f5f81f83a89401b604"
+          },
+          {
+            "name": "lib aptx_hd_ctor",
+            "function": "_ZN21A2dpCodecConfigAptxHdC1E26btav_a2dp_codec_priority_t",
+            "va": "0x97711c",
+            "hex": "d503233ff800865ed10103ffa9027bfda9034ff4910083fdd53bd054528001c9529affe2f94016882a0103e4910003e35280006172a48002aa0003f3f81f83a8"
+          },
+          {
+            "name": "lib active_peer_codec",
+            "function": "_ZN7BtaAvCo25GetActivePeerCurrentCodecEv",
+            "va": "0x64a204",
+            "hex": "d503233ff800865ed101c3ffa9047bfdf9002bf5a9064ff4910103fdd53bd055aa0003f4f94016a8f81f83a8f9400413aa1303e097f42f10f9401288b40000a8"
+          },
+          {
+            "name": "lib bta_av_co adrp, lib bta_av_co use",
+            "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
+            "va": "0x648af4",
+            "hex": "528002c0390003f4d63f01001400015590004660910e2000940005beaa0003f491106a60940c504b"
+          },
+          {
+            "name": "dispatch offload site, dispatch offload resume, patch dispatch-private-adaptive-offload-builder+0, dispatch offload match",
+            "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
+            "va": "0x648b78",
+            "hex": "a904abe9f9002fe8942057f9b9402fe87100091f5400012d7100151f540001cc71000d1f540007a07100111f540005c15280021b14000053340001a87100051f540007407100091f540004e15280009b1400004c7100191f540006407100211f"
+          },
+          {
+            "name": "patch dispatch-private-adaptive-offload-builder+0 target",
+            "function": "_Z18bta_av_offload_reqP11tBTA_AV_SCBP12tBTA_AV_DATA",
+            "va": "0x648c70",
+            "hex": "b0ffd2c391201863f90053ffd102c3a2910283e5528000c052800244140000a05280011b"
+          },
+          {
+            "name": "patch enable-hd-slot+0",
+            "function": "_ZN10A2dpCodecs18isSupportedCodecSsE23btav_a2dp_codec_index_t",
+            "va": "0x95c4a0",
+            "hex": "b9000fe0528000205400030c71000d1f540006c07100151f54000ac07100191f54001001"
+          },
+          {
+            "name": "lib operator_new call",
+            "function": "_ZN7androidL23prepareCodecPreferencesEP7_JNIEnvP8_jobjectP13_jobjectArray",
+            "va": "0x3f7b14",
+            "hex": "b5000669aa0003f4d37ae500f90007e09429ab212945abe98b1a0008aa1b03e1aa1a03e2"
+          },
+          {
+            "name": "lib peer_cache adrp, lib peer_cache use",
+            "function": "_Z26bta_av_co_get_sep_info_idxRK10RawAddress",
+            "va": "0x652e98",
+            "hex": "d53bd056aa0003e1f94016c8f81f83a8d0004608f941c908aa0803e094000581b40006a0aa0003f3"
+          },
+          {
+            "name": "lib codec_types adrp, lib codec_types use, lib codec_meta adrp, lib codec_meta use",
+            "function": "_ZN7androidL28getSupportedCodecTypesNativeEP7_JNIEnv",
+            "va": "0x3f5e00",
+            "hex": "a90857f6a9094ff4910103fdd53bd048b00055db911b037bf90003e8aa1f03e3aa0003f4f9401508f81f83a8a9402369f940000acb090108b00055c9d347fd01f9444922f942b148d63f0100aa0003f3b4000540"
+          }
+        ],
+        "got": [
+          {
+            "name": "lib free_got",
+            "symbol": "free",
+            "va": "0xea6568"
+          },
+          {
+            "name": "lib malloc_got",
+            "symbol": "malloc",
+            "va": "0xea65e0"
+          }
+        ]
+      }
+    },
+    {
+      "key": "hal",
+      "path": "/vendor/lib64/libbluetooth_audio_session_aidl.so",
+      "stock_sha256": "ced037f6234968d5a760d3cd9038c6758256a3c485c9b0d8d48a01a1770ce566",
+      "namespaces": [
+        "init"
+      ],
+      "tested_patched_sha256": null,
+      "hooks": [
+        {
+          "name": "validate",
+          "vaddr": "0x2ff60",
+          "before": "3f2303d5ffc301d1"
+        }
+      ],
+      "dispatch": [],
+      "patches": [],
+      "lib": {},
+      "signatures": {
+        "windows": [
+          {
+            "name": "hook validate",
+            "function": "_ZN4aidl7android8hardware9bluetooth5audio20BluetoothAudioCodecs32IsOffloadCodecConfigurationValidERKNS3_11SessionTypeERKNS3_18CodecConfigurationE.cfi",
+            "va": "0x2ff60",
+            "hex": "d503233fd101c3ffa9037bfdf90023f7a90557f6a9064ff49100c3fdd53bd055f94016a8f81f83a8394000087100091f5400006071002d1f540001c1b8410428"
+          }
+        ],
+        "got": []
+      }
+    }
+  ],
+  "apk": {
+    "path": "/apex/com.android.bt/app/Bluetooth@CP2A.260605.016/Bluetooth.apk",
+    "stock_sha256": "7f046417a52e06f8b593b041f9320767ff7ca8e35977823ec79b2f8f3b913ebe",
+    "namespaces": [
+      "zygote"
+    ],
+    "edits": "bluetooth-apk.json"
+  },
+  "properties": [
+    {
+      "name": "persist.bluetooth.samsung.a2dp_offload.cap",
+      "append_token": "aptx_hd",
+      "separator": "-"
+    },
+    {
+      "name": "persist.vendor.qcom.bluetooth.aptxadaptiver2_1_support",
+      "value": "true"
+    },
+    {
+      "name": "bluetooth.hfp.codec_aptx_voice.enabled",
+      "value": "true"
+    },
+    {
+      "name": "bluetooth.a2dp.source.aptx_hd_priority.config",
+      "value": "4001"
+    }
+  ]
+}
