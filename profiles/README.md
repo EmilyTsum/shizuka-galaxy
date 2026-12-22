@@ -18,6 +18,6 @@ Every replacement verifies the stock hash (or unique byte-pattern match) before 
 
 Currently verified profile: `samsung-sm-s931z-dzif` (Galaxy S25 `SM-S931Z`, `S931ZSCU1DZIF`).
 
-Experimental profile: `samsung-sm-f971b` (Galaxy Z Fold8 `SM-F971B`, One UI 9 / ganges / AOSP Bluetooth Audio HAL; QHS NVM hashes from `F971BXXS5AZL5`, aptX Adaptive AOSP payload from static ROM analysis, not yet device-verified).
+Experimental profile: `samsung-sm-f971b` (Galaxy Z Fold8 `SM-F971B`, One UI 9 / ganges / AOSP Bluetooth Audio HAL; QHS NVM hashes from `F971BXXS5AZL5`; aptX Adaptive HQ/Lossless device-tested, aptX LL disabled; QLEA/quality lock still under verification).
 
 Other Snapdragon Samsung Galaxy models automatically fall back to `samsung-qcom-generic` and port patches dynamically (`AptxPort`, `GslAnalyzer`, `BtaoQleaPatcher`, `QleaJniPatcher`, `QualcommBtSoc`). See [docs/adding-a-device.md](../docs/adding-a-device.md) for `shizuka dev probe` and instructions for adding a dedicated profile.

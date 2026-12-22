@@ -31,6 +31,8 @@ data class DeviceProfile(
     val initRateCodes: Map<Int, Int>,
     /** Base profile directory to consult for shared profile definitions when [id] is generic. */
     val fallbackId: String? = null,
+    /** Whether the aptX Adaptive LL mode is exposed for this device (false for AOSP HAL Fold8). */
+    val aptxLlSupported: Boolean = true,
 ) {
     /** Resolves a profile file under `profiles/<id>/` with fallback to `profiles/<fallbackId>/`. */
     fun file(moduleDir: File, name: String): File {
@@ -78,6 +80,7 @@ data class DeviceProfile(
                     val code = rates.intOrNull(k) ?: return@mapNotNull null
                     rate to code
                 }.toMap(),
+                aptxLlSupported = j.optBoolean("aptx_ll_supported", true),
             )
         }
 

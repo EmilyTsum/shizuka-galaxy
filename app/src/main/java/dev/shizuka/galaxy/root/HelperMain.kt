@@ -1079,6 +1079,7 @@ object HelperMain {
         val json = JSONObject()
             .put("schema", 1)
             .put("profile", profile.id)
+            .put("aptx_ll_supported", profile.aptxLlSupported)
             .put("device", snap.codec?.let {
                 JSONObject().put("address", it.address).put("name", it.name ?: JSONObject.NULL)
                     .put("codec_type", it.type).put("sample_rate_hz", it.sampleRateHz)

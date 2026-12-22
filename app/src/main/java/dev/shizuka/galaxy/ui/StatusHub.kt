@@ -30,6 +30,7 @@ internal class Now(s: JSONObject) {
     val codecSwitch: JSONObject? = h?.optJSONObject("codec_switch")
     val codecSettling: Boolean = codecSwitch?.optBoolean("settling") == true
     val recovering: Boolean = h?.optBoolean("recovering") == true
+    val aptxLlSupported: Boolean = h?.optBoolean("aptx_ll_supported", true) != false
 
     /** Typed views parsed once per frame for UI screens and tiles. */
     val qleaState: QleaState = QleaState.parse(qlea, a2dpActive = dev != null)

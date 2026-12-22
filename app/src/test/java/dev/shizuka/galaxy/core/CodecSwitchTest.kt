@@ -50,6 +50,15 @@ class CodecSwitchTest {
     }
 
     @Test
+    fun aospProfileRefusesAptxLl() {
+        val fold8 = profile.copy(aptxLlSupported = false)
+        val s = CodecSwitch(fold8)
+        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 48000, 24)))
+        assertNull(s.unsupported(CodecSwitch.Target("adaptive", "hq", 48000, 24)))
+        assertNull(s.unsupported(CodecSwitch.Target("lossless", "hq", 44100, 16)))
+    }
+
+    @Test
     fun detectsSameFormatModeOnlySwitches() {
         val s = CodecSwitch(profile)
         val curHq96 = codec(7, 96000, 24, 4096)

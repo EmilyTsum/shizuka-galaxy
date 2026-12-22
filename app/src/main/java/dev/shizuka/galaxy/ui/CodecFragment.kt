@@ -49,6 +49,7 @@ internal class CodecFragment : ShizukaFragment() {
     /** The A2DP state the rows were drawn from, for the next pick. */
     private var offered: Map<String, A2dpCodecs.Caps> = emptyMap()
     private var current: A2dpCodecs.Setting? = null
+    private var llSupported: Boolean = true
 
     override fun build() {
         text = StatusText(requireContext())
@@ -58,10 +59,10 @@ internal class CodecFragment : ShizukaFragment() {
 
         a2dpCategory = category(R.string.section_codec_a2dp)
         switchingRow = row(a2dpCategory, R.string.codec_switching_title)
-        family = choice(a2dpCategory, R.string.codec_family) { switchTo(A2dpCodecs.change(offered, current, family = it)) }
-        mode = choice(a2dpCategory, R.string.codec_mode) { switchTo(A2dpCodecs.change(offered, current, mode = it)) }
-        rate = choice(a2dpCategory, R.string.codec_rate) { switchTo(A2dpCodecs.change(offered, current, rate = it.toInt())) }
-        bits = choice(a2dpCategory, R.string.codec_bits) { switchTo(A2dpCodecs.change(offered, current, bits = it.toInt())) }
+        family = choice(a2dpCategory, R.string.codec_family) { switchTo(A2dpCodecs.change(offered, current, family = it, allowLl = llSupported)) }
+        mode = choice(a2dpCategory, R.string.codec_mode) { switchTo(A2dpCodecs.change(offered, current, mode = it, allowLl = llSupported)) }
+        rate = choice(a2dpCategory, R.string.codec_rate) { switchTo(A2dpCodecs.change(offered, current, rate = it.toInt(), allowLl = llSupported)) }
+        bits = choice(a2dpCategory, R.string.codec_bits) { switchTo(A2dpCodecs.change(offered, current, bits = it.toInt(), allowLl = llSupported)) }
         noAptxRow = link(a2dpCategory, R.string.codec_no_aptx_title, Screen.FEATURES)
         a2dpFooter = footer(R.string.codec_a2dp_footer)
 
@@ -134,8 +135,9 @@ internal class CodecFragment : ShizukaFragment() {
 
     private fun showA2dp(n: Now, dev: org.json.JSONObject) {
         val ctx = requireContext()
+        llSupported = n.aptxLlSupported
         offered = A2dpCodecs.offered(dev)
-        current = A2dpCodecs.current(dev)
+        current = A2dpCodecs.current(dev, allowLl = llSupported)
         val cur = current
         val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
         val settling = n.codecSettling
@@ -175,7 +177,8 @@ internal class CodecFragment : ShizukaFragment() {
         a2dpFooter.setTitle(if (cur?.family == LOSSLESS) R.string.codec_a2dp_footer_lossless else R.string.codec_a2dp_footer)
         if (cur == null || caps == null) return
         mode.isEnabled = n.running && !waiting
-        mode.offer(listOf(HQ, LL).map { it to A2dpCodecs.modeLabel(ctx, it) }, cur.mode)
+        val modes = if (llSupported) listOf(HQ, LL) else listOf(HQ)
+        mode.offer(modes.map { it to A2dpCodecs.modeLabel(ctx, it) }, cur.mode)
         // A field with one value (Lossless is 44.1 kHz / 16 bit) shows it, greyed.
         rate.isEnabled = n.running && !waiting && caps.rates.size > 1
         rate.offer(caps.rates.map { it.toString() to A2dpCodecs.rateLabel(it) }, cur.rate.toString(),

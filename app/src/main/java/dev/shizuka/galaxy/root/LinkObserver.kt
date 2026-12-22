@@ -86,6 +86,9 @@ class LinkObserver(
         val wanted = appObservingCached || backgroundWanted
         val running = thread?.isAlive == true
         val wantDsplog = wanted && expectAptx && streaming
+        // A stale dsplog failure (e.g. exit 70 while switching to LE Audio) must not
+        // keep masking the link view after playback stops or QLEA/LC3 takes over.
+        if (!streaming || !expectAptx) lastError = null
         val wantRssi = wanted && streaming && controllerRssi != null && deviceAddress != null
         if (wantDsplog && !running && now >= retryAt) start()
         if (wantRssi && rssiThread?.isAlive != true) startRssi()
@@ -160,6 +163,7 @@ class LinkObserver(
     private fun stopDsplog() {
         val t = thread
         thread = null
+        lastError = null
         t?.interrupt()
         val p = synchronized(procLock) {
             val cur = process
@@ -216,7 +220,12 @@ class LinkObserver(
         var proc: Process? = null
         var dsplogStarted = false
         try {
+            lastError = null
             if (!ensureWatched()) {
+                if (thread === Thread.currentThread()) {
+                    lastError = "audioadsprpcd is not watching $FARF_DIR"
+                    log("link: audioadsprpcd is not watching $FARF_DIR")
+                }
                 retryAt = System.currentTimeMillis() + RETRY_MS
                 return
             }
@@ -330,9 +339,11 @@ class LinkObserver(
         log("link: audioadsprpcd ($pid) $reason; restarting it")
         val newPid = Sys.restartService(DAEMON, 10_000)
         daemonCleanupPending = false
-        val end = System.currentTimeMillis() + 3000
+        val end = System.currentTimeMillis() + 5000
         while (System.currentTimeMillis() < end && !watches(newPid, inode)) Thread.sleep(200)
-        return watches(newPid, inode)
+        val ok = watches(newPid, inode)
+        if (!ok) log("link: restarted audioadsprpcd ($newPid) still does not watch $FARF_DIR")
+        return ok
     }
 
     private fun scheduleDaemonCleanup(settleMs: Long = SPIN_SETTLE_MS) {

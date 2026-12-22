@@ -47,12 +47,12 @@ internal object A2dpCodecs {
     }
 
     /** The active codec as a [Setting], or null when it is not aptX Adaptive or Lossless (SBC, AAC, …). */
-    fun current(dev: JSONObject): Setting? {
+    fun current(dev: JSONObject, allowLl: Boolean = true): Setting? {
         val rate = dev.optInt("sample_rate_hz")
         val bits = dev.optInt("bits_per_sample")
         return when (dev.optInt("codec_type", -1)) {
             CodecLabels.APTX_LOSSLESS -> Setting(LOSSLESS, HQ, rate, bits)
-            CodecLabels.APTX_ADAPTIVE -> Setting(ADAPTIVE, if (dev.optLong("codec_specific1") == CodecLabels.APTX_ADAPTIVE_LL) LL else HQ, rate, bits)
+            CodecLabels.APTX_ADAPTIVE -> Setting(ADAPTIVE, if (allowLl && dev.optLong("codec_specific1") == CodecLabels.APTX_ADAPTIVE_LL) LL else HQ, rate, bits)
             else -> null
         }
     }
@@ -68,10 +68,11 @@ internal object A2dpCodecs {
     fun change(
         offered: Map<String, Caps>, from: Setting?,
         family: String? = null, mode: String? = null, rate: Int? = null, bits: Int? = null,
+        allowLl: Boolean = true,
     ): Setting? {
         val f = family ?: from?.family ?: offered.keys.firstOrNull() ?: return null
         val caps = offered[f] ?: return null
-        val m = if (f == LOSSLESS) HQ else mode ?: from?.mode?.takeIf { from.family == ADAPTIVE } ?: HQ
+        val m = if (f == LOSSLESS || !allowLl) HQ else mode ?: from?.mode?.takeIf { from.family == ADAPTIVE } ?: HQ
         val wantRate = rate ?: from?.rate ?: caps.rates.first()
         val r = wantRate.takeIf { it in caps.rates }
             ?: caps.rates.minWith(compareBy<Int> { abs(it - wantRate) }.thenByDescending { it })

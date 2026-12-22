@@ -6,6 +6,7 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class DeviceProfileTest {
@@ -108,5 +109,14 @@ class DeviceProfileTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun fold8ProfileDisablesAptxLl() {
+        val root = File(System.getenv("SHIZUKA_ROOT") ?: "..")
+        val profile = DeviceProfile.parse(File(root, "profiles/samsung-sm-f971b/device.json").readText())
+        assertFalse(profile.aptxLlSupported)
+        val s25 = DeviceProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/device.json").readText())
+        org.junit.Assert.assertTrue(s25.aptxLlSupported)
     }
 }

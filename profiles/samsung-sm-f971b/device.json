@@ -19,5 +19,6 @@
     "48000": 1,
     "96000": 3
   },
-  "notes": "Galaxy Z Fold8 (SM-F971B). Static ROM analysis: ganges Bluetooth controller, AOSP Bluetooth Audio HAL, One UI 9. qhs.json/aptx.json hashes are from F971BXXS5AZL5 (EUX, 2026-12-02). codec_types/init_rate_codes are inherited from the S25 template and are not yet verified on Fold8. Dedicated qhs/aptx/qlea files take precedence; remaining S25 files use dynamic patchers. aptX Adaptive A2DP over the AOSP HAL and Ganges QLEA are experimental and not device-verified."
+  "aptx_ll_supported": false,
+  "notes": "Galaxy Z Fold8 (SM-F971B). Static ROM analysis: ganges Bluetooth controller, AOSP Bluetooth Audio HAL, One UI 9. qhs.json/aptx.json hashes are from F971BXXS5AZL5 (EUX, 2026-12-02). codec_types/init_rate_codes are inherited from the S25 template and are not yet verified on Fold8. Dedicated qhs/aptx/qlea files take precedence; remaining S25 files use dynamic patchers. aptX Adaptive (HQ/Lossless) works on Fold8; aptX LL is not supported by the AOSP HAL port and is hidden/refused. Ganges QLEA and quality lock remain experimental."
 }
