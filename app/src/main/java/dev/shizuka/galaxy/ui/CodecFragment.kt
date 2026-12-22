@@ -50,6 +50,7 @@ internal class CodecFragment : ShizukaFragment() {
     private var offered: Map<String, A2dpCodecs.Caps> = emptyMap()
     private var current: A2dpCodecs.Setting? = null
     private var llSupported: Boolean = true
+    private var llMaxRateHz: Int? = null
 
     override fun build() {
         text = StatusText(requireContext())
@@ -59,10 +60,10 @@ internal class CodecFragment : ShizukaFragment() {
 
         a2dpCategory = category(R.string.section_codec_a2dp)
         switchingRow = row(a2dpCategory, R.string.codec_switching_title)
-        family = choice(a2dpCategory, R.string.codec_family) { switchTo(A2dpCodecs.change(offered, current, family = it, allowLl = llSupported)) }
-        mode = choice(a2dpCategory, R.string.codec_mode) { switchTo(A2dpCodecs.change(offered, current, mode = it, allowLl = llSupported)) }
-        rate = choice(a2dpCategory, R.string.codec_rate) { switchTo(A2dpCodecs.change(offered, current, rate = it.toInt(), allowLl = llSupported)) }
-        bits = choice(a2dpCategory, R.string.codec_bits) { switchTo(A2dpCodecs.change(offered, current, bits = it.toInt(), allowLl = llSupported)) }
+        family = choice(a2dpCategory, R.string.codec_family) { switchTo(A2dpCodecs.change(offered, current, family = it, allowLl = llSupported, llMaxRateHz = llMaxRateHz)) }
+        mode = choice(a2dpCategory, R.string.codec_mode) { switchTo(A2dpCodecs.change(offered, current, mode = it, allowLl = llSupported, llMaxRateHz = llMaxRateHz)) }
+        rate = choice(a2dpCategory, R.string.codec_rate) { switchTo(A2dpCodecs.change(offered, current, rate = it.toInt(), allowLl = llSupported, llMaxRateHz = llMaxRateHz)) }
+        bits = choice(a2dpCategory, R.string.codec_bits) { switchTo(A2dpCodecs.change(offered, current, bits = it.toInt(), allowLl = llSupported, llMaxRateHz = llMaxRateHz)) }
         noAptxRow = link(a2dpCategory, R.string.codec_no_aptx_title, Screen.FEATURES)
         a2dpFooter = footer(R.string.codec_a2dp_footer)
 
@@ -136,6 +137,7 @@ internal class CodecFragment : ShizukaFragment() {
     private fun showA2dp(n: Now, dev: org.json.JSONObject) {
         val ctx = requireContext()
         llSupported = n.aptxLlSupported
+        llMaxRateHz = n.aptxLlMaxRateHz
         offered = A2dpCodecs.offered(dev)
         current = A2dpCodecs.current(dev)
         val cur = current

@@ -444,10 +444,10 @@ static bool finish_adaptive(uint8_t *out, void *codec) {
         a->buffering[i] = i % 2 ? 50 : 20;
         a->ttp[i] = (int8_t)(selected[11 + i] - 128);
     }
-    if (s25::flags_mode(flags) == s25::kModeLossless) {
-        a->buffering[2] = 60;
-        a->buffering[3] = 100;
-    }
+    // Fold8/AOSP: keep our normal balanced HQ bounds even for a Lossless selection.
+    // The 60/100 lossless bounds used by the SEH path stalled a direct Lossless switch
+    // at ~270 kbps on SM-F971B, while Adaptive HQ 44.1 kHz/24-bit (balanced) scales
+    // up to Lossless (~1 Mbps) on the same headset.
     a->fade_ms = 255;
     a->stream = {stream, stream + S25_LATENCY_STREAM_BYTES, stream + S25_LATENCY_STREAM_BYTES};
     *(uint32_t *)(out + 0x58) = 4;

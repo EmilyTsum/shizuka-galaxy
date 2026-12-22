@@ -6,7 +6,6 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class DeviceProfileTest {
@@ -112,11 +111,13 @@ class DeviceProfileTest {
     }
 
     @Test
-    fun fold8ProfileDisablesAptxLl() {
+    fun fold8ProfileLimitsAptxLlTo48k() {
         val root = File(System.getenv("SHIZUKA_ROOT") ?: "..")
         val profile = DeviceProfile.parse(File(root, "profiles/samsung-sm-f971b/device.json").readText())
-        assertFalse(profile.aptxLlSupported)
+        org.junit.Assert.assertTrue(profile.aptxLlSupported)
+        assertEquals(48000, profile.aptxLlMaxRateHz)
         val s25 = DeviceProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/device.json").readText())
         org.junit.Assert.assertTrue(s25.aptxLlSupported)
+        assertNull(s25.aptxLlMaxRateHz)
     }
 }

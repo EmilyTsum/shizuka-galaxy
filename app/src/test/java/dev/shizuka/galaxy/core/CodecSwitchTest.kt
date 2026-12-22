@@ -59,6 +59,17 @@ class CodecSwitchTest {
     }
 
     @Test
+    fun rateLimitedProfileOnlyAccepts48k24ForLl() {
+        val fold8 = profile.copy(aptxLlMaxRateHz = 48000)
+        val s = CodecSwitch(fold8)
+        assertNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 48000, 24)))
+        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 96000, 24)))
+        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 44100, 24)))
+        assertNotNull(s.unsupported(CodecSwitch.Target("adaptive", "ll", 48000, 16)))
+        assertNull(s.unsupported(CodecSwitch.Target("adaptive", "hq", 96000, 24)))
+    }
+
+    @Test
     fun detectsSameFormatModeOnlySwitches() {
         val s = CodecSwitch(profile)
         val curHq96 = codec(7, 96000, 24, 4096)

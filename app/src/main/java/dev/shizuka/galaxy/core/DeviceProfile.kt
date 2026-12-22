@@ -33,6 +33,8 @@ data class DeviceProfile(
     val fallbackId: String? = null,
     /** Whether the aptX Adaptive LL mode is exposed for this device (false for AOSP HAL Fold8). */
     val aptxLlSupported: Boolean = true,
+    /** Upper bound for aptX Adaptive LL sample rate, or null for the legacy unrestricted UI. */
+    val aptxLlMaxRateHz: Int? = null,
 ) {
     /** Resolves a profile file under `profiles/<id>/` with fallback to `profiles/<fallbackId>/`. */
     fun file(moduleDir: File, name: String): File {
@@ -81,6 +83,7 @@ data class DeviceProfile(
                     rate to code
                 }.toMap(),
                 aptxLlSupported = j.optBoolean("aptx_ll_supported", true),
+                aptxLlMaxRateHz = j.optInt("aptx_ll_max_rate_hz", 0).takeIf { it > 0 },
             )
         }
 

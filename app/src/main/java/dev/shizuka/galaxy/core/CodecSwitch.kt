@@ -36,6 +36,9 @@ class CodecSwitch(private val profile: DeviceProfile) {
         t.family == "adaptive" && t.mode !in setOf("hq", "ll") -> "unknown aptX Adaptive mode '${t.mode}'"
         t.family == "adaptive" && t.mode == "ll" && !profile.aptxLlSupported ->
             "aptX Adaptive LL is not supported on this device"
+        t.family == "adaptive" && t.mode == "ll" && profile.aptxLlMaxRateHz != null &&
+            (t.rateHz != profile.aptxLlMaxRateHz || t.bits != 24) ->
+            "aptX Adaptive LL requires ${profile.aptxLlMaxRateHz} Hz / 24 bit on this device"
         t.family == "lossless" && t.mode != "hq" -> "unknown aptX Lossless mode '${t.mode}'"
         t.rateHz <= 0 -> "invalid sample rate ${t.rateHz}"
         t.bits <= 0 -> "invalid bits per sample ${t.bits}"
