@@ -116,8 +116,10 @@ class DeviceProfileTest {
         val profile = DeviceProfile.parse(File(root, "profiles/samsung-sm-f971b/device.json").readText())
         org.junit.Assert.assertTrue(profile.aptxLlSupported)
         assertEquals(48000, profile.aptxLlMaxRateHz)
+        assertNull(profile.modeOf(ActiveCodec("AA", null, 12, 44100, 16, 0)))
         val s25 = DeviceProfile.parse(File(root, "profiles/samsung-sm-s931z-dzif/device.json").readText())
         org.junit.Assert.assertTrue(s25.aptxLlSupported)
         assertNull(s25.aptxLlMaxRateHz)
+        assertEquals(LockMode.LOSSLESS, s25.modeOf(ActiveCodec("AA", null, 12, 44100, 16, 0)))
     }
 }

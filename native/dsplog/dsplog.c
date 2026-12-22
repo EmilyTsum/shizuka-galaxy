@@ -595,6 +595,14 @@ int main(int argc, char **argv) {
         if (matches == 1) break;
         pause_poll();
     }
+    /*
+     * Fold8/One UI 9's audioadsprpcd preallocates its 256 KiB log ring before
+     * the FARF file arrives, so FARF enables logging into that existing ring
+     * instead of creating a new fd. Reuse it when it is the only candidate.
+     */
+    if (!chosen.number && count == 1) {
+        chosen = before[0];
+    }
     if (!chosen.number) {
         fprintf(stderr, "no new DSP log ring (is the FARF directory watched?; audioadsprpcd pid=%d, candidate rings before=%zu)\n",
                 pid, count);

@@ -41,6 +41,9 @@ class A2dpCodecsTest {
         // Fold8 limits Adaptive LL to 48 kHz / 24 bit (96 kHz LL is not a valid switch).
         assertEquals(Setting(ADAPTIVE, LL, 48000, 24), A2dpCodecs.change(offered, from, mode = LL, llMaxRateHz = 48000))
         assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, from, mode = HQ, llMaxRateHz = 48000))
+        // Returning from LL to HQ picks the highest offered rate/depth again.
+        val fromLl48 = Setting(ADAPTIVE, LL, 48000, 24)
+        assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, fromLl48, mode = HQ, llMaxRateHz = 48000))
         // An old LL preference must remain recoverable by explicitly choosing HQ.
         val oldLl = Setting(ADAPTIVE, LL, 96000, 24)
         assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, oldLl, mode = HQ, allowLl = false))

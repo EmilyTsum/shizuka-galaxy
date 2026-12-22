@@ -258,8 +258,14 @@ class QleaFeature(
     override fun whileBluetoothOff(on: Boolean) {
         if (on) {
             val s = settingsProvider()
-            writeDspConfig(s.quality, s.latency)
-            setGmapProperty()
+            // Only aptX LE priorities use aptxble-config.cfg; stock LC3 and
+            // LC3 game mode must stay clean when the QLEA feature is enabled.
+            if (s.priority.needsDspConfig) writeDspConfig(s.quality, s.latency)
+            else removeDspConfig()
+            // GMAP is for the LC3 7.5 ms game mode. Enabling it for plain LC3
+            // or aptX priorities can break LC3 playback on headsets without GMAP.
+            if (s.priority == QleaPriority.LC3_LL) setGmapProperty()
+            else restoreGmapProperty()
         } else {
             removeDspConfig()
             restoreGmapProperty()

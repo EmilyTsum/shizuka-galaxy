@@ -207,8 +207,13 @@ object HelperMain {
         link = LinkObserver(moduleDir, ::log, ControllerRssi { bridge?.adapter })
         runCatching { features.reconcile() }.onFailure { log("feature reconcile failed: $it") }
         if (features.isFeatureActive(FeatureId.QLEA)) {
-            runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
-                .onFailure { log("qlea: startup aptxble-config.cfg sync failed: ${it.message}") }
+            if (settings.qlea.priority.needsDspConfig) {
+                runCatching { qleaFeature.syncDspConfigIfNeeded(settings.qlea.quality, settings.qlea.latency) }
+                    .onFailure { log("qlea: startup aptxble-config.cfg sync failed: ${it.message}") }
+            } else {
+                runCatching { qleaFeature.removeDspConfig() }
+                    .onFailure { log("qlea: startup aptxble-config.cfg cleanup failed: ${it.message}") }
+            }
         }
         handler.post(::tick)
         Looper.loop()
@@ -619,6 +624,7 @@ object HelperMain {
             return
         }
         if (!features.isFeatureActive(FeatureId.QLEA)) return
+        if (!settings.qlea.priority.needsDspConfig) return
         if (btPid == lastQhsHciBtPid) return
         if (btPid != qhsHciAttemptBtPid) {
             qhsHciAttemptBtPid = btPid
@@ -767,7 +773,11 @@ object HelperMain {
             val res = features.reconfigure(FeatureId.QLEA, RestartPlan(bluetooth = true))
             if (!res.optBoolean("ok")) {
                 saveSettings(settings.withQlea(cur))
-                runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                if (cur.priority.needsDspConfig) {
+                    runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                } else {
+                    runCatching { qleaFeature.removeDspConfig() }
+                }
                 resetQhsHciState()
                 return res
             }
@@ -815,14 +825,21 @@ object HelperMain {
         }
         var applyError: String? = null
         val applyDspConfig: () -> Unit = {
-            runCatching { qleaFeature.writeDspConfig(next.quality, next.latency) }
+            runCatching {
+                if (next.priority.needsDspConfig) qleaFeature.writeDspConfig(next.quality, next.latency)
+                else qleaFeature.removeDspConfig()
+            }
                 .onFailure { applyError = "could not write aptxble-config.cfg: ${it.message}" }
             if (applyError == null) {
                 log("qlea: aptxble-config.cfg set to ${effQuality.key}/${next.latency.key}" +
                     if (qualityCapped) " (requested ${next.quality.key})" else "")
             } else {
                 saveSettings(settings.withQlea(cur))
-                runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                if (cur.priority.needsDspConfig) {
+                    runCatching { qleaFeature.writeDspConfig(cur.quality, cur.latency) }
+                } else {
+                    runCatching { qleaFeature.removeDspConfig() }
+                }
             }
         }
         val needsLiveRestart = effQualityChanged || latencyChanged

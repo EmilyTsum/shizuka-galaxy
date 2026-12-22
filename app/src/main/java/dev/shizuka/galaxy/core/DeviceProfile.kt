@@ -35,6 +35,8 @@ data class DeviceProfile(
     val aptxLlSupported: Boolean = true,
     /** Upper bound for aptX Adaptive LL sample rate, or null for the legacy unrestricted UI. */
     val aptxLlMaxRateHz: Int? = null,
+    /** Whether quality lock supports the aptX Lossless selection (disabled on Fold8 for now). */
+    val qualityLockLossless: Boolean = true,
 ) {
     /** Resolves a profile file under `profiles/<id>/` with fallback to `profiles/<fallbackId>/`. */
     fun file(moduleDir: File, name: String): File {
@@ -45,7 +47,7 @@ data class DeviceProfile(
 
     /** Which quality-lock slot a codec configuration uses, or null if it is never locked. */
     fun modeOf(c: ActiveCodec): LockMode? = when {
-        c.type == losslessType && c.sampleRateHz == 44100 -> LockMode.LOSSLESS
+        c.type == losslessType && c.sampleRateHz == 44100 -> if (qualityLockLossless) LockMode.LOSSLESS else null
         c.type == adaptiveType && c.specific1 == adaptiveHq && c.sampleRateHz == 96000 -> LockMode.HQ96
         c.type == adaptiveType && c.specific1 == adaptiveHq && c.sampleRateHz == 48000 -> LockMode.HQ48
         else -> null
@@ -84,6 +86,7 @@ data class DeviceProfile(
                 }.toMap(),
                 aptxLlSupported = j.optBoolean("aptx_ll_supported", true),
                 aptxLlMaxRateHz = j.optInt("aptx_ll_max_rate_hz", 0).takeIf { it > 0 },
+                qualityLockLossless = j.optBoolean("quality_lock_lossless", true),
             )
         }
 
