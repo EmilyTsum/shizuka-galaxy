@@ -186,6 +186,7 @@
     <string name="codec_lossless">aptX Lossless</string>
     <string name="codec_mode_hq">HQ · high quality</string>
     <string name="codec_mode_ll">LL · low latency</string>
+    <string name="codec_mode_ll_unsupported">LL · low latency (not supported; switch to HQ)</string>
     <string name="codec_other">%1$s · tap to choose aptX</string>
     <string name="codec_no_aptx_title">aptX is not offered</string>
     <string name="codec_no_aptx_feature">Turn on aptX Adaptive under Features</string>

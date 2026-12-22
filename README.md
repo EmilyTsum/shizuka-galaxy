@@ -8,7 +8,7 @@ Download the latest release from [GitHub Releases](https://github.com/EmilyTsum/
 
 Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)). Exynos and MediaTek Galaxy models are excluded even when paired with a Qualcomm wireless chip.
 
-**Galaxy Z Fold8 (`SM-F971B`) — experimental**: the `samsung-sm-f971b` profile includes the Ganges QHS NVM overlay, dynamic QLEA patching, and an AOSP Bluetooth Audio HAL aptX Adaptive payload (`SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh`). aptX Adaptive HQ and Lossless have been tested on a device; aptX LL is not supported by the AOSP HAL port and is hidden/refused. QLEA, quality lock, and the dynamic JNI/QLEA port path still need more on-device verification.
+**Galaxy Z Fold8 (`SM-F971B`) — experimental**: the `samsung-sm-f971b` profile includes the Ganges QHS NVM overlay, dynamic QLEA patching, and an AOSP Bluetooth Audio HAL aptX Adaptive payload (`SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh`). aptX Adaptive HQ and Lossless have been tested on a device. aptX LL is not supported by the AOSP HAL port: the app hides it and the helper refuses new LL requests, though the native LL hooks remain and an existing Android LL preference may need re-pairing once. Lossless can start at 270 kbps until the codec is renegotiated, and LE link graphs (`dsplog` exit 70) are still under investigation. QLEA, quality lock, and the dynamic JNI/QLEA port path need more on-device verification.
 
 ## Features
 

@@ -155,4 +155,11 @@ class StatusHubNowTest {
         val missing = Now(statusFrame(JSONObject()))
         assertEquals(0, missing.lockHeld)
     }
+
+    @Test
+    fun aptxLlSupportedDefaultsToTrueAndHonorsHelperFlag() {
+        assertTrue(Now(statusFrame(JSONObject())).aptxLlSupported)
+        val fold8 = Now(statusFrame(JSONObject("""{"aptx_ll_supported": false}""")))
+        assertFalse(fold8.aptxLlSupported)
+    }
 }

@@ -57,6 +57,11 @@ class LinkObserver(
     private fun checkAppObserving(now: Long): Boolean =
         now - REQUEST.lastModified() < LINGER_MS
 
+    /** Clear a transient dsplog failure, but keep a missing binary visible until it is installed. */
+    private fun clearTransientError() {
+        if (lastError != "${reader.path} is missing") lastError = null
+    }
+
     /** Whether either the app or the playback status notification wants link observation. */
     fun isObserving(now: Long = System.currentTimeMillis()): Boolean =
         appObservingCached || backgroundWanted
@@ -88,13 +93,14 @@ class LinkObserver(
         val wantDsplog = wanted && expectAptx && streaming
         // A stale dsplog failure (e.g. exit 70 while switching to LE Audio) must not
         // keep masking the link view after playback stops or QLEA/LC3 takes over.
-        if (!streaming || !expectAptx) lastError = null
+        if (!streaming || !expectAptx) clearTransientError()
         val wantRssi = wanted && streaming && controllerRssi != null && deviceAddress != null
         if (wantDsplog && !running && now >= retryAt) start()
         if (wantRssi && rssiThread?.isAlive != true) startRssi()
         if (!wantRssi && rssiThread != null) stopRssi()
         if (!wanted) {
             if (running || rssiThread != null) stop()
+            else clearTransientError()
         } else if (running && !expectAptx) {
             stopDsplog()
         } else if (running && !streaming) {
@@ -163,7 +169,7 @@ class LinkObserver(
     private fun stopDsplog() {
         val t = thread
         thread = null
-        lastError = null
+        clearTransientError()
         t?.interrupt()
         val p = synchronized(procLock) {
             val cur = process
@@ -220,7 +226,7 @@ class LinkObserver(
         var proc: Process? = null
         var dsplogStarted = false
         try {
-            lastError = null
+            if (thread === Thread.currentThread()) clearTransientError()
             if (!ensureWatched()) {
                 if (thread === Thread.currentThread()) {
                     lastError = "audioadsprpcd is not watching $FARF_DIR"
@@ -285,14 +291,16 @@ class LinkObserver(
             runCatching { errDrainer.join(500) }
             val err = errBuf.toString().trim()
             if (code == 0) {
-                lastError = null
+                if (thread === Thread.currentThread()) lastError = null
             } else if (code != 143) {
                 val detail = "dsplog exited with $code${if (err.isEmpty()) "" else ": $err"}"
                 if (thread === Thread.currentThread()) lastError = detail
                 log("link: $detail")
             }
             // A quick failure is retried later, a finished run right away.
-            if (code != 0 && System.currentTimeMillis() - started < 10_000) retryAt = System.currentTimeMillis() + RETRY_MS
+            if (thread === Thread.currentThread() && code != 0 && System.currentTimeMillis() - started < 10_000) {
+                retryAt = System.currentTimeMillis() + RETRY_MS
+            }
         } catch (t: Throwable) {
             if (thread === Thread.currentThread()) {
                 val detail = "observer failed: ${t.message}"
@@ -320,8 +328,16 @@ class LinkObserver(
 
     /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory or is spinning. */
     private fun ensureWatched(): Boolean = synchronized(daemonLock) {
-        val pid = Sys.servicePid(DAEMON) ?: return true
-        val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull() ?: return true
+        val pid = Sys.servicePid(DAEMON) ?: findDaemonPid()
+        if (pid == null) {
+            log("link: audioadsprpcd process not found")
+            return false
+        }
+        val inode = runCatching { Os.stat(FARF_DIR).st_ino }.getOrNull()
+        if (inode == null) {
+            log("link: cannot stat $FARF_DIR")
+            return false
+        }
         val isWatching = watches(pid, inode)
         val spinning = isDaemonSpinning(pid)
         if (isWatching && !spinning) return true
@@ -344,6 +360,24 @@ class LinkObserver(
         val ok = watches(newPid, inode)
         if (!ok) log("link: restarted audioadsprpcd ($newPid) still does not watch $FARF_DIR")
         return ok
+    }
+
+    /** Fallback for builds where init.svc_debug_pid.<service> is unavailable; matches dsplog.c. */
+    private fun findDaemonPid(): Int? {
+        var found: Int? = null
+        for (dir in File("/proc").listFiles().orEmpty()) {
+            val pid = dir.name.toIntOrNull() ?: continue
+            if (pid < 2) continue
+            val raw = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: continue
+            val args = raw.toString(Charsets.UTF_8).split('\u0000')
+            if (args.size >= 3 &&
+                args[0] == "/vendor/bin/audioadsprpcd" && args[1] == "audiopd" && args[2] == "adsp"
+            ) {
+                if (found != null) return null // ambiguous: let dsplog report it
+                found = pid
+            }
+        }
+        return found
     }
 
     private fun scheduleDaemonCleanup(settleMs: Long = SPIN_SETTLE_MS) {

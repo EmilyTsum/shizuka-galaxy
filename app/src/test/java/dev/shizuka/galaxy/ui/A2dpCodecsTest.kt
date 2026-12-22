@@ -30,7 +30,6 @@ class A2dpCodecsTest {
     @Test fun readsTheActiveCodec() {
         assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.current(dev))
         assertEquals(LL, A2dpCodecs.current(JSONObject(dev.toString()).put("codec_specific1", 8192))!!.mode)
-        assertEquals(HQ, A2dpCodecs.current(JSONObject(dev.toString()).put("codec_specific1", 8192), allowLl = false)!!.mode)
         assertEquals(LOSSLESS, A2dpCodecs.current(JSONObject(dev.toString()).put("codec_type", 12))!!.family)
         assertNull(A2dpCodecs.current(JSONObject(dev.toString()).put("codec_type", 1)))
     }
@@ -39,6 +38,10 @@ class A2dpCodecsTest {
         val from = Setting(ADAPTIVE, HQ, 96000, 24)
         assertEquals(Setting(ADAPTIVE, LL, 96000, 24), A2dpCodecs.change(offered, from, mode = LL))
         assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, from, mode = LL, allowLl = false))
+        // An old LL preference must remain recoverable by explicitly choosing HQ.
+        val oldLl = Setting(ADAPTIVE, LL, 96000, 24)
+        assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, oldLl, mode = HQ, allowLl = false))
+        assertEquals(Setting(ADAPTIVE, HQ, 96000, 24), A2dpCodecs.change(offered, oldLl, allowLl = false))
     }
 
     @Test fun losslessForcesItsOnlyFormat() {

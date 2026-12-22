@@ -47,12 +47,12 @@ internal object A2dpCodecs {
     }
 
     /** The active codec as a [Setting], or null when it is not aptX Adaptive or Lossless (SBC, AAC, …). */
-    fun current(dev: JSONObject, allowLl: Boolean = true): Setting? {
+    fun current(dev: JSONObject): Setting? {
         val rate = dev.optInt("sample_rate_hz")
         val bits = dev.optInt("bits_per_sample")
         return when (dev.optInt("codec_type", -1)) {
             CodecLabels.APTX_LOSSLESS -> Setting(LOSSLESS, HQ, rate, bits)
-            CodecLabels.APTX_ADAPTIVE -> Setting(ADAPTIVE, if (allowLl && dev.optLong("codec_specific1") == CodecLabels.APTX_ADAPTIVE_LL) LL else HQ, rate, bits)
+            CodecLabels.APTX_ADAPTIVE -> Setting(ADAPTIVE, if (dev.optLong("codec_specific1") == CodecLabels.APTX_ADAPTIVE_LL) LL else HQ, rate, bits)
             else -> null
         }
     }

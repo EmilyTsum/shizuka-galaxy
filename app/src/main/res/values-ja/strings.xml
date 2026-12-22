@@ -185,6 +185,7 @@
     <string name="codec_lossless">aptX Lossless</string>
     <string name="codec_mode_hq">HQ（高音質）</string>
     <string name="codec_mode_ll">LL（低遅延）</string>
+    <string name="codec_mode_ll_unsupported">LL（低遅延・未対応。HQへ切替）</string>
     <string name="codec_other">%1$s・タップして aptX を選択</string>
     <string name="codec_no_aptx_title">aptX を選べません</string>
     <string name="codec_no_aptx_feature">「機能」で aptX Adaptive をオンにしてください</string>

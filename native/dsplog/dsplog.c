@@ -595,7 +595,12 @@ int main(int argc, char **argv) {
         if (matches == 1) break;
         pause_poll();
     }
-    if (!chosen.number) { fputs("no new DSP log ring (is the FARF directory watched?)\n", stderr); result = 70; goto cleanup; }
+    if (!chosen.number) {
+        fprintf(stderr, "no new DSP log ring (is the FARF directory watched?; audioadsprpcd pid=%d, candidate rings before=%zu)\n",
+                pid, count);
+        result = 70;
+        goto cleanup;
+    }
     fd = (int)syscall(SYS_pidfd_getfd, daemon, chosen.number, 0);
     struct stat actual;
     if (fd < 0 || fstat(fd, &actual) || actual.st_size != RING_SIZE ||

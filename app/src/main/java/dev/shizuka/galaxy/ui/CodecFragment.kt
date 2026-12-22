@@ -137,7 +137,7 @@ internal class CodecFragment : ShizukaFragment() {
         val ctx = requireContext()
         llSupported = n.aptxLlSupported
         offered = A2dpCodecs.offered(dev)
-        current = A2dpCodecs.current(dev, allowLl = llSupported)
+        current = A2dpCodecs.current(dev)
         val cur = current
         val sw = n.codecSwitch?.takeIf { it.stringOrNull("state") == "pending" }
         val settling = n.codecSettling
@@ -176,9 +176,16 @@ internal class CodecFragment : ShizukaFragment() {
         bits.isVisible = caps != null
         a2dpFooter.setTitle(if (cur?.family == LOSSLESS) R.string.codec_a2dp_footer_lossless else R.string.codec_a2dp_footer)
         if (cur == null || caps == null) return
-        mode.isEnabled = n.running && !waiting
         val modes = if (llSupported) listOf(HQ, LL) else listOf(HQ)
-        mode.offer(modes.map { it to A2dpCodecs.modeLabel(ctx, it) }, cur.mode)
+        val recoverUnsupportedLl = cur.mode == LL && !llSupported
+        // Keep a single fixed HQ choice disabled, but leave it actionable when an old
+        // LL preference (which this build no longer supports) needs to be switched away from.
+        mode.isEnabled = n.running && !waiting && (modes.size > 1 || recoverUnsupportedLl)
+        mode.offer(
+            modes.map { it to A2dpCodecs.modeLabel(ctx, it) },
+            cur.mode,
+            summary = if (recoverUnsupportedLl) getString(R.string.codec_mode_ll_unsupported) else null,
+        )
         // A field with one value (Lossless is 44.1 kHz / 16 bit) shows it, greyed.
         rate.isEnabled = n.running && !waiting && caps.rates.size > 1
         rate.offer(caps.rates.map { it.toString() to A2dpCodecs.rateLabel(it) }, cur.rate.toString(),
