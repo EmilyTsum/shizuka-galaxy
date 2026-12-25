@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "samsung-sm-s938b",
+  "match": {
+    "ro.product.model": "SM-S938B"
+  },
+  "audio_hal_service": "vendor.audio-hal-aidl",
+  "codec_types": {
+    "aptx_adaptive": 7,
+    "aptx_lossless": 12,
+    "aptx_ll": 13
+  },
+  "aptx_adaptive_specific1": {
+    "hq": 4096,
+    "ll": 8192
+  },
+  "init_rate_codes": {
+    "44100": 2,
+    "48000": 1,
+    "96000": 3
+  },
+  "notes": "Galaxy S25 Ultra (SM-S938B, sun / Hamilton, One UI 9, SEH Bluetooth Audio HAL). Verified with shizuka dev probe: libbluetooth_jni.so matches the S25 build (7158e06a...), libsehbluetooth_audio_session_aidl.so matches (eb590dca...), and libar-gsl.so matches (4d7219f3d1e1...); hmtnv20.b20, hmtnv20.b39, and hmtnv20.b3c are present. QLEA btao and semantic Bluetooth.apk patching are handled dynamically. Inherits the S25 patch JSONs (aptx, bluetooth-apk, controller-fw, gsl-quality-lock, qhs, qlea) via fallback to samsung-sm-s931z-dzif."
+}

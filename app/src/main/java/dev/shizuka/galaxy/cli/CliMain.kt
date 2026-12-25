@@ -36,6 +36,7 @@ import dev.shizuka.galaxy.patch.PatchException
 import dev.shizuka.galaxy.patch.QualcommNvm
 import dev.shizuka.galaxy.patch.QleaJniPatcher
 import dev.shizuka.galaxy.patch.QleaProfile
+import dev.shizuka.galaxy.patch.SemanticDexPatcher
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -795,7 +796,8 @@ developer:
             try {
                 runCatching {
                     DexPatcher.patchSemantic(ApkRewriter.read(Sys.initView(apkPath).readBytes(), "classes.dex"), tmp)
-                    "OK (semantic 7/7 classes, path=$apkPath)"
+                    val n = SemanticDexPatcher.ALL.size
+                    "OK (semantic $n/$n classes, path=$apkPath)"
                 }.getOrElse { "FAIL (${it.message})" }
             } finally {
                 tmp.deleteRecursively()

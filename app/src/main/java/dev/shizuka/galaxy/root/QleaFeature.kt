@@ -46,37 +46,18 @@ class QleaFeature(
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
-    private val profileFile = resolveQleaProfileFile(moduleDir, profile)
+    private val profileFile = resolveQleaProfileFile(moduleDir, profile) { currentJniSha() }
     private val qlea: QleaProfile? = runCatching { QleaProfile.parse(profileFile.readText()) }.getOrNull()
     private val gmapPropFile = File(Paths.STATE_DIR, "qlea-properties.json")
 
-    /**
-     * Picks a `qlea.json` whose `jni.stock_sha256` matches the device's actual
-     * `libbluetooth_jni.so` across all bundled `profiles/` directories (so Galaxy
-     * models sharing the same Bluetooth APEX match automatically), falling back to
-     * the device profile's own `qlea.json`.
-     */
-    private fun resolveQleaProfileFile(moduleDir: File, profile: DeviceProfile): File {
-        val own = File(moduleDir, "profiles/${profile.id}/qlea.json")
-        if (own.isFile) return own
-        val jniSha = listOf(
+    private fun currentJniSha(): String? =
+        listOf(
             "/apex/com.android.bt/lib64/libbluetooth_jni.so",
             "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
         ).firstNotNullOfOrNull { p ->
             val f = Sys.initView(p)
             if (f.isFile) runCatching { Sys.sha256(f) }.getOrNull() else null
         }
-        if (jniSha != null) {
-            File(moduleDir, "profiles").listFiles()?.sortedBy { it.name }?.forEach { dir ->
-                val f = File(dir, "qlea.json")
-                if (f.isFile) {
-                    val parsed = runCatching { QleaProfile.parse(f.readText()) }.getOrNull()
-                    if (parsed?.jni?.stockSha256 == jniSha) return f
-                }
-            }
-        }
-        return profile.file(moduleDir, "qlea.json")
-    }
 
     private fun resolveBtApexPath(path: String): String = Sys.resolveBtApexPath(path)
 
@@ -520,6 +501,46 @@ class QleaFeature(
         internal const val TAG_ISO_QHS = 0xF8
         internal const val TAG248_LEN = 84
         private val TAG248_GET_CMD = byteArrayOf(0x00, TAG_ISO_QHS.toByte())
+
+        /**
+         * Picks the `qlea.json` to use for [profile].
+         *
+         * 1. The profile's own `qlea.json`.
+         * 2. The fallback profile's `qlea.json` when it matches the device's [jniSha]
+         *    (or [jniSha] is unknown). This keeps a generic/S25 Ultra profile on the
+         *    S25 definitions even when another bundled profile (e.g. Fold8) shares
+         *    the same `libbluetooth_jni.so` hash but disables QHS HCI.
+         * 3. Another bundled `profiles/<id>/qlea.json` whose `jni.stock_sha256` matches [jniSha].
+         * 4. The fallback profile's `qlea.json` regardless of hash.
+         */
+        internal fun resolveQleaProfileFile(moduleDir: File, profile: DeviceProfile, jniSha: String?): File =
+            resolveQleaProfileFile(moduleDir, profile) { jniSha }
+
+        internal fun resolveQleaProfileFile(
+            moduleDir: File,
+            profile: DeviceProfile,
+            jniShaProvider: () -> String?,
+        ): File {
+            val own = File(moduleDir, "profiles/${profile.id}/qlea.json")
+            if (own.isFile) return own
+            val jniSha = jniShaProvider()
+            val fallback = profile.file(moduleDir, "qlea.json")
+            if (fallback.isFile) {
+                if (jniSha == null) return fallback
+                val parsed = runCatching { QleaProfile.parse(fallback.readText()) }.getOrNull()
+                if (parsed?.jni?.stockSha256 == jniSha) return fallback
+            }
+            if (jniSha != null) {
+                File(moduleDir, "profiles").listFiles()?.sortedBy { it.name }?.forEach { dir ->
+                    val f = File(dir, "qlea.json")
+                    if (f.isFile) {
+                        val parsed = runCatching { QleaProfile.parse(f.readText()) }.getOrNull()
+                        if (parsed?.jni?.stockSha256 == jniSha) return f
+                    }
+                }
+            }
+            return fallback
+        }
 
         // Entry 0 (offset 0, 42 B) and Entry 1 (offset 42, 42 B): +0x20 FT_C2P, +0x21 FT_P2C, +0x22 NSE.
         private const val ENTRY0_FT_C2P = 32

@@ -1,6 +1,6 @@
 # Adding a Device
 
-Shizuka is verified on Galaxy S25 (`SM-S931Z`), and is designed to automatically adapt to other Snapdragon-powered Samsung Galaxy devices (S23 / S24 / S25 Ultra / Z Fold / Z Flip / Tab S, etc.) whenever possible.
+Shizuka is verified on Galaxy S25 (`SM-S931Z`), and supports Galaxy S25 Ultra (`SM-S938B`) through the bundled `samsung-sm-s938b` profile. It is designed to automatically adapt to other Snapdragon-powered Samsung Galaxy devices (S23 / S24 / S25 / Z Fold / Z Flip / Tab S, etc.) whenever possible.
 
 ## 1. Automatic Fallback (No Dedicated Profile)
 
@@ -42,6 +42,8 @@ To pin verified hashes or handle models where the generic fallback needs overrid
 3. **Never commit vendor binaries** (`.so`, `.apk`, `.tlv`, `.b*`) — only patch definitions and verification SHA-256 hashes belong in the repository.
 
 ## Notes
+
+- **Galaxy S25 Ultra profile**: `profiles/samsung-sm-s938b/` matches `SM-S938B` (One UI 9, `sun` / Hamilton, SEH Bluetooth Audio HAL). Probe verification confirms the S25 `libbluetooth_jni.so`, `libsehbluetooth_audio_session_aidl.so`, and `libar-gsl.so` hashes plus `hmtnv20.b20` / `b39` / `b3c`; QLEA btao and semantic `Bluetooth.apk` patching are dynamic, and the remaining S25 patch JSONs are inherited via fallback to `samsung-sm-s931z-dzif`.
 
 - **Galaxy Z Fold8 experimental profile**: `profiles/samsung-sm-f971b/` supports `SM-F971B` (One UI 9, ganges, AOSP Bluetooth Audio HAL, analyzed from `F971BXXS5AZL5`). It includes QHS NVM hashes, an AOSP aptX Adaptive payload, and dynamic QLEA patching. aptX Adaptive HQ/Lossless (including direct switching) work on-device. Adaptive LL is enabled only at 48 kHz / 24 bit (`aptx_ll_max_rate_hz: 48000`); classic aptX LL remains unavailable. Quality lock is temporarily disabled (`quality_lock_supported: false`) until its S25-derived init rate codes/hook are verified with the AOSP HAL. QLEA needs an aptX Adaptive LE-capable headset; when the QLEA feature is on, priority `lc3` keeps stock LC3 clean (no GMAP property or aptxble config), and the LE link graph reuses the preallocated DSP ring. Build a Fold8 module with `SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh` (the profile's `aptx.json` carries the AOSP payload defines and hook map).
 

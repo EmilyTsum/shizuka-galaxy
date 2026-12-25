@@ -6,7 +6,7 @@ Download the latest release from [GitHub Releases](https://github.com/EmilyTsum/
 
 ## Supported Devices
 
-Verified on Galaxy S25 (`SM-S931Z`). Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)). Exynos and MediaTek Galaxy models are excluded even when paired with a Qualcomm wireless chip.
+Verified on Galaxy S25 (`SM-S931Z`); Galaxy S25 Ultra (`SM-S938B`) uses the `samsung-sm-s938b` profile and inherits the S25 patch set. Other Snapdragon Samsung Galaxy devices automatically fall back to `samsung-qcom-generic` and port patches dynamically on-device (check compatibility with `shizuka dev probe`; see [docs/adding-a-device.md](docs/adding-a-device.md)). Exynos and MediaTek Galaxy models are excluded even when paired with a Qualcomm wireless chip.
 
 **Galaxy Z Fold8 (`SM-F971B`) — experimental**: the `samsung-sm-f971b` profile includes the Ganges QHS NVM overlay, dynamic QLEA patching, and an AOSP Bluetooth Audio HAL aptX Adaptive payload (`SHIZUKA_PROFILE=samsung-sm-f971b tools/build-module.sh`). aptX Adaptive HQ/Lossless and direct Lossless switching have been tested on a device, as has Adaptive LL at 48 kHz / 24-bit; classic aptX LL remains unavailable. Quality lock is temporarily disabled on Fold8 (`quality_lock_supported: false`) until its S25-derived init rate codes/hook are verified with the AOSP HAL. QLEA requires a headset with aptX Adaptive LE support (stock LC3 works with the QLEA feature on and priority `lc3`); the LE link graph reuses the preallocated DSP ring. QHS/QLEA and the dynamic JNI/QLEA port path still need more on-device verification.
 

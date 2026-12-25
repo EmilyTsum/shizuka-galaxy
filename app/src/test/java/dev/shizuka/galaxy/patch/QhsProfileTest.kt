@@ -112,7 +112,7 @@ class QhsProfileTest {
         val s25u = DeviceProfile.detect(root, property = { k ->
             when (k) {
                 "ro.product.manufacturer" -> "samsung"
-                "ro.product.model" -> "SM-S938B"
+                "ro.product.model" -> "SM-S928B"
                 "ro.hardware" -> "qcom"
                 "init.svc.vendor.audio-hal-aidl" -> "running"
                 else -> ""
@@ -132,6 +132,28 @@ class QhsProfileTest {
             }
         }, fileExists = { false })
         assertNull(exynos)
+    }
+
+    @Test
+    fun detectsGalaxyS25UltraProfileAndFallbackFiles() {
+        val s25u = DeviceProfile.detect(root, property = { k ->
+            when (k) {
+                "ro.product.manufacturer" -> "samsung"
+                "ro.product.model" -> "SM-S938B"
+                "ro.hardware" -> "qcom"
+                "init.svc.vendor.audio-hal-aidl" -> "running"
+                else -> ""
+            }
+        }, fileExists = { false })
+        assertNotNull(s25u)
+        assertEquals("samsung-sm-s938b", s25u!!.id)
+        assertEquals("samsung-sm-s931z-dzif", s25u.fallbackId)
+        val qhs = s25u.file(root, "qhs.json")
+        val qlea = s25u.file(root, "qlea.json")
+        assertEquals(File(root, "profiles/samsung-sm-s931z-dzif/qhs.json"), qhs)
+        assertEquals(File(root, "profiles/samsung-sm-s931z-dzif/qlea.json"), qlea)
+        assertTrue(qhs.isFile)
+        assertTrue(qlea.isFile)
     }
 
     private fun qhsJson(schema: Int = 1, before: String = "02", after: String = "03", stockSha: String = "00", patchedSha: String = "11") = """
