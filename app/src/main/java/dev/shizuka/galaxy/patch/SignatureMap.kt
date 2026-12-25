@@ -19,13 +19,32 @@ import org.tukaani.xz.XZInputStream
  * `adrp` + `add`/`ldr #lo12` pair in it computes. A GOT slot is found by the
  * symbol of its dynamic relocation instead ([gotSlot]).
  *
+ * Function-entry windows may carry an [EntryMode]. If a [Window] fails to match
+ * in full inside its named function, [EntryMode.HOOK] verifies and maps only its
+ * first [Window.hookPrefixWords] instructions plus the trampoline return address
+ * (`templateVa + 4 * hookPrefixWords`), and [EntryMode.CALL] maps only the
+ * function entry. [EntryMode.NONE] windows, ambiguous matches and the `.text`
+ * fallback stay exact-match only.
+ *
  * Register allocation, struct offsets and stack layout are compared, not adapted:
  * a build that differs there does not match, and the caller refuses to patch it.
  */
 object SignatureMap {
-    class Window(val name: String, val function: String, val templateVa: Long, hex: String) {
+    enum class EntryMode { NONE, CALL, HOOK }
+
+    class Window(
+        val name: String,
+        val function: String,
+        val templateVa: Long,
+        hex: String,
+        val entryMode: EntryMode = EntryMode.NONE,
+        val hookPrefixWords: Int = 0,
+    ) {
         init {
             require(hex.isNotEmpty() && hex.length % 8 == 0) { "$name: window hex length (${hex.length}) must be a positive multiple of 8" }
+            require(entryMode != EntryMode.HOOK || hookPrefixWords in 1..(hex.length / 8)) {
+                "$name: hookPrefixWords ($hookPrefixWords) must be in 1..${hex.length / 8} for a hook window"
+            }
         }
         val words: LongArray = LongArray(hex.length / 8) {
             try {
@@ -97,18 +116,39 @@ object SignatureMap {
             if (alignedSize <= 0L) return@lazy null
             Triple(alignedVa, alignedVa + alignedSize, elf.fileOffset(alignedVa, alignedSize.toInt()))
         }
+        fun isExecutableRange(va: Long, len: Long): Boolean {
+            if (va and 3L != 0L || len <= 0L) return false
+            return elf.phdrs.any { p ->
+                if (p.type != Elf64.PT_LOAD || (p.flags and 1) == 0 || p.filesz <= 0L) return@any false
+                if (va < p.vaddr || len > p.filesz || va - p.vaddr > p.filesz - len) return@any false
+                val fileOff = p.offset + (va - p.vaddr)
+                fileOff >= 0L && fileOff <= elf.raw.size.toLong() - len
+            }
+        }
+        fun mapWords(w: Window, base: Long, count: Int) {
+            for (i in 0 until count) {
+                val tPc = w.templateVa + 4L * i
+                val nPc = base + 4L * i
+                map(tPc, nPc, w.name)
+                covered += tPc
+                val tw = w.words[i]
+                val tTarget = A64.target(tw, tPc) ?: continue
+                val nw = word(nPc)
+                val nTarget = A64.target(nw, nPc)!!
+                map(tTarget, nTarget, w.name)
+                if (!A64.isAdrp(tw)) continue
+                // The address the adrp's page offset completes (same instruction, by the masks, in both builds).
+                for (j in i + 1 until minOf(i + 6, count)) {
+                    val lo = A64.lo12(w.words[j]) ?: continue
+                    if (((w.words[j] shr 5) and 0x1f) != (tw and 0x1f)) continue
+                    map(tTarget + lo, nTarget + A64.lo12(word(base + 4L * j))!!, w.name)
+                    break
+                }
+            }
+        }
         for (w in windows) {
             val f = syms[w.function]
-            val base = if (f != null) {
-                val hits = mutableListOf<Long>()
-                var pc = f.value
-                while (pc + 4L * w.words.size <= f.value + f.size) {
-                    if (w.words.indices.all { i -> (word(pc + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i]) }) hits += pc
-                    pc += 4
-                }
-                if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in ${w.function.take(60)}…, expected 1")
-                hits.single()
-            } else {
+            if (f == null) {
                 val (startVa, endVa, startOff) = textSec
                     ?: throw PatchException("${w.name}: function not found (${w.function.take(60)}…)")
                 val hits = mutableListOf<Long>()
@@ -133,27 +173,46 @@ object SignatureMap {
                     rel += 4
                 }
                 if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in .text fallback (${w.function.take(60)}…), expected 1")
-                hits.single()
+                mapWords(w, hits.single(), w.words.size)
+                continue
             }
-            for (i in w.words.indices) {
-                val tPc = w.templateVa + 4L * i
-                val nPc = base + 4L * i
-                map(tPc, nPc, w.name)
-                covered += tPc
-                val tw = w.words[i]
-                val tTarget = A64.target(tw, tPc) ?: continue
-                val nw = word(nPc)
-                val nTarget = A64.target(nw, nPc)!!
-                map(tTarget, nTarget, w.name)
-                if (!A64.isAdrp(tw)) continue
-                // The address the adrp's page offset completes (same instruction, by the masks, in both builds).
-                for (j in i + 1 until minOf(i + 6, w.words.size)) {
-                    val lo = A64.lo12(w.words[j]) ?: continue
-                    if (((w.words[j] shr 5) and 0x1f) != (tw and 0x1f)) continue
-                    map(tTarget + lo, nTarget + A64.lo12(word(base + 4L * j))!!, w.name)
-                    break
+            val noMatch = "${w.name}: 0 matches in ${w.function.take(60)}…, expected 1"
+            if (w.entryMode != EntryMode.NONE) {
+                val fullLen = 4L * w.words.size
+                if (f.size >= fullLen && isExecutableRange(f.value, fullLen) &&
+                    w.words.indices.all { i -> (word(f.value + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i]) }
+                ) {
+                    mapWords(w, f.value, w.words.size)
+                    continue
                 }
+                when (w.entryMode) {
+                    EntryMode.HOOK -> {
+                        val needed = 4L * (w.hookPrefixWords + 1)
+                        if (f.size < needed || !isExecutableRange(f.value, needed)) throw PatchException(noMatch)
+                        val prefixMatches = (0 until w.hookPrefixWords).all { i ->
+                            (word(f.value + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i])
+                        }
+                        if (!prefixMatches) throw PatchException(noMatch)
+                        mapWords(w, f.value, w.hookPrefixWords)
+                        // The trampoline jumps back here; the instruction at this address is not verified.
+                        map(w.templateVa + 4L * w.hookPrefixWords, f.value + 4L * w.hookPrefixWords, w.name)
+                    }
+                    EntryMode.CALL -> {
+                        if (f.size < 4L || !isExecutableRange(f.value, 4L)) throw PatchException(noMatch)
+                        map(w.templateVa, f.value, w.name)
+                    }
+                    EntryMode.NONE -> error("unreachable")
+                }
+                continue
             }
+            val hits = mutableListOf<Long>()
+            var pc = f.value
+            while (pc + 4L * w.words.size <= f.value + f.size) {
+                if (w.words.indices.all { i -> (word(pc + 4L * i) and w.masks[i]) == (w.words[i] and w.masks[i]) }) hits += pc
+                pc += 4
+            }
+            if (hits.size != 1) throw PatchException("${w.name}: ${hits.size} matches in ${w.function.take(60)}…, expected 1")
+            mapWords(w, hits.single(), w.words.size)
         }
         return Result(addresses, covered)
     }

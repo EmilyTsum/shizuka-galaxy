@@ -124,30 +124,83 @@ class AptxPortTest {
         }
     }
 
-    /** A build whose hooked function differs (here: another stack frame size in A2DP_CodecEquals) is refused. */
+    /** A build whose hook's first two instructions differ is refused: the trampoline runs them verbatim. */
     @Test
     fun refusesABuildWhoseHookedFunctionDiffers() {
         val t = profile.targets.first { it.key == "jni" }
         val bytes = stock(t)
         val w = t.port!!.windows.first { it.name == "hook equal" }
-        val i = w.words.indexOfFirst { it and 0xff0003ffL == 0xd10003ffL } // sub sp, sp, #imm
-        assertTrue(i >= 0)
+        val i = 1 // second instruction (+4)
+        val bit = w.masks[i] and -w.masks[i]
         val elf = Elf64(bytes)
         val off = elf.fileOffset(w.templateVa + 4L * i, 4)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(off, (w.words[i] + (0x10L shl 10)).toInt())
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(off, (elf.u32(off) xor bit).toInt())
         refuses(t, bytes, "hook equal: 0 matches")
     }
 
-    /** The HAL: a build where the hooked validator/config entry changed is refused. */
+    /** The HAL: a build where the hooked entry's first two instructions changed is refused. */
     @Test
     fun refusesAHalWhoseHookDiffers() {
         val t = profile.targets.first { it.key == "hal" }
         val bytes = stock(t)
         val w = t.port!!.windows.first { it.name.startsWith("hook ") }
+        val i = 1 // second instruction (+4)
+        val bit = w.masks[i] and -w.masks[i]
         val elf = Elf64(bytes)
-        val off = elf.fileOffset(w.templateVa + 8, 4)
-        bytes[off] = (bytes[off] + 1).toByte()
+        val off = elf.fileOffset(w.templateVa + 4L * i, 4)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(off, (elf.u32(off) xor bit).toInt())
         refuses(t, bytes, "${w.name}: 0 matches")
+    }
+
+    /** Interior patch/dispatch windows stay exact-match: a build differing there is refused. */
+    @Test
+    fun refusesABuildWhosePatchOrDispatchWindowDiffers() {
+        val t = profile.targets.first { it.key == "jni" }
+        val strict = t.port!!.windows.filter {
+            (it.name.startsWith("patch ") || it.name.startsWith("dispatch ")) &&
+                it.entryMode == SignatureMap.EntryMode.NONE
+        }
+        assertTrue("no patch/dispatch windows", strict.isNotEmpty())
+        for (w in strict) {
+            val bytes = stock(t)
+            val bit = w.masks[0] and -w.masks[0]
+            val elf = Elf64(bytes)
+            val off = elf.fileOffset(w.templateVa, 4)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(off, (elf.u32(off) xor bit).toInt())
+            refuses(t, bytes, "${w.name}: 0 matches")
+        }
+    }
+
+    /** An interior change outside a hook's first two instructions ports through the symbol fallback. */
+    @Test
+    fun portsABuildWhoseHookedFunctionInteriorDiffers() {
+        val t = profile.targets.first { target -> target.port!!.windows.any { it.name == "hook ll_selectable" } }
+        val bytes = stock(t)
+        val w = t.port!!.windows.first { it.name == "hook ll_selectable" }
+        assertEquals(SignatureMap.EntryMode.HOOK, w.entryMode)
+        val i = 11 // mov w9, #imm (log line number)
+        val bit = 1L shl 5 // low immediate bit, compared by the window mask
+        val elf = Elf64(bytes)
+        val off = elf.fileOffset(w.templateVa + 4L * i, 4)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(off, (elf.u32(off) xor bit).toInt())
+
+        val m = AptxPort.addresses(elf, t.port!!)
+        val start = m.addresses.getValue(w.templateVa)
+        assertEquals(start + 4, m.addresses[w.templateVa + 4])
+        assertEquals(start + 8, m.addresses[w.templateVa + 8])
+        assertTrue(w.templateVa in m.covered)
+        assertTrue(w.templateVa + 4 in m.covered)
+        assertTrue(w.templateVa + 8 !in m.covered)
+        assertTrue(w.templateVa + 4L * i !in m.addresses)
+        assertTrue(w.templateVa + 4L * i !in m.covered)
+
+        val ported = AptxPort.port(bytes, payload(t), t, profile.metadataVa)
+        assertEquals(t.edits.size, ported.target.edits.size)
+        val hookEdit = ported.target.edits.single { it.what == "hook ll_selectable" }
+        assertEquals(start, hookEdit.vaddr)
+        assertArrayEquals(t.edits.single { it.what == "hook ll_selectable" }.before, hookEdit.before)
+        val patched = AppendPatcher.patch(bytes, ported.payload, ported.target, profile.metadataVa)
+        assertTrue(patched.bytes.size > bytes.size)
     }
 
     /** Without the GOT slot the payload frees through, nothing is patched. */

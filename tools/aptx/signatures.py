@@ -12,6 +12,8 @@ found by their dynamic relocation's symbol instead.
 generate() picks windows so that every address the aptX patch uses (edit sites,
 branch targets of edits and payload stubs, library addresses the payload calls or
 reads) is covered, each window matching exactly once in its function here.
+Windows built from the function-entry set carry "entry": "hook" or "call" so
+AptxPort can fall back to the unique symbol when only interior instructions differ.
 """
 
 import bisect
@@ -251,7 +253,9 @@ def generate(raw, need_entries, need_interior, lib):
         if not fname:
             raise RuntimeError(f"{label}: 0x{va:x} is not a function entry")
         _, fz = L.functions[fname]
-        windows.append(L.window(fname, va, va + min(fz, 4 * ENTRY_WORDS), label))
+        window = L.window(fname, va, va + min(fz, 4 * ENTRY_WORDS), label)
+        window["entry"] = "hook" if label.startswith("hook ") else "call"
+        windows.append(window)
     by_function = {}
     for label, va in interior.items():
         fname, fv, fz = L.function_at(va)
