@@ -100,31 +100,55 @@ class LinkObserverTest {
 
     @Test
     fun hasSpinningThreadDetectsBusyLoopOnly() {
-        // sampleMs=250, clkTck=100, threshold=40% -> 10 ticks required.
+        // sampleMs=500, clkTck=100, threshold=60% -> 30 ticks required (or 60 ticks over 1000 ms).
+        assertEquals(60L, LinkObserver.SPIN_THRESHOLD_PERCENT)
         val before = mapOf(
             1 to ThreadStat('S', 100L),
             2 to ThreadStat('R', 200L),
             3 to ThreadStat('R', 50L),
         )
+        // A thread around 52% CPU must not be treated as spinning.
+        val active = mapOf(
+            1 to ThreadStat('S', 100L),
+            2 to ThreadStat('R', 226L),
+        )
+        assertFalse(LinkObserver.hasSpinningThread(before, active, sampleMs = 500L, clkTck = 100L))
+
+        // Just below the 60% threshold (29/50 = 58%) is still not spinning.
         val below = mapOf(
             1 to ThreadStat('S', 100L),
-            2 to ThreadStat('R', 209L),
+            2 to ThreadStat('R', 229L),
         )
-        assertFalse(LinkObserver.hasSpinningThread(before, below, sampleMs = 250L, clkTck = 100L))
+        assertFalse(LinkObserver.hasSpinningThread(before, below, sampleMs = 500L, clkTck = 100L))
 
+        // A thread at >=60% (30/50 ticks) while idle is classified as spinning.
         val atThreshold = mapOf(
             1 to ThreadStat('S', 100L),
-            2 to ThreadStat('R', 210L),
+            2 to ThreadStat('R', 230L),
         )
-        assertTrue(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 250L, clkTck = 100L))
+        assertTrue(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 500L, clkTck = 100L))
+        val busyLoop = mapOf(
+            1 to ThreadStat('S', 100L),
+            2 to ThreadStat('R', 300L),
+        )
+        assertTrue(LinkObserver.hasSpinningThread(before, busyLoop, sampleMs = 1_000L, clkTck = 100L))
 
         // Exited TID (3) missing from `after` is ignored.
         val onlyExited = mapOf(1 to ThreadStat('S', 100L))
-        assertFalse(LinkObserver.hasSpinningThread(before, onlyExited, sampleMs = 250L, clkTck = 100L))
+        assertFalse(LinkObserver.hasSpinningThread(before, onlyExited, sampleMs = 1_000L, clkTck = 100L))
 
         // Non-positive sampleMs, clkTck, or threshold returns false.
         assertFalse(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 0L, clkTck = 100L))
-        assertFalse(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 250L, clkTck = 0L))
-        assertFalse(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 250L, clkTck = 100L, thresholdPercent = 0L))
+        assertFalse(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 1_000L, clkTck = 0L))
+        assertFalse(LinkObserver.hasSpinningThread(before, atThreshold, sampleMs = 1_000L, clkTck = 100L, thresholdPercent = 0L))
+    }
+
+    @Test
+    fun daemonRestartDeferredWhileStreamingOrInCall() {
+        assertFalse(LinkObserver.shouldDeferDaemonRestart(streaming = false, phoneState = 0))
+        assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = false, phoneState = 1))
+        assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = false, phoneState = 2))
+        assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = true, phoneState = 0))
+        assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = true, phoneState = 1))
     }
 }

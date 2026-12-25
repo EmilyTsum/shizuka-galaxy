@@ -1144,7 +1144,7 @@ object HelperMain {
         if (text == lastStatus) return@synchronized
         lastStatus = text
         json.put("updated_ms", System.currentTimeMillis())
-        RootFiles.writeAtomic(STATUS_FILE, json.toString() + "\n", 0b110_000_000)
+        RootFiles.writeAtomic(STATUS_FILE, json.toString() + "\n", 0b110_000_000, sync = false)
     }
 
     /** Locates the hook record once per HAL process, then reads it directly. */

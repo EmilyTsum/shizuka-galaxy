@@ -32,7 +32,7 @@ Engineering guide for coding agents working on `shizuka-galaxy` (`shizuka_galaxy
 | `native/qlea/samsung-dzif/` | Reproducible AArch64 hook assembly (`btao_hook.S`, `btjni_hook.S`) matching `profiles/samsung-sm-s931z-dzif/qlea.json` |
 | `native/agmlock/` | Live quality-lock level updater (`1..5`) via `libagmclient.so` without stream restart |
 | `native/dsplog/` | On-demand read-only DSP FARF log reader via `pidfd_getfd` + `mmap` |
-| `profiles/` | Per-device patch definitions (`samsung-sm-s931z-dzif/` verified on Galaxy S25 `SM-S931Z`) |
+| `profiles/` | Per-device patch definitions (`samsung-sm-s931z-dzif/` verified on Galaxy S25 `SM-S931Z`; `samsung-sm-s938b/` for Galaxy S25 Ultra `SM-S938B`, inheriting S25 patches via fallback; `samsung-sm-f971b/` for Galaxy Z Fold8 `SM-F971B`) |
 | `tools/` | `build-module.sh`, `build-native.sh`, `build-aptx.sh` (pinned Docker clang/lld 18.1.3), `build-qlea.sh`, `deploy-dev.sh`, `lib.sh` |
 | `docs/adding-a-device.md` | Multi-device support guide and `shizuka dev probe` documentation |
 
@@ -131,7 +131,7 @@ When changing file permissions in `module/customize.sh`, keep `tools/deploy-dev.
 ### 4.5 Telemetry (`native/dsplog`)
 - Writes `/data/vendor/audio_dsp/audioadsprpcd.farf` only during active playback while observed (`--observe` or playback notification enabled), reads the 256 KiB log ring read-only via `pidfd_getfd` + `mmap`, and always deletes the FARF file on exit (including crash watchdog child).
 - Because `audioadsprpcd` can start before `/data` is mounted and does not `inotify` that directory, `LinkObserver` restarts `vendor.audioadsprpcd_audiopd` once if no ring appears.
-- On `IN_DELETE` of `audioadsprpcd.farf`, Qualcomm's `libadsprpc.so` calls `adspmsgd_stop_thread()` before `ADSPMSGD_DEINIT`; if playback has already stopped, `file_watcher_thread` spins at 100% CPU indefinitely. `LinkObserver` checks thread CPU activity after `dsplog` exits (and before starting it) and restarts `vendor.audioadsprpcd_audiopd` when idle (deferring during calls).
+- On `IN_DELETE` of `audioadsprpcd.farf`, Qualcomm's `libadsprpc.so` calls `adspmsgd_stop_thread()` before `ADSPMSGD_DEINIT`; if playback has already stopped, `file_watcher_thread` spins at 100% CPU indefinitely. `LinkObserver` checks thread CPU activity after `dsplog` exits and restarts `vendor.audioadsprpcd_audiopd` only when idle (deferring during active playback or calls).
 - Do not launch `dsplog` while idle (no ring exists, causing repeated exit code 70).
 
 ### 4.6 Multi-Device Porting

@@ -107,7 +107,10 @@ class LinkObserver(
             if (pausedSinceMs == 0L) pausedSinceMs = now
             if (shouldStopDsplogForPause(streaming, pausedSinceMs, now)) stopDsplog()
         }
-        if (daemonCleanupPending && !running && now >= daemonCleanupNextAtMs && StreamRestart.phoneState() == 0) {
+        if (
+            daemonCleanupPending && !running && now >= daemonCleanupNextAtMs &&
+            !shouldDeferDaemonRestart(streaming, StreamRestart.phoneState())
+        ) {
             daemonCleanupNextAtMs = now + DAEMON_CHECK_RETRY_MS
             scheduleDaemonCleanup(settleMs = 0L)
         }
@@ -326,7 +329,7 @@ class LinkObserver(
         }
     }
 
-    /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory or is spinning. */
+    /** Restarts audioadsprpcd (audio PD) if it does not watch the FARF directory. */
     private fun ensureWatched(): Boolean = synchronized(daemonLock) {
         val pid = Sys.servicePid(DAEMON) ?: findDaemonPid()
         if (pid == null) {
@@ -338,21 +341,12 @@ class LinkObserver(
             log("link: cannot stat $FARF_DIR")
             return false
         }
-        val isWatching = watches(pid, inode)
-        val spinning = isDaemonSpinning(pid)
-        if (isWatching && !spinning) return true
+        if (watches(pid, inode)) return true
         if (StreamRestart.phoneState() != 0) {
-            if (spinning) daemonCleanupPending = true
-            val reason = if (spinning) "is spinning" else "does not watch $FARF_DIR"
-            log("link: audioadsprpcd ($pid) $reason; skipping restart during call")
+            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart during call")
             return false
         }
-        val reason = if (spinning) {
-            "is spinning (libadsprpc IN_DELETE bug)"
-        } else {
-            "does not watch $FARF_DIR (started before /data)"
-        }
-        log("link: audioadsprpcd ($pid) $reason; restarting it")
+        log("link: audioadsprpcd ($pid) does not watch $FARF_DIR (started before /data); restarting it")
         val newPid = Sys.restartService(DAEMON, 10_000)
         daemonCleanupPending = false
         val end = System.currentTimeMillis() + 5000
@@ -415,7 +409,13 @@ class LinkObserver(
             }
             synchronized(daemonLock) {
                 if (thread?.isAlive == true || farf.exists()) return
-                val pid = Sys.servicePid(DAEMON) ?: run {
+                if (shouldDeferDaemonRestart(streaming, StreamRestart.phoneState())) {
+                    daemonCleanupPending = true
+                    daemonCleanupNextAtMs = System.currentTimeMillis() + DAEMON_CHECK_RETRY_MS
+                    return
+                }
+                val pid = Sys.servicePid(DAEMON) ?: findDaemonPid()
+                if (pid == null) {
                     daemonCleanupPending = false
                     return
                 }
@@ -424,10 +424,11 @@ class LinkObserver(
                     return
                 }
                 if (thread?.isAlive == true || farf.exists()) return
-                if (StreamRestart.phoneState() != 0) {
+                if (shouldDeferDaemonRestart(streaming, StreamRestart.phoneState())) {
                     daemonCleanupPending = true
                     daemonCleanupNextAtMs = System.currentTimeMillis() + DAEMON_CHECK_RETRY_MS
-                    log("link: audioadsprpcd ($pid) is spinning after dsplog exit; deferring restart during call")
+                    val reason = if (streaming) "during playback" else "during call"
+                    log("link: audioadsprpcd ($pid) is spinning after dsplog exit; deferring restart $reason")
                     return
                 }
                 log("link: audioadsprpcd ($pid) is spinning after dsplog exit (libadsprpc IN_DELETE bug); restarting it")
@@ -491,9 +492,9 @@ class LinkObserver(
         const val SAMPLE_MS = 100L
         internal const val PAUSE_GRACE_MS = 5_000L
         internal const val MODE_LOG_MIN_INTERVAL_MS = 1_000L
-        internal const val SPIN_SETTLE_MS = 250L
-        internal const val SPIN_SAMPLE_MS = 250L
-        internal const val SPIN_THRESHOLD_PERCENT = 40L
+        internal const val SPIN_SETTLE_MS = 1_000L
+        internal const val SPIN_SAMPLE_MS = 500L
+        internal const val SPIN_THRESHOLD_PERCENT = 60L
         private const val DAEMON_CHECK_RETRY_MS = 10_000L
         private const val FARF_DIR = "/data/vendor/audio_dsp"
         private const val FARF_FILE = "$FARF_DIR/audioadsprpcd.farf"
@@ -542,6 +543,9 @@ class LinkObserver(
             nowMs: Long,
             graceMs: Long = PAUSE_GRACE_MS,
         ): Boolean = !streaming && pausedSinceMs > 0L && nowMs - pausedSinceMs >= graceMs
+
+        internal fun shouldDeferDaemonRestart(streaming: Boolean, phoneState: Int): Boolean =
+            streaming || phoneState != 0
 
         internal fun formatQleaModeTag(state: String?, qhsLevel: Int?, lossless: Boolean?): String? {
             val st = state ?: return null

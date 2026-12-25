@@ -64,11 +64,10 @@ class ControllerRssi(private val adapterProvider: () -> BluetoothAdapter?) {
         val dump = runCatching {
             val out = Sys.runProcess(ProcessBuilder("/system/bin/dumpsys", "bluetooth_manager"), 3_000L)
             if (out.code == -1) null else out.text
-        }.getOrNull() ?: return null
-        val found = parseAclHandle(dump, norm)
+        }.getOrNull()
         cachedAddress = norm
-        cachedHandle = found
-        return found
+        cachedHandle = dump?.let { parseAclHandle(it, norm) }
+        return cachedHandle
     }
 
     companion object {

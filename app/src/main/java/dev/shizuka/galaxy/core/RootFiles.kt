@@ -10,14 +10,14 @@ object RootFiles {
     const val AUDIO_DATA_LABEL = "u:object_r:vendor_audio_data_file:s0"
 
     /** Writes [text] to a temp file, applies owner/mode/label, then renames over [file]. */
-    fun writeAtomic(file: File, text: String, mode: Int, gid: Int = 0, label: String? = null) {
+    fun writeAtomic(file: File, text: String, mode: Int, gid: Int = 0, label: String? = null, sync: Boolean = true) {
         file.parentFile?.mkdirs()
         val pid = runCatching { Os.getpid() }.getOrDefault(0)
         val tmp = File(file.parentFile, ".${file.name}.$pid.${System.nanoTime()}.tmp")
         try {
             java.io.FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
+                if (sync) out.fd.sync()
             }
             Os.chown(tmp.path, 0, gid)
             Os.chmod(tmp.path, mode)
