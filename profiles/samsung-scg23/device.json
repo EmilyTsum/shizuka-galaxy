@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "samsung-scg23",
+  "match": {
+    "ro.product.model": "SCG23"
+  },
+  "audio_hal_service": "vendor.audio-hal",
+  "codec_types": {
+    "aptx_adaptive": 7,
+    "aptx_lossless": 12,
+    "aptx_ll": 13
+  },
+  "aptx_adaptive_specific1": {
+    "hq": 4096,
+    "ll": 8192
+  },
+  "init_rate_codes": {
+    "44100": 2,
+    "48000": 1,
+    "96000": 3
+  },
+  "notes": "Galaxy Z Flip5 (SCG23, kalama / hastings, One UI 9 CP2A.260605.016, Samsung SEH Bluetooth Audio HAL). aptx.json carries the S25-template jni target ported by AptxPort (all 42 windows match the Z Flip5 libbluetooth_jni.so) and a hal target generated from the Z Flip5 libsehbluetooth_audio_session_aidl.so. Other patch JSONs are inherited via fallback to samsung-sm-s931z-dzif."
+}
