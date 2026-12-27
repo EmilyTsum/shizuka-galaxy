@@ -83,6 +83,7 @@ object AppendPatcher {
         }
         val stockLoads = old.phdrs.filter { it.type == Elf64.PT_LOAD }
         require(stockLoads.isNotEmpty()) { "stock has no PT_LOAD segments" }
+        val stockPage = Elf64.loadPage(old.phdrs)
         val stockEnd = stockLoads.maxOf { it.vaddr + it.memsz }
         require(metadataVa >= stockEnd) { "metadata page overlaps the stock image" }
 
@@ -134,18 +135,18 @@ object AppendPatcher {
         w.putLong(0x20, metaOff)
         w.putShort(0x38, count.toShort())
 
-        validate(stock, result, changed, metaOff, target)
+        validate(stock, result, changed, metaOff, target, stockPage)
         val sha = sha256(result)
         return Result(result, sha, sha == target.testedPatchedSha256)
     }
 
-    private fun validate(stock: ByteArray, raw: ByteArray, changed: Set<Int>, metaOff: Long, target: AppendTarget) {
+    private fun validate(stock: ByteArray, raw: ByteArray, changed: Set<Int>, metaOff: Long, target: AppendTarget, page: Long) {
         for (i in stock.indices) {
             if (stock[i] != raw[i]) {
                 require(i in changed || i in 0x20 until 0x28 || i in 0x38 until 0x3a) { "unlisted change at 0x${i.toString(16)}" }
             }
         }
-        val new = Elf64.validateLoads(raw, PAGE)
+        val new = Elf64.validateLoads(raw, page)
         require(new.phoff == metaOff) { "program header table not moved" }
         for (e in target.edits) {
             val off = new.fileOffset(e.vaddr, e.after.size)

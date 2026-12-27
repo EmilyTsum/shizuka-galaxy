@@ -227,4 +227,44 @@ class BinaryPatcherHardeningTest {
         val res = AppendPatcher.patch(stockWithPhdr, alignedPayload, target(stockWithPhdr, alignedPayload), 0x20000L)
         assertTrue(res.bytes.size > stockWithPhdr.size)
     }
+
+    private fun buildTwoLoadStock(align: Long): ByteArray {
+        val raw = minimalElf(phoff = 64L, phnum = 3, extraSize = 0x2000 - 64 - 3 * Elf64.PH_SIZE)
+        val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        fun put(idx: Int, type: Int, flags: Int, off: Long, vaddr: Long, size: Long, align: Long) {
+            val o = 64 + idx * Elf64.PH_SIZE
+            b.putInt(o, type); b.putInt(o + 4, flags)
+            b.putLong(o + 8, off); b.putLong(o + 16, vaddr); b.putLong(o + 24, vaddr)
+            b.putLong(o + 32, size); b.putLong(o + 40, size); b.putLong(o + 48, align)
+        }
+        put(0, Elf64.PT_PHDR, 4, 64L, 64L, 3 * Elf64.PH_SIZE.toLong(), 8L)
+        put(1, Elf64.PT_LOAD, 4, 0L, 0L, 0x1000L, align)
+        put(2, Elf64.PT_LOAD, 6, 0x1000L, 0x1000L, 0x1000L, align)
+        return raw
+    }
+
+    @Test
+    fun appendPatcherAcceptsStockWhoseSegmentsOnlyOverlapWhenRoundedTo16Kb() {
+        val payload = buildSimpleSo(includePtPhdr = false, loadVaddr = 0x28000L)
+        fun target(stock: ByteArray) = AppendTarget(
+            key = "t",
+            path = "/t.so",
+            namespaces = listOf("init"),
+            stockSha256 = AppendPatcher.sha256(stock),
+            testedPatchedSha256 = null,
+            payload = "p.elf",
+            payloadSha256 = AppendPatcher.sha256(payload),
+            edits = emptyList(),
+        )
+
+        // 4 KB-aligned stock: the two LOADs are contiguous, not overlapping on the device's 4 KB pages.
+        val fourK = buildTwoLoadStock(0x1000L)
+        val ok = AppendPatcher.patch(fourK, payload, target(fourK), 0x20000L)
+        assertTrue(ok.bytes.size > fourK.size)
+
+        // 16 KB-aligned stock with both segments in the same 16 KB page is a real overlap and must fail.
+        val sixteenK = buildTwoLoadStock(0x4000L)
+        val err = runCatching { AppendPatcher.patch(sixteenK, payload, target(sixteenK), 0x20000L) }.exceptionOrNull()
+        assertTrue("expected PatchException, got $err", err is PatchException)
+    }
 }

@@ -65,6 +65,7 @@ object GslPatcher {
         require(stockSha == profile.stockSha256) { "libar-gsl.so $stockSha is not the profiled build" }
         val old = Elf64(stock)
         require(old.machine == Elf64.EM_AARCH64 && old.type == Elf64.ET_DYN) { "stock is not an AArch64 shared object" }
+        val stockPage = Elf64.loadPage(old.phdrs)
 
         // Payload: exactly RX + RW, position independent, no relocations.
         val pl = Elf64(payload)
@@ -224,7 +225,7 @@ object GslPatcher {
         w.putInt(profileOff + 28, u32Int(profile.encoderSg, "encoderSg"))
         w.putInt(profileOff + 32, u32Int(profile.graphPortOffset, "graphPortOffset"))
 
-        validate(stock, raw, old, edits)
+        validate(stock, raw, old, edits, stockPage)
         return Result(raw, Report(
             stockSha256 = stockSha,
             payloadSha256 = sha256(payload),
@@ -238,7 +239,7 @@ object GslPatcher {
         ))
     }
 
-    private fun validate(stock: ByteArray, raw: ByteArray, old: Elf64, edits: List<Edit>) {
+    private fun validate(stock: ByteArray, raw: ByteArray, old: Elf64, edits: List<Edit>, page: Long) {
         val allowed = HashSet<Int>()
         (0x20 until 0x30).forEach { allowed += it }
         (0x38 until 0x3a).forEach { allowed += it }
@@ -247,7 +248,7 @@ object GslPatcher {
         for (i in stock.indices) {
             require(stock[i] == raw[i] || i in allowed) { "unlisted change at file offset 0x${i.toString(16)}" }
         }
-        val new = Elf64.validateLoads(raw, PAGE)
+        val new = Elf64.validateLoads(raw, page)
         val oldDyn = old.section(".dynamic") ?: throw PatchException("stock has no .dynamic section")
         val newDyn = new.section(".dynamic") ?: throw PatchException("patched ELF has no .dynamic section")
         require(old.sectionData(oldDyn).contentEquals(new.sectionData(newDyn))) { "dynamic section changed" }
