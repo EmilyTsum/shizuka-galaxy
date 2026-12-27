@@ -376,6 +376,7 @@ class SignatureMapTest {
         for (rel in listOf(
             "profiles/samsung-sm-s931z-dzif/aptx.json",
             "profiles/samsung-sm-f971b/aptx.json",
+            "profiles/samsung-scg23/aptx.json",
         )) {
             val src = JSONObject(File(root, rel).readText())
             val targets = src.getJSONArray("targets")

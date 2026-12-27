@@ -15,6 +15,7 @@ on:
         options:
           - samsung-sm-s931z-dzif
           - samsung-sm-f971b
+          - samsung-scg23
 
 permissions:
   contents: read
