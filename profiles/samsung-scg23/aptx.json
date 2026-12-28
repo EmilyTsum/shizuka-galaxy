@@ -12,7 +12,8 @@
   "payload_va": "0x2000000",
   "defines": [
     "-DS25_HAL_CONFIG_TAG_OFFSET=0x60",
-    "-DS25_HAL_CONFIG_TAG_VALUE=2"
+    "-DS25_HAL_CONFIG_TAG_VALUE=2",
+    "-DS25_LOSSLESS_STABLE_BOUNDS=0"
   ],
   "targets": [
     {
