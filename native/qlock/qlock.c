@@ -242,7 +242,7 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
         if (miid == APM_MODULE_INSTANCE && pid == APM_PARAM_SUBGRAPH_CONFIG && psize >= 8u &&
             get32(spf + pos + 16) == 1u)
             sg = get32(spf + pos + 20);
-        if (sg == encoder_sg && miid == APM_MODULE_INSTANCE && pid == APM_PARAM_IMCL_LINKS &&
+        if ((!encoder_sg || sg == encoder_sg) && miid == APM_MODULE_INSTANCE && pid == APM_PARAM_IMCL_LINKS &&
             psize >= 4u && psize <= 512u) {
             uint8_t *d = spf + pos + 16;
             uint8_t tmp[512];
@@ -534,8 +534,13 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     if (have && level && port) {
         uint32_t actual = get32((const uint8_t *)response + 16);
         uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
-        if (spf && actual <= MAX_SPF_BYTES)
+        if (spf && actual <= MAX_SPF_BYTES) {
             stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg);
+            /* One UI 9 graphs (Z Flip5) allocate a different encoder subgraph id:
+             * fall back to the fixed encoder <-> peer IMCL link in any subgraph. */
+            if (!stripped)
+                stripped = strip_encoder_imcl_link(spf, actual, 0u);
+        }
     }
     lock();
     if (stripped)
