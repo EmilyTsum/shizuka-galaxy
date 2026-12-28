@@ -2,7 +2,7 @@
   "schema": 1,
   "backend": "samsung-dzif",
   "hal_kind": "seh",
-  "notes": "aptX Adaptive for Galaxy Z Flip5 SCG23 (One UI 9, CP2A.260605.016, Samsung SEH Bluetooth Audio HAL). The jni target is the S25 SEH payload/template and is ported at runtime by AptxPort; the hal target is generated from the Z Flip5 libsehbluetooth_audio_session_aidl.so. S25_HAL_CONFIG_TAG_OFFSET=0x60 and S25_HAL_CONFIG_TAG_VALUE=2: the Z Flip5 SehAudioConfiguration union tag (a2dpConfig = 2) is at +0x60 instead of S25's +0x68 (a2dpConfig = 1). tested_patched_sha256 stays null until verified on device. apk stock_sha256 is informational.",
+  "notes": "aptX Adaptive for Galaxy Z Flip5 SCG23 (One UI 9, CP2A.260605.016, Samsung SEH Bluetooth Audio HAL). The jni target is the S25 SEH payload/template and is ported at runtime by AptxPort; the hal target is generated from the Z Flip5 libsehbluetooth_audio_session_aidl.so. S25_HAL_CONFIG_TAG_OFFSET=0x60 and S25_HAL_CONFIG_TAG_VALUE=2: the Z Flip5 SehAudioConfiguration union tag (a2dpConfig = 2) is at +0x60 instead of S25's +0x68 (a2dpConfig = 1). tested_patched_sha256 records the JNI/HAL payloads verified on device. apk stock_sha256 is informational.",
   "build": {
     "rate": 96000,
     "mode": 4096,
@@ -22,7 +22,7 @@
       "namespaces": [
         "zygote"
       ],
-      "tested_patched_sha256": null,
+      "tested_patched_sha256": "dcc2793c2d74c3c018f12d719293b4c4e6a8067e894ff89df70b48eb586919bf",
       "hooks": [
         {
           "name": "prs_cfg",
