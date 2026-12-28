@@ -540,10 +540,13 @@ extern "C" bool s25_validate(const uint8_t *session, const uint8_t *cfg) {
 #ifndef S25_HAL_CONFIG_TAG_OFFSET
 #define S25_HAL_CONFIG_TAG_OFFSET 0x68
 #endif
+#ifndef S25_HAL_CONFIG_TAG_VALUE
+#define S25_HAL_CONFIG_TAG_VALUE 1
+#endif
 extern "C" void s25_report_config(void *session, const uint8_t *cfg) {
     // START validates before its first copy; UPDATE bypasses validation and instead
     // reaches this entry before both its session copy and its PAL-facing callback.
-    if (cfg && *(const uint32_t *)(cfg + S25_HAL_CONFIG_TAG_OFFSET) == 1)
+    if (cfg && *(const uint32_t *)(cfg + S25_HAL_CONFIG_TAG_OFFSET) == S25_HAL_CONFIG_TAG_VALUE)
         s25::latency_validate_and_capture(session ? ((uint8_t *)session)[0x28] : 0,
                                         const_cast<uint8_t *>(cfg));
     else
