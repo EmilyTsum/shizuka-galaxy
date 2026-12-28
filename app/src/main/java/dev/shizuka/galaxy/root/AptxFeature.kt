@@ -36,6 +36,7 @@ import org.json.JSONObject
  */
 class AptxFeature(private val moduleDir: File, private val profile: DeviceProfile) : FeatureSpec, SharedTargetSpec {
     override val id = FeatureId.APTX
+    override val recipeVersion = 2
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
