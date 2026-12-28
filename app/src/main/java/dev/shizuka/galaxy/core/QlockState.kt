@@ -156,7 +156,7 @@ data class QlockState(
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
         private const val ABI = 7
-        private const val BYTES = 4612
+        private const val BYTES = 4616
         private const val TRACE_MAX = 24
         private const val TRACE_OFFSET = 288
         private const val TRACE_BYTES = 52
