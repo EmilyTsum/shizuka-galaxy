@@ -82,6 +82,21 @@ data class QlockState(
     val trace: List<TraceEntry> = emptyList(),
     val spfSize: Long = 0,
     val spfHex: String = "",
+    val asyncRc: Int = 0,
+    val asyncNonzero: Long = 0,
+    val asyncOk: Long = 0,
+    val sendDstPort: Long = 0,
+    val sendSrcDomain: Long = 0,
+    val sendDstDomain: Long = 0,
+    val sendClientData: Long = 0,
+    val sendToken: Long = 0,
+    val basicDstPort: Long = 0,
+    val basicSrcDomain: Long = 0,
+    val basicDstDomain: Long = 0,
+    val basicClientData: Long = 0,
+    val basicToken: Long = 0,
+    val basicSignal: Long = 0,
+    val basicCfgPort: Long = 0,
 ) {
     data class TraceEntry(
         val seq: Long,
@@ -151,12 +166,21 @@ data class QlockState(
         .put("trace", JSONArray().also { a -> trace.forEach { a.put(it.toJson()) } })
         .put("spf_size", spfSize)
         .put("spf_hex", spfHex)
+        .put("async_rc", asyncRc).put("async_nonzero", asyncNonzero).put("async_ok", asyncOk)
+        .put("send_dst_port", "0x" + sendDstPort.toString(16))
+        .put("send_src_domain", sendSrcDomain).put("send_dst_domain", sendDstDomain)
+        .put("send_client_data", sendClientData).put("send_token", "0x" + sendToken.toString(16))
+        .put("basic_dst_port", "0x" + basicDstPort.toString(16))
+        .put("basic_src_domain", basicSrcDomain).put("basic_dst_domain", basicDstDomain)
+        .put("basic_client_data", basicClientData).put("basic_token", "0x" + basicToken.toString(16))
+        .put("basic_signal", basicSignal)
+        .put("basic_cfg_port", "0x" + basicCfgPort.toString(16))
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 7
-        private const val BYTES = 4616
+        private const val ABI = 8
+        private const val BYTES = 4672
         private const val TRACE_MAX = 24
         private const val TRACE_OFFSET = 288
         private const val TRACE_BYTES = 52
@@ -288,6 +312,12 @@ data class QlockState(
                 spfEntries = u(248), spfModEntries = u(252), spfEncInit = u(256), spfEncMiid = u(260),
                 spfModMiid = u(264), spfModPid = u(268), spfModSize = u(272), linkSg = u(276),
                 traceCount = u(280), trace = trace, spfSize = spfSize, spfHex = spfHex,
+                asyncRc = w.getInt(4612), asyncNonzero = u(4616), asyncOk = u(4620),
+                sendDstPort = u(4624), sendSrcDomain = u(4628), sendDstDomain = u(4632),
+                sendClientData = u(4636), sendToken = u(4640),
+                basicDstPort = u(4644), basicSrcDomain = u(4648), basicDstDomain = u(4652),
+                basicClientData = u(4656), basicToken = u(4660), basicSignal = u(4664),
+                basicCfgPort = u(4668),
             )
         }
     }

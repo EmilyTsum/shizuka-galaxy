@@ -63,7 +63,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original);
 int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original);
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 7u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 8u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
 struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
@@ -88,6 +88,7 @@ struct armed {
 };
 static struct armed armed[MAX_ARMED];
 static uint32_t armed_count, armed_clock;
+static uintptr_t gpr_send_addr;
 
 /* ---- freestanding helpers ---------------------------------------------- */
 
@@ -673,6 +674,121 @@ static void send_quality_cfg_async(uint32_t source, uint32_t miid, send_fn origi
     res->clean = !alloc_rc && !rc;
 }
 
+static void fill_level_param(uint8_t *p, uint32_t miid, uint32_t level)
+{
+    zero_bytes(p, 40);
+    put32(p + 0, miid);
+    put32(p + 4, PARAM_IMCL_SIDEBAND);
+    put32(p + 8, 20u);
+    put32(p + 16, IMCL_PORT);
+    put32(p + 24, PARAM_BR_LEVEL);
+    put32(p + 28, 4u);
+    put32(p + 32, level);
+}
+
+static struct gpr_packet *build_one_param(uint32_t source, uint8_t src_domain, uint8_t dst_domain,
+                                          uint32_t dst_port, const uint8_t *param, uint32_t param_size,
+                                          uint32_t *alloc_rc_out)
+{
+    alloc_fn alloc = (alloc_fn)got_entry(shz_profile.got_alloc_rva);
+    struct gpr_packet *pkt = 0;
+    struct gpr_alloc req;
+    zero_bytes(&req, sizeof(req));
+    req.src_domain = src_domain;
+    req.src_port = source;
+    req.dst_domain = dst_domain;
+    req.dst_port = dst_port;
+    req.opcode = APM_CMD_SET_CFG;
+    req.payload_size = 16u + param_size;
+    req.packet = &pkt;
+    uint32_t alloc_rc = alloc ? alloc(&req) : 0xdead0001u;
+    if (alloc_rc || !pkt) {
+        *alloc_rc_out = alloc_rc ? alloc_rc : 0xdead0001u;
+        return 0;
+    }
+    *alloc_rc_out = 0;
+    uint8_t *body = (uint8_t *)pkt + 24;
+    zero_bytes(body, 16u + param_size);
+    put32(body + 12, param_size);
+    copy_bytes(body + 16, param, param_size);
+    return pkt;
+}
+
+/* Sends each quality parameter in its own SET_CFG: One UI 9's GPR rejects
+ * the combined 1856-byte packet (async send returns 21). Falls back to the
+ * fire-and-forget send if the basic-rsp wait fails. */
+static void send_quality_parts(uint32_t source, uint32_t miid, void *signal, basic_fn original,
+                               uint32_t level, uint8_t src_domain, uint8_t dst_domain, uint32_t dst_port,
+                               struct cfg_result *res)
+{
+    free_fn release = (free_fn)got_entry(shz_profile.got_free_rva);
+    uint8_t sidebands[6][296];
+    put_sideband(sidebands[0], miid, 6, 1, 0xdd, 0, 0);
+    put_sideband(sidebands[1], miid, 8, 1, 0, 0, 0);
+    put_sideband(sidebands[2], miid, 14, 2, 2, 1, 0);
+    put_sideband(sidebands[3], miid, 14, 2, 3, 1, 0);
+    put_sideband(sidebands[4], miid, 14, 2, 5, 6, 0);
+    put_sideband(sidebands[5], miid, 14, 3, 1, 0, 0);
+    uint8_t level_param[40];
+    fill_level_param(level_param, miid, level);
+    uint32_t alloc_rc = 0, ack_count = 0, ack_status = 0, delivered = 0;
+    int32_t first_rc = 0;
+    for (unsigned i = 0; i < 7u; ++i) {
+        const uint8_t *param = i < 6u ? sidebands[i] : level_param;
+        uint32_t psize = i < 6u ? 296u : 40u;
+        uint32_t arc = 0;
+        struct gpr_packet *pkt = build_one_param(source, src_domain, dst_domain, dst_port, param, psize, &arc);
+        if (!pkt) {
+            alloc_rc = arc ? arc : 0xdead0001u;
+            break;
+        }
+        struct wait w;
+        expect_from(&w, pkt, signal, APM_CMD_SET_CFG, source, dst_port, src_domain, dst_domain);
+        int slot = wait_add(&w);
+        int32_t rc = -1;
+        if (slot >= 0) {
+            struct gpr_packet *owned = pkt;
+            if (signal)
+                rc = original(&pkt, signal);
+            if (pkt == owned && release)
+                (void)release(pkt);
+            w = wait_take(slot);
+        } else if (release) {
+            (void)release(pkt);
+        }
+        if (rc && !first_rc)
+            first_rc = rc;
+        if (!rc) {
+            ++delivered;
+            if (w.expect.ack == 1u && !w.expect.ack_status)
+                ++ack_count;
+            else if (w.expect.ack == 1u)
+                ack_status = w.expect.ack_status;
+        } else {
+            send_fn send = (send_fn)__atomic_load_n(&gpr_send_addr, __ATOMIC_ACQUIRE);
+            if (send) {
+                uint32_t arc2 = 0;
+                struct gpr_packet *pkt2 = build_one_param(source, src_domain, dst_domain, dst_port, param, psize, &arc2);
+                if (pkt2) {
+                    uint32_t src = send(pkt2);
+                    __atomic_store_n(&shz_state.async_rc, (int32_t)src, __ATOMIC_RELAXED);
+                    if (src) {
+                        __atomic_add_fetch(&shz_state.async_nonzero, 1u, __ATOMIC_RELAXED);
+                    } else {
+                        __atomic_add_fetch(&shz_state.async_ok, 1u, __ATOMIC_RELAXED);
+                        ++delivered;
+                    }
+                }
+            }
+        }
+    }
+    res->alloc_rc = alloc_rc;
+    res->send_rc = first_rc;
+    res->ack = ack_count;
+    res->ack_status = ack_status;
+    res->clean = !alloc_rc && delivered == 7u && !ack_status;
+}
+
 /* One UI 9 (Z Flip5) initializes the encoder inside the graph-open payload
  * instead of sending a separate encoder INIT SET_CFG. After a graph command
  * on an armed port succeeds, send the quality SET_CFG to the encoder; if it
@@ -690,8 +806,18 @@ static void try_open_trigger(uint32_t source, void *signal, basic_fn original)
     uint32_t miid = __atomic_load_n(&shz_state.init_miid, __ATOMIC_ACQUIRE);
     if (!miid)
         miid = ENCODER_MIID;
+    uint8_t src_domain = 3, dst_domain = 2;
+    uint32_t dst_port = 1;
+    if (__atomic_load_n(&shz_state.basic_cfg_port, __ATOMIC_RELAXED) == source &&
+        __atomic_load_n(&shz_state.basic_dst_port, __ATOMIC_RELAXED) &&
+        __atomic_load_n(&shz_state.basic_src_domain, __ATOMIC_RELAXED) &&
+        __atomic_load_n(&shz_state.basic_dst_domain, __ATOMIC_RELAXED)) {
+        src_domain = (uint8_t)__atomic_load_n(&shz_state.basic_src_domain, __ATOMIC_RELAXED);
+        dst_domain = (uint8_t)__atomic_load_n(&shz_state.basic_dst_domain, __ATOMIC_RELAXED);
+        dst_port = __atomic_load_n(&shz_state.basic_dst_port, __ATOMIC_RELAXED);
+    }
     struct cfg_result cfg = {0, 0, 0, 0, 0};
-    send_quality_cfg(source, miid, signal, original, a.level, &cfg);
+    send_quality_parts(source, miid, signal, original, a.level, src_domain, dst_domain, dst_port, &cfg);
     if (!cfg.clean) {
         lock();
         arm(source, a.level, a.rate);
@@ -825,6 +951,13 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     __atomic_store_n(&shz_state.basic_src, in->src_port, __ATOMIC_RELAXED);
     if (in->opcode == APM_CMD_SET_CFG) {
         __atomic_add_fetch(&shz_state.basic_setcfg, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_dst_port, in->dst_port, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_src_domain, in->src_domain, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_dst_domain, in->dst_domain, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_client_data, in->client_data, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_token, in->token, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_signal, signal ? 1u : 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.basic_cfg_port, in->src_port, __ATOMIC_RELAXED);
         if (info.valid) {
             if (info.bytes > __atomic_load_n(&shz_state.basic_bytes, __ATOMIC_RELAXED))
                 __atomic_store_n(&shz_state.basic_bytes, info.bytes, __ATOMIC_RELAXED);
@@ -956,6 +1089,11 @@ static void note_send(const struct gpr_packet *packet, struct init_info *info)
     if (packet->opcode != APM_CMD_SET_CFG)
         return;
     __atomic_add_fetch(&shz_state.send_setcfg, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_dst_port, packet->dst_port, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_src_domain, packet->src_domain, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_dst_domain, packet->dst_domain, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_client_data, packet->client_data, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_token, packet->token, __ATOMIC_RELAXED);
     if (!info->valid)
         return;
     if (info->bytes > __atomic_load_n(&shz_state.send_max_bytes, __ATOMIC_RELAXED))
@@ -976,6 +1114,8 @@ static void note_send(const struct gpr_packet *packet, struct init_info *info)
 
 uint32_t shz_send(struct gpr_packet *packet, send_fn original)
 {
+    if (!__atomic_load_n(&gpr_send_addr, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&gpr_send_addr, (uintptr_t)original, __ATOMIC_RELEASE);
     if (packet && __atomic_load_n(&waits_active, __ATOMIC_ACQUIRE)) {
         uint32_t tid = gettid();
         lock();
@@ -1003,6 +1143,11 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original)
         init_pkt = info.found == 1;
     }
     uint32_t rc = original(packet);
+    if (packet && packet->opcode == APM_CMD_SET_CFG && trace_wanted(packet->src_port)) {
+        __atomic_store_n(&shz_state.async_rc, (int32_t)rc, __ATOMIC_RELAXED);
+        if (rc)
+            __atomic_add_fetch(&shz_state.async_nonzero, 1u, __ATOMIC_RELAXED);
+    }
     if (!init_pkt || rc)
         return rc;
     /* One UI 9 sends the encoder INIT through gsl_send_spf_cmd instead of the

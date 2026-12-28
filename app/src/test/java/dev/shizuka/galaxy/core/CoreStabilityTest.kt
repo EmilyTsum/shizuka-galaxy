@@ -162,10 +162,10 @@ class CoreStabilityTest {
         }
         assertTrue(threw)
 
-        val buf = ByteBuffer.allocate(4616).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(4672).order(ByteOrder.LITTLE_ENDIAN)
         buf.put("SHZQL01\u0000".toByteArray(Charsets.US_ASCII))
-        buf.putInt(8, 7) // ABI
-        buf.putInt(12, 4616) // BYTES
+        buf.putInt(8, 8) // ABI
+        buf.putInt(12, 4672) // BYTES
         buf.putInt(16, 4) // even sequence
         buf.putInt(64, 7) // applied
         buf.putInt(76, 1) // lastResult = applied
@@ -187,6 +187,8 @@ class CoreStabilityTest {
         buf.putInt(1536, 2) // spf_size
         buf.put(1540, 0xab.toByte())
         buf.put(1541, 0xcd.toByte())
+        buf.putInt(4612, 21) // async_rc
+        buf.putInt(4620, 7) // async_ok
         assertTrue(QlockState.hasValidHeader(buf.array()))
         val parsed = QlockState.parse(buf.array())
         assertEquals(4L, parsed.sequence)
@@ -202,6 +204,8 @@ class CoreStabilityTest {
         assertEquals(1, parsed.toJson().getJSONArray("trace").length())
         assertEquals(2L, parsed.spfSize)
         assertEquals("abcd", parsed.spfHex)
+        assertEquals(21, parsed.asyncRc)
+        assertEquals(7L, parsed.asyncOk)
 
         val starts = QlockState.parseMapStarts(sequenceOf(
             "7a10000000-7a10004000 r--p 00000000 fd:00 123 /vendor/lib64/libar-gsl.so",

@@ -42,7 +42,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 7 */
+    uint32_t abi;                  /* 8 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -136,6 +136,22 @@ struct shz_state {
     /* abi 7: full SPF payload of the last stripped graph open (device bring-up). */
     uint32_t spf_size;
     uint8_t spf_dump[3072];
+    /* abi 8: transport diagnostics for the quality SET_CFG path. */
+    int32_t async_rc;
+    uint32_t async_nonzero;
+    uint32_t async_ok;
+    uint32_t send_dst_port;
+    uint32_t send_src_domain;
+    uint32_t send_dst_domain;
+    uint32_t send_client_data;
+    uint32_t send_token;
+    uint32_t basic_dst_port;
+    uint32_t basic_src_domain;
+    uint32_t basic_dst_domain;
+    uint32_t basic_client_data;
+    uint32_t basic_token;
+    uint32_t basic_signal;
+    uint32_t basic_cfg_port;
 };
 
 #define SHZ_RESULT_NONE 0u
