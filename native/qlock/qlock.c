@@ -62,7 +62,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original);
 int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original);
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 4u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 5u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
 struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
@@ -229,9 +229,11 @@ static int read_control(uint32_t *level, uint32_t *rate)
 
 /* ---- graph fill: remove the encoder <-> peer IMCL link ----------------- */
 
-/* Last IMCL link entries seen at a fill, for device bring-up. */
+/* Last IMCL link entries and SPF scan seen at a fill, for device bring-up. */
 struct link_diag {
     uint32_t p1, p2, t1, t2, count, have_port;
+    uint32_t entries, mod_entries, enc_init, enc_miid;
+    uint32_t mod_miid, mod_pid, mod_size, link_sg;
 };
 
 /* Removes the encoder <-> peer IMCL link on port 0xc0000001 from the IMCL link
@@ -250,6 +252,22 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
         uint64_t padded = ((uint64_t)psize + 7u) & ~UINT64_C(7);
         if (zero || padded > (uint64_t)(size - pos - 16u))
             return stripped;
+        if (diag) {
+            ++diag->entries;
+            if (miid != APM_MODULE_INSTANCE) {
+                if (!diag->mod_entries) {
+                    diag->mod_miid = miid;
+                    diag->mod_pid = pid;
+                    diag->mod_size = psize;
+                }
+                ++diag->mod_entries;
+                if (pid == PARAM_ENCODER_INIT) {
+                    if (!diag->enc_init)
+                        diag->enc_miid = miid;
+                    ++diag->enc_init;
+                }
+            }
+        }
         if (miid == APM_MODULE_INSTANCE && pid == APM_PARAM_SUBGRAPH_CONFIG && psize >= 8u &&
             get32(spf + pos + 16) == 1u)
             sg = get32(spf + pos + 20);
@@ -305,6 +323,8 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
                 }
                 if (match) {
                     ++removed;
+                    if (diag && !diag->link_sg)
+                        diag->link_sg = sg;
                 } else {
                     copy_bytes(tmp + out, d + in, end - in);
                     out += end - in;
@@ -328,6 +348,7 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
 
 struct init_info {
     uint32_t found, rate, mode, r3, miid;
+    uint32_t valid, bytes, params, first_miid, first_pid, first_size;
 };
 
 static void parse_init(const struct gpr_packet *packet, struct init_info *info)
@@ -339,6 +360,8 @@ static void parse_init(const struct gpr_packet *packet, struct init_info *info)
     uint32_t bytes = get32(p + 12);
     if (get32(p) || get32(p + 4) || get32(p + 8) || bytes > total - 40u)
         return;
+    info->valid = 1;
+    info->bytes = bytes;
     p += 16;
     for (uint32_t at = 0; at < bytes;) {
         if (bytes - at < 16u)
@@ -347,12 +370,19 @@ static void parse_init(const struct gpr_packet *packet, struct init_info *info)
         uint64_t step = 16u + (((uint64_t)size + 7u) & ~UINT64_C(7));
         if (step > bytes - at)
             return;
-        if (get32(p + at + 4) == PARAM_ENCODER_INIT) {
+        uint32_t miid = get32(p + at), pid = get32(p + at + 4);
+        if (!info->params) {
+            info->first_miid = miid;
+            info->first_pid = pid;
+            info->first_size = size;
+        }
+        ++info->params;
+        if (pid == PARAM_ENCODER_INIT) {
             if (info->found || get32(p + at + 12)) {
                 info->found = 2;
                 return;
             }
-            info->miid = get32(p + at);
+            info->miid = miid;
             if (size < 50u) {
                 info->found = 2;
                 return;
@@ -600,7 +630,7 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     uint32_t port = graph ? *(volatile uint32_t *)(graph + shz_profile.graph_port_offset) : 0u;
     uint32_t level = 0, rate = 0, stripped = 0;
     int have = read_control(&level, &rate);
-    struct link_diag diag = {0, 0, 0, 0, 0, 0};
+    struct link_diag diag = {0};
     /* Without the graph's port the INIT cannot be matched: leave it stock. */
     if (have && level && port) {
         uint32_t actual = get32((const uint8_t *)response + 16);
@@ -644,17 +674,43 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
         shz_state.link_t2 = diag.t2;
         shz_state.link_count = diag.count;
     }
+    if (diag.entries) {
+        shz_state.spf_entries = diag.entries;
+        shz_state.spf_mod_entries = diag.mod_entries;
+        shz_state.spf_enc_init = diag.enc_init;
+        shz_state.spf_enc_miid = diag.enc_miid;
+        shz_state.spf_mod_miid = diag.mod_miid;
+        shz_state.spf_mod_pid = diag.mod_pid;
+        shz_state.spf_mod_size = diag.mod_size;
+        shz_state.link_sg = diag.link_sg;
+    }
     state_end(seq, ts);
     return rc;
 }
 
 int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
 {
-    if (!packet || !*packet || (*packet)->opcode != APM_CMD_SET_CFG)
+    if (!packet || !*packet)
         return original(packet, signal);
-    struct init_info info = {0, 0, 0, 0, 0};
-    parse_init(*packet, &info);
-    if (info.found != 1) {
+    const struct gpr_packet *in = *packet;
+    struct init_info info = {0};
+    parse_init(in, &info);
+    __atomic_add_fetch(&shz_state.basic_calls, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.basic_opcode, in->opcode, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.basic_header, in->header, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.basic_src, in->src_port, __ATOMIC_RELAXED);
+    if (in->opcode == APM_CMD_SET_CFG) {
+        __atomic_add_fetch(&shz_state.basic_setcfg, 1u, __ATOMIC_RELAXED);
+        if (info.valid) {
+            if (info.bytes > __atomic_load_n(&shz_state.basic_bytes, __ATOMIC_RELAXED))
+                __atomic_store_n(&shz_state.basic_bytes, info.bytes, __ATOMIC_RELAXED);
+            __atomic_store_n(&shz_state.basic_miid, info.first_miid, __ATOMIC_RELAXED);
+            __atomic_store_n(&shz_state.basic_pid, info.first_pid, __ATOMIC_RELAXED);
+            __atomic_store_n(&shz_state.basic_size, info.first_size, __ATOMIC_RELAXED);
+            __atomic_store_n(&shz_state.basic_params, info.params, __ATOMIC_RELAXED);
+        }
+    }
+    if (in->opcode != APM_CMD_SET_CFG || info.found != 1) {
         if (info.miid)
             __atomic_store_n(&shz_state.init_miid, info.miid, __ATOMIC_RELEASE);
         return original(packet, signal);
@@ -717,28 +773,68 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     return rc;
 }
 
+/* Best-effort parameter walk for any opcode (same 16-byte command header). */
+static void inspect_any(const struct gpr_packet *packet, struct init_info *info)
+{
+    uint32_t total = packet->header >> 8;
+    if (packet->header % 256u != 0x60u || total < 56u || total > 16408u)
+        return;
+    const uint8_t *p = (const uint8_t *)packet + 24;
+    uint32_t bytes = get32(p + 12);
+    if (get32(p) || get32(p + 4) || get32(p + 8) || bytes < 16u || bytes > total - 40u)
+        return;
+    info->valid = 1;
+    info->bytes = bytes;
+    p += 16;
+    for (uint32_t at = 0; at < bytes;) {
+        if (bytes - at < 16u)
+            return;
+        uint32_t size = get32(p + at + 8);
+        uint64_t step = 16u + (((uint64_t)size + 7u) & ~UINT64_C(7));
+        if (step > bytes - at)
+            return;
+        if (!info->params) {
+            info->first_miid = get32(p + at);
+            info->first_pid = get32(p + at + 4);
+            info->first_size = size;
+        }
+        ++info->params;
+        at += (uint32_t)step;
+    }
+}
+
 /* Records outgoing packets for device bring-up: what the GSL sends, and
  * whether the encoder INIT travels through this async path. */
 static void note_send(const struct gpr_packet *packet, struct init_info *info)
 {
     __atomic_add_fetch(&shz_state.sends, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&shz_state.send_last_opcode, packet->opcode, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_last_header, packet->header, __ATOMIC_RELAXED);
+    __atomic_store_n(&shz_state.send_last_src, packet->src_port, __ATOMIC_RELAXED);
+    parse_init(packet, info);
+    if (!info->valid)
+        inspect_any(packet, info);
+    if (info->valid) {
+        __atomic_store_n(&shz_state.send_last_miid, info->first_miid, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_last_pid, info->first_pid, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_last_size, info->first_size, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_last_params, info->params, __ATOMIC_RELAXED);
+    }
     if (packet->opcode != APM_CMD_SET_CFG)
         return;
-    uint32_t miid = 0, pid = 0, size = 0;
-    if ((packet->header >> 8) >= 40u) {
-        const uint8_t *p = (const uint8_t *)packet + 40;
-        miid = get32(p);
-        pid = get32(p + 4);
-        size = get32(p + 8);
-    }
-    __atomic_store_n(&shz_state.send_header, packet->header, __ATOMIC_RELAXED);
-    __atomic_store_n(&shz_state.send_src, packet->src_port, __ATOMIC_RELAXED);
-    __atomic_store_n(&shz_state.send_miid, miid, __ATOMIC_RELAXED);
-    __atomic_store_n(&shz_state.send_pid, pid, __ATOMIC_RELAXED);
-    __atomic_store_n(&shz_state.send_size, size, __ATOMIC_RELAXED);
     __atomic_add_fetch(&shz_state.send_setcfg, 1u, __ATOMIC_RELAXED);
-    parse_init(packet, info);
+    if (!info->valid)
+        return;
+    if (info->bytes > __atomic_load_n(&shz_state.send_max_bytes, __ATOMIC_RELAXED))
+        __atomic_store_n(&shz_state.send_max_bytes, info->bytes, __ATOMIC_RELAXED);
+    if (info->params) {
+        __atomic_add_fetch(&shz_state.send_setcfg_nonempty, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_header, packet->header, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_src, packet->src_port, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_miid, info->first_miid, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_pid, info->first_pid, __ATOMIC_RELAXED);
+        __atomic_store_n(&shz_state.send_size, info->first_size, __ATOMIC_RELAXED);
+    }
     if (info->miid)
         __atomic_add_fetch(&shz_state.send_inits, 1u, __ATOMIC_RELAXED);
 }
@@ -763,7 +859,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original)
         }
         unlock();
     }
-    struct init_info info = {0, 0, 0, 0, 0};
+    struct init_info info = {0};
     uint32_t source = 0;
     int init_pkt = 0;
     if (packet) {

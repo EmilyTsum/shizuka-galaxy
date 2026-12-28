@@ -51,6 +51,32 @@ data class QlockState(
     val sendPid: Long = 0,
     val sendSize: Long = 0,
     val sendInits: Long = 0,
+    val basicCalls: Long = 0,
+    val basicSetcfg: Long = 0,
+    val basicOpcode: Long = 0,
+    val basicHeader: Long = 0,
+    val basicSrc: Long = 0,
+    val basicMiid: Long = 0,
+    val basicPid: Long = 0,
+    val basicSize: Long = 0,
+    val basicParams: Long = 0,
+    val basicBytes: Long = 0,
+    val sendLastHeader: Long = 0,
+    val sendLastSrc: Long = 0,
+    val sendLastMiid: Long = 0,
+    val sendLastPid: Long = 0,
+    val sendLastSize: Long = 0,
+    val sendLastParams: Long = 0,
+    val sendSetcfgNonempty: Long = 0,
+    val sendMaxBytes: Long = 0,
+    val spfEntries: Long = 0,
+    val spfModEntries: Long = 0,
+    val spfEncInit: Long = 0,
+    val spfEncMiid: Long = 0,
+    val spfModMiid: Long = 0,
+    val spfModPid: Long = 0,
+    val spfModSize: Long = 0,
+    val linkSg: Long = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
@@ -74,12 +100,30 @@ data class QlockState(
         .put("send_miid", "0x" + sendMiid.toString(16))
         .put("send_pid", "0x" + sendPid.toString(16))
         .put("send_size", sendSize).put("send_inits", sendInits)
+        .put("basic_calls", basicCalls).put("basic_setcfg", basicSetcfg)
+        .put("basic_opcode", "0x" + basicOpcode.toString(16))
+        .put("basic_header", "0x" + basicHeader.toString(16))
+        .put("basic_src", "0x" + basicSrc.toString(16))
+        .put("basic_miid", "0x" + basicMiid.toString(16))
+        .put("basic_pid", "0x" + basicPid.toString(16))
+        .put("basic_size", basicSize).put("basic_params", basicParams).put("basic_bytes", basicBytes)
+        .put("send_last_header", "0x" + sendLastHeader.toString(16))
+        .put("send_last_src", "0x" + sendLastSrc.toString(16))
+        .put("send_last_miid", "0x" + sendLastMiid.toString(16))
+        .put("send_last_pid", "0x" + sendLastPid.toString(16))
+        .put("send_last_size", sendLastSize).put("send_last_params", sendLastParams)
+        .put("send_setcfg_nonempty", sendSetcfgNonempty).put("send_max_bytes", sendMaxBytes)
+        .put("spf_entries", spfEntries).put("spf_mod_entries", spfModEntries)
+        .put("spf_enc_init", spfEncInit).put("spf_enc_miid", "0x" + spfEncMiid.toString(16))
+        .put("spf_mod_miid", "0x" + spfModMiid.toString(16))
+        .put("spf_mod_pid", "0x" + spfModPid.toString(16)).put("spf_mod_size", spfModSize)
+        .put("link_sg", "0x" + linkSg.toString(16))
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 4
-        private const val BYTES = 176
+        private const val ABI = 5
+        private const val BYTES = 280
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -172,6 +216,14 @@ data class QlockState(
                 linkCount = u(136),
                 sends = u(140), sendSetcfg = u(144), sendLastOpcode = u(148), sendHeader = u(152),
                 sendSrc = u(156), sendMiid = u(160), sendPid = u(164), sendSize = u(168), sendInits = u(172),
+                basicCalls = u(176), basicSetcfg = u(180), basicOpcode = u(184), basicHeader = u(188),
+                basicSrc = u(192), basicMiid = u(196), basicPid = u(200), basicSize = u(204),
+                basicParams = u(208), basicBytes = u(212),
+                sendLastHeader = u(216), sendLastSrc = u(220), sendLastMiid = u(224), sendLastPid = u(228),
+                sendLastSize = u(232), sendLastParams = u(236), sendSetcfgNonempty = u(240),
+                sendMaxBytes = u(244),
+                spfEntries = u(248), spfModEntries = u(252), spfEncInit = u(256), spfEncMiid = u(260),
+                spfModMiid = u(264), spfModPid = u(268), spfModSize = u(272), linkSg = u(276),
             )
         }
     }

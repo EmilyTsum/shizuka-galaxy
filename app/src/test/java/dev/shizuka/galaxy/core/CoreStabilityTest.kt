@@ -162,19 +162,23 @@ class CoreStabilityTest {
         }
         assertTrue(threw)
 
-        val buf = ByteBuffer.allocate(176).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(280).order(ByteOrder.LITTLE_ENDIAN)
         buf.put("SHZQL01\u0000".toByteArray(Charsets.US_ASCII))
-        buf.putInt(8, 4) // ABI
-        buf.putInt(12, 176) // BYTES
+        buf.putInt(8, 5) // ABI
+        buf.putInt(12, 280) // BYTES
         buf.putInt(16, 4) // even sequence
         buf.putInt(64, 7) // applied
         buf.putInt(76, 1) // lastResult = applied
         buf.putInt(116, 0x1234) // init_miid
+        buf.putInt(196, 0x43fb) // basic_miid
+        buf.putInt(260, 0x43d2) // spf_enc_miid
         assertTrue(QlockState.hasValidHeader(buf.array()))
         val parsed = QlockState.parse(buf.array())
         assertEquals(4L, parsed.sequence)
         assertEquals(7L, parsed.applied)
         assertEquals(0x1234L, parsed.initMiid)
+        assertEquals(0x43fbL, parsed.basicMiid)
+        assertEquals(0x43d2L, parsed.spfEncMiid)
         assertEquals("applied", parsed.toJson().getString("last_result"))
 
         val starts = QlockState.parseMapStarts(sequenceOf(

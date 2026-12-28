@@ -41,7 +41,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 4 */
+    uint32_t abi;                  /* 5 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -90,6 +90,33 @@ struct shz_state {
     uint32_t send_pid;             /* first param PID of the last SET_CFG send */
     uint32_t send_size;            /* first param size of the last SET_CFG send */
     uint32_t send_inits;           /* SET_CFG sends with PARAM_ENCODER_INIT */
+    /* abi 5: where the encoder INIT travels on One UI 9, and SPF contents. */
+    uint32_t basic_calls;          /* gsl_send_spf_cmd_wait_for_basic_rsp calls seen */
+    uint32_t basic_setcfg;         /* basic calls with opcode APM_CMD_SET_CFG */
+    uint32_t basic_opcode;         /* opcode of the last basic call */
+    uint32_t basic_header;         /* header of the last basic call */
+    uint32_t basic_src;            /* src_port of the last basic call */
+    uint32_t basic_miid;           /* first param MIID of the last valid SET_CFG */
+    uint32_t basic_pid;            /* first param PID of the last valid SET_CFG */
+    uint32_t basic_size;           /* first param size of the last valid SET_CFG */
+    uint32_t basic_params;         /* params in the last valid SET_CFG */
+    uint32_t basic_bytes;          /* max config bytes in a basic SET_CFG */
+    uint32_t send_last_header;     /* header of the last async send (any opcode) */
+    uint32_t send_last_src;        /* src_port of the last async send (any opcode) */
+    uint32_t send_last_miid;       /* first param of the last async send (any opcode) */
+    uint32_t send_last_pid;
+    uint32_t send_last_size;
+    uint32_t send_last_params;
+    uint32_t send_setcfg_nonempty; /* SET_CFG async sends with config bytes */
+    uint32_t send_max_bytes;       /* max config bytes in an async SET_CFG */
+    uint32_t spf_entries;          /* SPF payload entries at the last fill */
+    uint32_t spf_mod_entries;      /* SPF entries with miid != APM_MODULE_INSTANCE */
+    uint32_t spf_enc_init;         /* SPF entries with PID PARAM_ENCODER_INIT */
+    uint32_t spf_enc_miid;         /* MIID of the first PARAM_ENCODER_INIT entry */
+    uint32_t spf_mod_miid;         /* first module param MIID */
+    uint32_t spf_mod_pid;          /* first module param PID */
+    uint32_t spf_mod_size;         /* first module param size */
+    uint32_t link_sg;              /* subgraph that held the stripped IMCL link */
 };
 
 #define SHZ_RESULT_NONE 0u

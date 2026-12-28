@@ -94,7 +94,7 @@ When changing file permissions in `module/customize.sh`, keep `tools/deploy-dev.
 - **Mechanism**:
   - On graph open (`ACDB_CMD_GET_SUBGRAPH_DATA` / `0xacdb0002`), when `level > 0`, strip encoder IMCL link `0x4edd <-> 0x43fb` and record the graph's GPR source port (`graph_register + graph_port_offset`, up to 4 ports).
   - Only send `SET_CFG` after `INIT` ACK from an armed port whose rate code matches the control file.
-  - State record `SHZQL01` (ABI 4) in `.data` is checked by `GraphGuard` (`shizuka dev qlock-state <pid>`).
+  - State record `SHZQL01` (ABI 5) in `.data` is checked by `GraphGuard` (`shizuka dev qlock-state <pid>`).
 - **Live updates**: Changes between locked levels `1..5` use `native/agmlock` (queries open sessions via read-only `agm_get_buffer_timestamp`, sends `PARAM_IMCL_SIDEBAND` / `PARAM_BR_LEVEL` to `ENCODER_MIID` `0x43fb` via `agm_session_set_params`) with no stream restart. Transitions involving `0` (`0 <-> 1..5`) reopen A2DP because the IMCL link changes.
 - **RSSI while locked**: Because IMCL feedback is stripped, `ControllerRssi` reads live BR/EDR raw RSSI via Qualcomm vendor HCI OCF `0x3ff` (payload `01 <handleLo> <handleHi>`). `HciVendor` shares a single vendor-command callback registration process-wide (the stack rejects a second registration).
 
