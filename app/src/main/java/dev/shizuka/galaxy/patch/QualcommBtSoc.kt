@@ -22,7 +22,7 @@ enum class QualcommBtSoc(
     HAMILTON("hamilton", firmwarePrefix = "hmtbtfw", nvmPrefix = "hmtnv"),
 
     /** WCN6855 / WCN6856 (Galaxy S22 / S23 series, Z Fold4 / Fold5, Z Flip4 / Flip5, Tab S8 / S9). */
-    HASTINGS("hastings", firmwarePrefix = "htbtfw", nvmPrefix = "htnv"),
+    HASTINGS("hastings", firmwarePrefix = "hpbtfw", nvmPrefix = "hpnv"),
 
     /** WCN6750 (mid-range Snapdragon Galaxy models). */
     MOSELLE("moselle", firmwarePrefix = "msbtfw", nvmPrefix = "msnv"),
@@ -42,7 +42,7 @@ enum class QualcommBtSoc(
         fun parse(soc: String?): QualcommBtSoc? =
             soc?.trim()?.lowercase(Locale.ROOT)?.let { s -> entries.firstOrNull { it.socName == s } }
 
-        /** Discovers firmware TLV paths under [firmwareDir] (e.g. `/vendor/firmware/htbtfw20.tlv`). */
+        /** Discovers firmware TLV paths under [firmwareDir] (e.g. `/vendor/firmware/hpbtfw21.tlv`). */
         fun findFirmware(soc: QualcommBtSoc, firmwareDir: File, targetDir: String = "/vendor/firmware"): List<String> =
             firmwareDir.listFiles()
                 ?.filter { it.isFile && soc.matchesFirmware(it.name) }
@@ -50,7 +50,7 @@ enum class QualcommBtSoc(
                 ?.sorted()
                 .orEmpty()
 
-        /** Discovers board NVM paths under [firmwareDir] (e.g. `/vendor/firmware/htnv20.b01`). */
+        /** Discovers board NVM paths under [firmwareDir] (e.g. `/vendor/firmware/hpnv21.b9a`). */
         fun findNvms(soc: QualcommBtSoc, firmwareDir: File, targetDir: String = "/vendor/firmware"): List<String> =
             firmwareDir.listFiles()
                 ?.filter { it.isFile && soc.matchesNvm(it.name) }

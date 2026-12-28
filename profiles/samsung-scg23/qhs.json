@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "discover": true,
+  "target": "/vendor/firmware/hpnv21.b9a",
+  "stock_sha256": "",
+  "patched_sha256": "",
+  "edits": [],
+  "firmware": {
+    "path": "/vendor/firmware/hpbtfw21.tlv",
+    "sha256": ""
+  },
+  "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "hastings" },
+  "hal_service": "vendor.bluetooth-aidl-qti",
+  "controller_readback": false,
+  "notes": "Galaxy Z Flip5 (SCG23, hastings/WCN6856): firmware is hpbtfw21.tlv and board NVMs are hpnv21*.b*. Discover all matching NVMs and enable QHS through TLV tags 161/162; hastings does not use the Hamilton feature-byte readback."
+}

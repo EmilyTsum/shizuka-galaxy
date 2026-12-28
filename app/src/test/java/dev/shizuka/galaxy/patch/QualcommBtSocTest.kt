@@ -23,24 +23,26 @@ class QualcommBtSocTest {
         val dir = Files.createTempDirectory("qcom-bt-soc-test").toFile()
         try {
             listOf(
-                "htbtfw20.tlv",
-                "htnv20.b01",
-                "htnv20.b02",
-                "htnv20.bin",
+                "hpbtfw21.tlv",
+                "hpnv21.b9a",
+                "hpnv21.b9b",
+                "hpnv21.bin",
+                "hpnv21g.b9a",
                 "hmtbtfw20.tlv",
                 "hmtnv20.b39",
                 "unrelated.bin",
             ).forEach { File(dir, it).writeBytes(byteArrayOf(0)) }
 
             assertEquals(
-                listOf("/vendor/firmware/htbtfw20.tlv"),
+                listOf("/vendor/firmware/hpbtfw21.tlv"),
                 QualcommBtSoc.findFirmware(QualcommBtSoc.HASTINGS, dir),
             )
             assertEquals(
                 listOf(
-                    "/vendor/firmware/htnv20.b01",
-                    "/vendor/firmware/htnv20.b02",
-                    "/vendor/firmware/htnv20.bin",
+                    "/vendor/firmware/hpnv21.b9a",
+                    "/vendor/firmware/hpnv21.b9b",
+                    "/vendor/firmware/hpnv21.bin",
+                    "/vendor/firmware/hpnv21g.b9a",
                 ),
                 QualcommBtSoc.findNvms(QualcommBtSoc.HASTINGS, dir),
             )

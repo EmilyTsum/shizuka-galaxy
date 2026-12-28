@@ -46,7 +46,7 @@ class QhsFeature(
 
     private fun resolveSoc(q: QhsProfile): ResolvedSoc? {
         val current = RootFiles.systemProperty(q.socProperty).trim()
-        if (current.equals(q.socValue, ignoreCase = true)) {
+        if (!q.discover && current.equals(q.socValue, ignoreCase = true)) {
             return ResolvedSoc(
                 socName = current,
                 firmwarePaths = listOf(q.firmwarePath),
