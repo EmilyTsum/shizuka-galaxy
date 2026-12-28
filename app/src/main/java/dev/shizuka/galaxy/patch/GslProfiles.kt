@@ -21,6 +21,7 @@ object GslProfiles {
                     encoderSg = hex(root.getString("encoder_sg")),
                     graphPortOffset = hex(b.getString("graph_port_offset")),
                     graphRegister = reg!!,
+                    triggerOpen = root.optBoolean("trigger_open", false),
                 )
             }
         }

@@ -33,7 +33,8 @@ struct shz_profile {
     uint32_t got_free_rva;         /* GOT slot of __gpr_cmd_free */
     uint32_t encoder_sg;           /* subgraph that holds the encoder IMCL link */
     uint32_t graph_port_offset;    /* graph object -> its GPR source port (x28 at the fill call) */
-    uint32_t reserved[7];
+    uint32_t trigger_open;         /* 1 = send quality cfg after GRAPH_OPEN (no INIT SET_CFG) */
+    uint32_t reserved[6];
 };
 
 /* Status record the root helper reads from the HAL process memory.
@@ -41,7 +42,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 6 */
+    uint32_t abi;                  /* 7 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -132,6 +133,9 @@ struct shz_state {
         uint32_t params;
         uint32_t payload[4];       /* first 16 bytes of the param payload */
     } trace[24];
+    /* abi 7: full SPF payload of the last stripped graph open (device bring-up). */
+    uint32_t spf_size;
+    uint8_t spf_dump[3072];
 };
 
 #define SHZ_RESULT_NONE 0u

@@ -40,6 +40,7 @@ typedef uint32_t (*free_fn)(struct gpr_packet *);
 #define APM_PARAM_SUBGRAPH_CONFIG 0x08001001u
 #define APM_PARAM_IMCL_LINKS 0x08001061u
 #define APM_CMD_SET_CFG 0x01001006u
+#define APM_CMD_GRAPH_OPEN 0x01001000u
 #define ENCODER_MIID 0x43fbu
 #define IMCL_PEER_MIID 0x4eddu
 #define IMCL_PORT 0xc0000001u
@@ -62,7 +63,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original);
 int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original);
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 6u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 7u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
 struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
@@ -672,6 +673,51 @@ static void send_quality_cfg_async(uint32_t source, uint32_t miid, send_fn origi
     res->clean = !alloc_rc && !rc;
 }
 
+/* One UI 9 (Z Flip5) initializes the encoder inside the graph-open payload
+ * instead of sending a separate encoder INIT SET_CFG. After a graph command
+ * on an armed port succeeds, send the quality SET_CFG to the encoder; if it
+ * fails, keep the port armed so the next command on the graph retries. */
+static void try_open_trigger(uint32_t source, void *signal, basic_fn original)
+{
+    if (!source)
+        return;
+    struct armed a = {0, 0, 0, 0};
+    lock();
+    int matched = take_armed(source, &a);
+    unlock();
+    if (!matched || a.level < 1u || a.level > 5u)
+        return;
+    uint32_t miid = __atomic_load_n(&shz_state.init_miid, __ATOMIC_ACQUIRE);
+    if (!miid)
+        miid = ENCODER_MIID;
+    struct cfg_result cfg = {0, 0, 0, 0, 0};
+    send_quality_cfg(source, miid, signal, original, a.level, &cfg);
+    if (!cfg.clean) {
+        lock();
+        arm(source, a.level, a.rate);
+        unlock();
+    }
+    uint64_t ts = now_ns();
+    uint32_t seq = state_begin();
+    shz_state.init_port = source;
+    shz_state.init_miid = miid;
+    shz_state.init_armed = 1u;
+    shz_state.alloc_rc = cfg.alloc_rc;
+    shz_state.send_rc = cfg.send_rc;
+    shz_state.ack = cfg.ack;
+    shz_state.ack_status = cfg.ack_status;
+    if (cfg.clean) {
+        ++shz_state.applied;
+        shz_state.init_level = a.level;
+        shz_state.last_result = SHZ_RESULT_APPLIED;
+    } else {
+        ++shz_state.failed;
+        shz_state.init_level = 0u;
+        shz_state.last_result = SHZ_RESULT_CFG_FAILED;
+    }
+    state_end(seq, ts);
+}
+
 /* ---- hook entry points (called from gateways.S) ------------------------ */
 
 /* graph: x28 at the profiled call site, the GSL graph object being opened. */
@@ -689,6 +735,8 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     uint32_t level = 0, rate = 0, stripped = 0;
     int have = read_control(&level, &rate);
     struct link_diag diag = {0};
+    const uint8_t *dump_src = 0;
+    uint32_t dump_len = 0;
     /* Without the graph's port the INIT cannot be matched: leave it stock. */
     if (have && level && port) {
         uint32_t actual = get32((const uint8_t *)response + 16);
@@ -721,6 +769,8 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
                     trace_add(0u, 0u, port, 0u, emiid, epid, esize, 0u, spf + pos + 16);
                     pos += 16u + (uint32_t)epadded;
                 }
+                dump_src = spf;
+                dump_len = actual < (uint32_t)sizeof(shz_state.spf_dump) ? actual : (uint32_t)sizeof(shz_state.spf_dump);
             }
         }
     }
@@ -753,6 +803,10 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
         shz_state.spf_mod_pid = diag.mod_pid;
         shz_state.spf_mod_size = diag.mod_size;
         shz_state.link_sg = diag.link_sg;
+    }
+    if (dump_src && dump_len) {
+        copy_bytes(shz_state.spf_dump, dump_src, dump_len);
+        shz_state.spf_size = dump_len;
     }
     state_end(seq, ts);
     return rc;
@@ -789,7 +843,10 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     if (in->opcode != APM_CMD_SET_CFG || info.found != 1) {
         if (info.miid)
             __atomic_store_n(&shz_state.init_miid, info.miid, __ATOMIC_RELEASE);
-        return original(packet, signal);
+        int32_t rc = original(packet, signal);
+        if (shz_profile.trigger_open && !rc)
+            try_open_trigger(in->src_port, signal, original);
+        return rc;
     }
     const struct gpr_packet *pk = *packet;
     uint32_t source = pk->src_port;

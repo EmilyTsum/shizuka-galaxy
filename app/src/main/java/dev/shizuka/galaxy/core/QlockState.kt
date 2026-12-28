@@ -80,6 +80,8 @@ data class QlockState(
     val linkSg: Long = 0,
     val traceCount: Long = 0,
     val trace: List<TraceEntry> = emptyList(),
+    val spfSize: Long = 0,
+    val spfHex: String = "",
 ) {
     data class TraceEntry(
         val seq: Long,
@@ -147,15 +149,20 @@ data class QlockState(
         .put("link_sg", "0x" + linkSg.toString(16))
         .put("trace_count", traceCount)
         .put("trace", JSONArray().also { a -> trace.forEach { a.put(it.toJson()) } })
+        .put("spf_size", spfSize)
+        .put("spf_hex", spfHex)
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 6
-        private const val BYTES = 1536
+        private const val ABI = 7
+        private const val BYTES = 4612
         private const val TRACE_MAX = 24
         private const val TRACE_OFFSET = 288
         private const val TRACE_BYTES = 52
+        private const val SPF_SIZE_OFFSET = 1536
+        private const val SPF_DUMP_OFFSET = 1540
+        private const val SPF_DUMP_MAX = 3072
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -251,6 +258,15 @@ data class QlockState(
                 off += TRACE_BYTES
             }
             trace.sortBy { it.seq }
+            val spfSize = u(SPF_SIZE_OFFSET).coerceAtMost(SPF_DUMP_MAX.toLong())
+            val spfHex = if (spfSize > 0L) {
+                val sb = StringBuilder(spfSize.toInt() * 2)
+                for (i in 0 until spfSize.toInt()) {
+                    val v = b[SPF_DUMP_OFFSET + i].toInt() and 0xff
+                    sb.append("0123456789abcdef"[v ushr 4]).append("0123456789abcdef"[v and 0xf])
+                }
+                sb.toString()
+            } else ""
             return QlockState(
                 sequence = u(16), fills = u(20), fillLevel = u(24), fillExpectedRate = u(28),
                 fillStripped = u(32), initRate = u(36), initMode = u(40), initR3 = u(44),
@@ -271,7 +287,7 @@ data class QlockState(
                 sendMaxBytes = u(244),
                 spfEntries = u(248), spfModEntries = u(252), spfEncInit = u(256), spfEncMiid = u(260),
                 spfModMiid = u(264), spfModPid = u(268), spfModSize = u(272), linkSg = u(276),
-                traceCount = u(280), trace = trace,
+                traceCount = u(280), trace = trace, spfSize = spfSize, spfHex = spfHex,
             )
         }
     }
