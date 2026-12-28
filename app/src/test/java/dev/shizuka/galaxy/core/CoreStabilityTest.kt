@@ -162,10 +162,10 @@ class CoreStabilityTest {
         }
         assertTrue(threw)
 
-        val buf = ByteBuffer.allocate(144).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(176).order(ByteOrder.LITTLE_ENDIAN)
         buf.put("SHZQL01\u0000".toByteArray(Charsets.US_ASCII))
-        buf.putInt(8, 3) // ABI
-        buf.putInt(12, 144) // BYTES
+        buf.putInt(8, 4) // ABI
+        buf.putInt(12, 176) // BYTES
         buf.putInt(16, 4) // even sequence
         buf.putInt(64, 7) // applied
         buf.putInt(76, 1) // lastResult = applied

@@ -42,6 +42,15 @@ data class QlockState(
     val linkT1: Long = 0,
     val linkT2: Long = 0,
     val linkCount: Long = 0,
+    val sends: Long = 0,
+    val sendSetcfg: Long = 0,
+    val sendLastOpcode: Long = 0,
+    val sendHeader: Long = 0,
+    val sendSrc: Long = 0,
+    val sendMiid: Long = 0,
+    val sendPid: Long = 0,
+    val sendSize: Long = 0,
+    val sendInits: Long = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
@@ -58,12 +67,19 @@ data class QlockState(
         .put("link_p1", "0x" + linkP1.toString(16)).put("link_p2", "0x" + linkP2.toString(16))
         .put("link_t1", "0x" + linkT1.toString(16)).put("link_t2", "0x" + linkT2.toString(16))
         .put("link_count", linkCount)
+        .put("sends", sends).put("send_setcfg", sendSetcfg)
+        .put("send_last_opcode", "0x" + sendLastOpcode.toString(16))
+        .put("send_header", "0x" + sendHeader.toString(16))
+        .put("send_src", "0x" + sendSrc.toString(16))
+        .put("send_miid", "0x" + sendMiid.toString(16))
+        .put("send_pid", "0x" + sendPid.toString(16))
+        .put("send_size", sendSize).put("send_inits", sendInits)
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 3
-        private const val BYTES = 144
+        private const val ABI = 4
+        private const val BYTES = 176
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -154,6 +170,8 @@ data class QlockState(
                 initArmed = u(104) != 0L, initLevel = u(108), unarmedInits = u(112),
                 initMiid = u(116), linkP1 = u(120), linkP2 = u(124), linkT1 = u(128), linkT2 = u(132),
                 linkCount = u(136),
+                sends = u(140), sendSetcfg = u(144), sendLastOpcode = u(148), sendHeader = u(152),
+                sendSrc = u(156), sendMiid = u(160), sendPid = u(164), sendSize = u(168), sendInits = u(172),
             )
         }
     }

@@ -41,7 +41,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 3 */
+    uint32_t abi;                  /* 4 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -79,6 +79,17 @@ struct shz_state {
     uint32_t link_t1;
     uint32_t link_t2;
     uint32_t link_count;           /* IMCL link entries parsed at the last fill */
+    /* abi 4: async send diagnostics (One UI 9 sends the encoder INIT outside
+     * gsl_send_spf_cmd_wait_for_basic_rsp). */
+    uint32_t sends;                /* __gpr_cmd_async_send calls seen */
+    uint32_t send_setcfg;          /* sends with opcode APM_CMD_SET_CFG */
+    uint32_t send_last_opcode;     /* opcode of the last send */
+    uint32_t send_header;          /* header of the last SET_CFG send */
+    uint32_t send_src;             /* src_port of the last SET_CFG send */
+    uint32_t send_miid;            /* first param MIID of the last SET_CFG send */
+    uint32_t send_pid;             /* first param PID of the last SET_CFG send */
+    uint32_t send_size;            /* first param size of the last SET_CFG send */
+    uint32_t send_inits;           /* SET_CFG sends with PARAM_ENCODER_INIT */
 };
 
 #define SHZ_RESULT_NONE 0u
