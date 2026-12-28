@@ -486,7 +486,7 @@
       "namespaces": [
         "init"
       ],
-      "tested_patched_sha256": null,
+      "tested_patched_sha256": "e078a9c3eea7e4f93ef3a2071bd2057c33d8523d84763b56f42626f60f6cf910",
       "hooks": [
         {
           "name": "validate",
