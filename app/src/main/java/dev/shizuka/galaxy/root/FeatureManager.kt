@@ -48,6 +48,7 @@ class FeatureManager(
         const val DEFAULT_TRIAL_S = 180
         internal val OTHER_OPS = setOf(
             "codec",
+            "codec_auto",
             "qlea_config",
             "qlea_restart",
             "transport_policy",

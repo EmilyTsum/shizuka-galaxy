@@ -10,6 +10,7 @@ class FeatureManagerDispatchTest {
     fun otherOpsIncludesAllNonFeatureHelperRequests() {
         val expected = setOf(
             "codec",
+            "codec_auto",
             "qlea_config",
             "qlea_restart",
             "transport_policy",
