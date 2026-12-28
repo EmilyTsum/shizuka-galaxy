@@ -375,7 +375,9 @@ static int recover(int dir, const char *boot) {
 }
 
 static int daemon_pid(void) {
-    static const char expected[] = "/vendor/bin/audioadsprpcd\0audiopd\0adsp";
+    /* One UI 9 (Z Flip5) drops the trailing "adsp" argument: "/vendor/bin/audioadsprpcd\0audiopd\0". */
+    static const char program[] = "/vendor/bin/audioadsprpcd";
+    static const char argument[] = "audiopd";
     DIR *proc = opendir("/proc");
     if (!proc) return -1;
     int found = -1;
@@ -391,7 +393,9 @@ static int daemon_pid(void) {
         if (fd < 0) continue;
         ssize_t size = read_all(fd, command, sizeof(command));
         close(fd);
-        if (size == (ssize_t)sizeof(expected) && !memcmp(command, expected, sizeof(expected))) {
+        if (size >= (ssize_t)(sizeof(program) + sizeof(argument)) &&
+            !memcmp(command, program, sizeof(program)) &&
+            !memcmp(command + sizeof(program), argument, sizeof(argument))) {
             if (found != -1) { found = -1; break; }
             found = (int)pid;
         }

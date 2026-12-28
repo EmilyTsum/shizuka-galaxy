@@ -364,8 +364,9 @@ class LinkObserver(
             if (pid < 2) continue
             val raw = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: continue
             val args = raw.toString(Charsets.UTF_8).split('\u0000')
-            if (args.size >= 3 &&
-                args[0] == "/vendor/bin/audioadsprpcd" && args[1] == "audiopd" && args[2] == "adsp"
+            // One UI 9 (Z Flip5) drops the trailing "adsp" argument.
+            if (args.size >= 2 &&
+                args[0] == "/vendor/bin/audioadsprpcd" && args[1] == "audiopd"
             ) {
                 if (found != null) return null // ambiguous: let dsplog report it
                 found = pid
