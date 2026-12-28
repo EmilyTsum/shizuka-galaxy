@@ -93,7 +93,9 @@ class GraphGuard(
         }
         // Changing between locked levels 1..5 on an already-armed graph does not
         // need to reopen the graph: the IMCL feedback link is already stripped.
-        if (decision.level in 1..5 && hook.initArmed && hook.initOk && currentLevel in 1..5) {
+        // Level 0 means the graph has not had its level applied yet (One UI 9
+        // has no encoder INIT SET_CFG, so the helper applies it live via AGM).
+        if (decision.level in 1..5 && hook.initArmed && hook.initOk && currentLevel in 0..5) {
             return if (codec.playing) Action.LIVE_UPDATE else Action.NONE
         }
         // Never suspend A2DP while idle; wait until playback resumes (which changes [j]).

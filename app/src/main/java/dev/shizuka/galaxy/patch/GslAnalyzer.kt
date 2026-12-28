@@ -23,7 +23,12 @@ object GslAnalyzer {
     private const val APM_CMD_GRAPH_OPEN = 0x01001000L
     private const val PACIASP = 0xd503233fL
 
-    fun analyze(stock: ByteArray, encoderSg: Long = DEFAULT_ENCODER_SG, triggerOpen: Boolean = false): GslProfile {
+    fun analyze(
+        stock: ByteArray,
+        encoderSg: Long = DEFAULT_ENCODER_SG,
+        triggerOpen: Boolean = false,
+        notifyOpen: Boolean = false,
+    ): GslProfile {
         val elf = Elf64(stock)
         require(elf.machine == Elf64.EM_AARCH64 && elf.type == Elf64.ET_DYN) { "not an AArch64 shared object" }
         val rela = elf.section(".rela.plt") ?: throw PatchException("libar-gsl.so has no .rela.plt")
@@ -93,6 +98,7 @@ object GslAnalyzer {
             graphPortOffset = portOffset,
             graphRegister = graphReg,
             triggerOpen = triggerOpen,
+            notifyOpen = notifyOpen,
         )
     }
 

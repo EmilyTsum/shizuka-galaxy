@@ -34,7 +34,8 @@ struct shz_profile {
     uint32_t encoder_sg;           /* subgraph that holds the encoder IMCL link */
     uint32_t graph_port_offset;    /* graph object -> its GPR source port (x28 at the fill call) */
     uint32_t trigger_open;         /* 1 = send quality cfg after GRAPH_OPEN (no INIT SET_CFG) */
-    uint32_t reserved[6];
+    uint32_t notify_open;          /* 1 = record graph open for live AGM updates (no INIT SET_CFG) */
+    uint32_t reserved[5];
 };
 
 /* Status record the root helper reads from the HAL process memory.

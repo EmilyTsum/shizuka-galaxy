@@ -65,6 +65,21 @@ class GraphGuardTest {
     }
 
     @Test
+    fun armedGraphWithoutInitLevelUsesLiveUpdate() {
+        val g = GraphGuard(profile, stableMs = 1000)
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        // One UI 9 has no encoder INIT SET_CFG: initLevel stays 0 until AGM sets it.
+        val h = hook(inits = 1, level = 0)
+
+        assertEquals(GraphGuard.Action.NONE, g.step(0, hq96, d5, 100, h))
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, g.step(2000, hq96, d5, 100, h))
+        g.recordLiveApplied(100, 1, 5)
+        assertEquals(GraphGuard.Check.OK, g.lastCheck)
+        assertEquals(1, g.liveUpdates)
+        assertEquals(0, g.restarts)
+    }
+
+    @Test
     fun offToOnAndOnToOffStillRestart() {
         val g = GraphGuard(profile, stableMs = 1000)
         val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)

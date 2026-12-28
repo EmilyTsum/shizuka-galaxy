@@ -844,6 +844,35 @@ static void try_open_trigger(uint32_t source, void *signal, basic_fn original)
     state_end(seq, ts);
 }
 
+/* One UI 9 has no separate encoder INIT SET_CFG; record the successful graph
+ * command as an initialized graph so the helper can apply br_level live
+ * through AGM once playback starts. */
+static void note_graph_open(uint32_t source)
+{
+    if (!source)
+        return;
+    struct armed a = {0, 0, 0, 0};
+    lock();
+    int matched = take_armed(source, &a);
+    unlock();
+    if (!matched || a.level < 1u || a.level > 5u)
+        return;
+    uint32_t miid = __atomic_load_n(&shz_state.init_miid, __ATOMIC_ACQUIRE);
+    if (!miid)
+        miid = ENCODER_MIID;
+    uint64_t ts = now_ns();
+    uint32_t seq = state_begin();
+    ++shz_state.inits;
+    shz_state.init_port = source;
+    shz_state.init_rate = a.rate;
+    shz_state.init_miid = miid;
+    shz_state.init_ok = 1u;
+    shz_state.init_armed = 1u;
+    shz_state.init_level = 0u;
+    shz_state.last_result = SHZ_RESULT_NONE;
+    state_end(seq, ts);
+}
+
 /* ---- hook entry points (called from gateways.S) ------------------------ */
 
 /* graph: x28 at the profiled call site, the GSL graph object being opened. */
@@ -977,8 +1006,10 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
         if (info.miid)
             __atomic_store_n(&shz_state.init_miid, info.miid, __ATOMIC_RELEASE);
         int32_t rc = original(packet, signal);
-        if (shz_profile.trigger_open && !rc)
+        if (!rc && shz_profile.trigger_open)
             try_open_trigger(in->src_port, signal, original);
+        else if (!rc && shz_profile.notify_open)
+            note_graph_open(in->src_port);
         return rc;
     }
     const struct gpr_packet *pk = *packet;

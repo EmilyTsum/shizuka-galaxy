@@ -20,6 +20,8 @@ data class GslProfile(
     val graphRegister: Int = 28,
     /** Send the quality SET_CFG after graph open instead of waiting for an encoder INIT SET_CFG. */
     val triggerOpen: Boolean = false,
+    /** Record graph open in the hook state so the helper applies the level live via AGM. */
+    val notifyOpen: Boolean = false,
 )
 
 /**
@@ -213,7 +215,7 @@ object GslPatcher {
 
         // Fill the payload's profile block.
         val profileSym = psym("shz_profile")
-        require(profileSym >= segs[1].vaddr && profileSym + 40 <= segs[1].vaddr + segs[1].filesz) {
+        require(profileSym >= segs[1].vaddr && profileSym + 44 <= segs[1].vaddr + segs[1].filesz) {
             "shz_profile is not initialized data"
         }
         val profileOff = offInt(segOffsets[1] + profileSym - segs[1].vaddr, "shz_profile offset")
@@ -227,6 +229,7 @@ object GslPatcher {
         w.putInt(profileOff + 28, u32Int(profile.encoderSg, "encoderSg"))
         w.putInt(profileOff + 32, u32Int(profile.graphPortOffset, "graphPortOffset"))
         w.putInt(profileOff + 36, if (profile.triggerOpen) 1 else 0)
+        w.putInt(profileOff + 40, if (profile.notifyOpen) 1 else 0)
 
         validate(stock, raw, old, edits, stockPage)
         return Result(raw, Report(

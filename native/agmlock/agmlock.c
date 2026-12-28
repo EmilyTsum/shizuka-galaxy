@@ -36,6 +36,7 @@
 #define DEFAULT_ENCODER_MIID 0x43fbu
 #define PARAM_IMCL_SIDEBAND 0x0a001019u
 #define IMCL_PORT 0xc0000001u
+#define PARAM_SIDEBAND_DATA 0x0800116du
 #define PARAM_BR_LEVEL 0x0800115cu
 
 typedef int (*agm_init_fn)(void);
@@ -62,6 +63,23 @@ static void put32(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)((v >> 8) & 0xffu);
     p[2] = (uint8_t)((v >> 16) & 0xffu);
     p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void build_sideband(uint8_t *p, uint32_t miid, uint8_t id, uint8_t len,
+                           uint8_t b0, uint8_t b1, uint8_t b2)
+{
+    memset(p, 0, 296u);
+    put32(p + 0, miid);
+    put32(p + 4, PARAM_IMCL_SIDEBAND);
+    put32(p + 8, 276u);
+    put32(p + 16, IMCL_PORT);
+    put32(p + 24, PARAM_SIDEBAND_DATA);
+    put32(p + 28, 260u);
+    p[32] = id;
+    p[33] = len;
+    p[34] = b0;
+    p[35] = b1;
+    p[36] = b2;
 }
 
 static int add_unique(uint32_t *out, size_t *count, uint32_t id)
@@ -275,16 +293,39 @@ int main(int argc, char **argv)
     put32(payload + 28, 4u);
     put32(payload + 32, (uint32_t)level);
 
+    _Alignas(8) uint8_t sideband[6][296];
+    build_sideband(sideband[0], miid, 6, 1, 0xdd, 0, 0); /* RSSI -35 dBm */
+    build_sideband(sideband[1], miid, 8, 1, 0, 0, 0);    /* Wi-Fi 2.4 GHz off */
+    build_sideband(sideband[2], miid, 14, 2, 2, 1, 0);   /* QHS supported */
+    build_sideband(sideband[3], miid, 14, 2, 3, 1, 0);   /* 16-bit audio */
+    build_sideband(sideband[4], miid, 14, 2, 5, 6, 0);   /* preferred QHS 6 */
+    build_sideband(sideband[5], miid, 14, 3, 1, 0, 0);   /* no BLE / page scan */
+
     int applied = 0;
     for (size_t i = 0; i < count; ++i) {
         uint64_t ts = 0;
         if (get_ts(sessions[i], &ts) != 0)
             continue;
-        if (set_params(sessions[i], payload, sizeof(payload)) == 0) {
-            printf("session=%u level=%lu\n", sessions[i], level);
-            applied = 1;
-            break;
+        if (set_params(sessions[i], payload, sizeof(payload)) != 0)
+            continue;
+        int sideband_fail = -1;
+        for (int k = 0; k < 6; ++k) {
+            if (set_params(sessions[i], sideband[k], sizeof(sideband[k])) != 0) {
+                sideband_fail = k;
+                break;
+            }
         }
+        if (sideband_fail < 0 &&
+            set_params(sessions[i], payload, sizeof(payload)) != 0) {
+            fprintf(stderr, "session=%u level resend failed\n", sessions[i]);
+            continue;
+        }
+        if (sideband_fail < 0)
+            printf("session=%u level=%lu sidebands=ok\n", sessions[i], level);
+        else
+            printf("session=%u level=%lu sidebands=fail@%d\n", sessions[i], level, sideband_fail);
+        applied = 1;
+        break;
     }
 
     if (deinit)

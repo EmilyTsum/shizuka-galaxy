@@ -22,6 +22,7 @@ object GslProfiles {
                     graphPortOffset = hex(b.getString("graph_port_offset")),
                     graphRegister = reg!!,
                     triggerOpen = root.optBoolean("trigger_open", false),
+                    notifyOpen = root.optBoolean("notify_open", false),
                 )
             }
         }
