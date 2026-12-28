@@ -148,6 +148,8 @@
     <!-- アプリ -->
     <string name="status_notify_title">再生中に通知で表示</string>
     <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
+    <string name="auto_lossless_title">aptX Lossless へ自動切替</string>
+    <string name="auto_lossless_summary">接続したイヤホンが aptX Lossless に対応していれば、44.1 kHz / 16 bit に一度だけ自動で切り替えます。再起動後は先に「適用」を押してください。</string>
     <string name="status_notify_disabled">先にシステム設定で Shizuka の通知を許可してください</string>
     <string name="now_helper">モジュール</string>
     <string name="helper_running">%1$s・ヘルパー実行中</string>

@@ -149,6 +149,8 @@
     <!-- App -->
     <string name="status_notify_title">Show notification while playing</string>
     <string name="status_notify_summary">Codec, level, bitrate and RSSI in a silent notification, during playback only</string>
+    <string name="auto_lossless_title">Auto switch to aptX Lossless</string>
+    <string name="auto_lossless_summary">When a connected earbud offers aptX Lossless, switch it to 44.1 kHz / 16 bit once. Tap Apply after a reboot first.</string>
     <string name="status_notify_disabled">Allow notifications for Shizuka in system settings first</string>
     <string name="now_helper">Module</string>
     <string name="helper_running">%1$s · helper running</string>

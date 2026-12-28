@@ -19,6 +19,8 @@ data class QualityLockSettings(
     val levels: Map<String, Map<LockMode, Int>>,
     val statusNotification: Boolean = false,
     val qlea: QleaSettings = QleaSettings(),
+    /** Switch the active earbud to aptX Lossless 44.1 kHz / 16 bit when it connects. */
+    val autoLossless: Boolean = false,
 ) {
     fun level(address: String, mode: LockMode): Int = levels[normalize(address)]?.get(mode) ?: 0
 
@@ -34,11 +36,14 @@ data class QualityLockSettings(
 
     fun withStatusNotification(enabled: Boolean): QualityLockSettings = copy(statusNotification = enabled)
 
+    fun withAutoLossless(enabled: Boolean): QualityLockSettings = copy(autoLossless = enabled)
+
     fun withQlea(qlea: QleaSettings): QualityLockSettings = copy(qlea = qlea)
 
     fun toJson(): JSONObject = JSONObject()
         .put("schema", 1)
         .put("status_notification", statusNotification)
+        .put("auto_lossless", autoLossless)
         .put("qlea", qlea.toJson())
         .put("quality_lock", JSONObject().also { q ->
             levels.toSortedMap().forEach { (addr, modes) ->
@@ -54,8 +59,9 @@ data class QualityLockSettings(
         fun parse(text: String): QualityLockSettings {
             val root = JSONObject(text)
             val notify = root.optBoolean("status_notification", false)
+            val autoLossless = root.optBoolean("auto_lossless", false)
             val qlea = QleaSettings.parse(root.optJSONObject("qlea"))
-            val q = root.optJSONObject("quality_lock") ?: return QualityLockSettings(emptyMap(), notify, qlea)
+            val q = root.optJSONObject("quality_lock") ?: return QualityLockSettings(emptyMap(), notify, qlea, autoLossless)
             val out = mutableMapOf<String, Map<LockMode, Int>>()
             q.keys().forEach { addr ->
                 val m = q.optJSONObject(addr) ?: return@forEach
@@ -66,7 +72,7 @@ data class QualityLockSettings(
                 }
                 if (modes.isNotEmpty()) out[norm] = modes
             }
-            return QualityLockSettings(out, notify, qlea)
+            return QualityLockSettings(out, notify, qlea, autoLossless)
         }
 
         fun load(file: File = FILE): QualityLockSettings =

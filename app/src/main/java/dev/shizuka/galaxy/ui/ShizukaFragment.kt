@@ -110,7 +110,7 @@ internal abstract class ShizukaFragment : PreferenceFragmentCompat(), StatusHub.
                 "${now.linkState?.lossless}|${now.linkState?.level}|${now.linkError}|" +
                 "${ql?.stringOrNull("graph")}|${ql?.stringOrNull("mode")}|${ql?.optInt("level")}|" +
                 "${now.codecSwitch?.stringOrNull("state")}|${now.codecSettling}|${now.recovering}|" +
-                "${now.transportSwitchState?.phase}|${now.h?.optBoolean("status_notification")}|" +
+                "${now.transportSwitchState?.phase}|${now.h?.optBoolean("status_notification")}|${now.h?.optBoolean("auto_lossless")}|" +
                 "$featuresKey|${busy.size}|${busy.hashCode()}"
             val t = SystemClock.elapsedRealtime()
             val elapsed = t - lastDrawMs

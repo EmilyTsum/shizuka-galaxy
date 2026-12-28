@@ -22,4 +22,15 @@ class QualityLockSettingsTest {
         val disabled = parsed.withStatusNotification(false)
         assertFalse(QualityLockSettings.parse(disabled.toJson().toString()).statusNotification)
     }
+
+    @Test
+    fun autoLosslessDefaultsFalseAndRoundTrips() {
+        val legacy = QualityLockSettings.parse("""{"schema":1}""")
+        assertFalse(legacy.autoLossless)
+
+        val enabled = legacy.withAutoLossless(true)
+        assertTrue(enabled.autoLossless)
+        assertTrue(QualityLockSettings.parse(enabled.toJson().toString()).autoLossless)
+        assertFalse(QualityLockSettings.parse(enabled.withAutoLossless(false).toJson().toString()).autoLossless)
+    }
 }
