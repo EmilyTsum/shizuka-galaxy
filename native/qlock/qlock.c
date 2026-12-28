@@ -62,7 +62,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original);
 int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original);
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 5u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 6u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
 struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
@@ -493,6 +493,64 @@ static int take_armed(uint32_t port, struct armed *out)
     return 0;
 }
 
+/* ---- per-graph trace (device bring-up) ---------------------------------- */
+
+static void trace_add(uint32_t path, uint32_t opcode, uint32_t src, uint32_t header, uint32_t miid,
+                      uint32_t pid, uint32_t size, uint32_t params, const uint8_t *data)
+{
+    uint32_t seq = __atomic_add_fetch(&shz_state.trace_count, 1u, __ATOMIC_RELAXED) + 1u;
+    uint32_t slot = __atomic_load_n(&shz_state.trace_head, __ATOMIC_RELAXED);
+    if (slot >= (uint32_t)(sizeof(shz_state.trace) / sizeof(shz_state.trace[0])))
+        slot = 0;
+    __atomic_store_n(&shz_state.trace_head, (slot + 1u) % (uint32_t)(sizeof(shz_state.trace) / sizeof(shz_state.trace[0])),
+                     __ATOMIC_RELAXED);
+    struct shz_trace_entry *e = &shz_state.trace[slot];
+    e->seq = seq;
+    e->path = path;
+    e->opcode = opcode;
+    e->src_port = src;
+    e->header = header;
+    e->miid = miid;
+    e->pid = pid;
+    e->size = size;
+    e->params = params;
+    zero_bytes(e->payload, sizeof(e->payload));
+    if (data && size) {
+        uint32_t n = size < 16u ? size : 16u;
+        copy_bytes(e->payload, data, n);
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+static int trace_wanted(uint32_t port)
+{
+    if (!port)
+        return 0;
+    for (unsigned i = 0; i < MAX_ARMED; ++i)
+        if (armed[i].port == port)
+            return 1;
+    return port == __atomic_load_n(&shz_state.fill_port, __ATOMIC_RELAXED) &&
+           __atomic_load_n(&shz_state.fill_level, __ATOMIC_RELAXED) != 0u;
+}
+
+static void trace_params(uint32_t path, const struct gpr_packet *pk, const struct init_info *info)
+{
+    if (!info->valid || !info->params)
+        return;
+    const uint8_t *p = (const uint8_t *)pk + 40;
+    uint32_t bytes = info->bytes;
+    for (uint32_t at = 0; at < bytes;) {
+        if (bytes - at < 16u)
+            return;
+        uint32_t miid = get32(p + at), pid = get32(p + at + 4), size = get32(p + at + 8);
+        uint64_t step = 16u + (((uint64_t)size + 7u) & ~UINT64_C(7));
+        if (step > bytes - at)
+            return;
+        trace_add(path, pk->opcode, pk->src_port, pk->header, miid, pid, size, info->params, p + at + 16);
+        at += (uint32_t)step;
+    }
+}
+
 /* ---- SET_CFG ------------------------------------------------------------ */
 
 static uint8_t *put_sideband(uint8_t *p, uint32_t miid, uint8_t id, uint8_t len, uint8_t b0, uint8_t b1,
@@ -652,6 +710,18 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
                 zero_bytes(&diag, sizeof(diag));
                 stripped = strip_encoder_imcl_link(spf, actual, 0u, miid, 1, &diag);
             }
+            if (stripped) {
+                uint32_t pos = 0;
+                while (pos + 16u <= actual) {
+                    uint32_t emiid = get32(spf + pos), epid = get32(spf + pos + 4);
+                    uint32_t esize = get32(spf + pos + 8), ezero = get32(spf + pos + 12);
+                    uint64_t epadded = ((uint64_t)esize + 7u) & ~UINT64_C(7);
+                    if (ezero || epadded > (uint64_t)(actual - pos - 16u))
+                        break;
+                    trace_add(0u, 0u, port, 0u, emiid, epid, esize, 0u, spf + pos + 16);
+                    pos += 16u + (uint32_t)epadded;
+                }
+            }
         }
     }
     lock();
@@ -709,6 +779,12 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
             __atomic_store_n(&shz_state.basic_size, info.first_size, __ATOMIC_RELAXED);
             __atomic_store_n(&shz_state.basic_params, info.params, __ATOMIC_RELAXED);
         }
+    }
+    if (trace_wanted(in->src_port)) {
+        if (in->opcode == APM_CMD_SET_CFG)
+            trace_params(1u, in, &info);
+        else
+            trace_add(1u, in->opcode, in->src_port, in->header, 0u, 0u, 0u, 0u, 0);
     }
     if (in->opcode != APM_CMD_SET_CFG || info.found != 1) {
         if (info.miid)
@@ -837,6 +913,8 @@ static void note_send(const struct gpr_packet *packet, struct init_info *info)
     }
     if (info->miid)
         __atomic_add_fetch(&shz_state.send_inits, 1u, __ATOMIC_RELAXED);
+    if (trace_wanted(packet->src_port))
+        trace_params(2u, packet, info);
 }
 
 uint32_t shz_send(struct gpr_packet *packet, send_fn original)

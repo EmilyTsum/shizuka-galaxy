@@ -41,7 +41,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 5 */
+    uint32_t abi;                  /* 6 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -117,6 +117,21 @@ struct shz_state {
     uint32_t spf_mod_pid;          /* first module param PID */
     uint32_t spf_mod_size;         /* first module param size */
     uint32_t link_sg;              /* subgraph that held the stripped IMCL link */
+    /* abi 6: per-graph trace (SPF entries and commands on the armed port). */
+    uint32_t trace_count;
+    uint32_t trace_head;
+    struct shz_trace_entry {
+        uint32_t seq;
+        uint32_t path;             /* 0 = SPF entry, 1 = basic_rsp, 2 = async send */
+        uint32_t opcode;
+        uint32_t src_port;
+        uint32_t header;
+        uint32_t miid;
+        uint32_t pid;
+        uint32_t size;
+        uint32_t params;
+        uint32_t payload[4];       /* first 16 bytes of the param payload */
+    } trace[24];
 };
 
 #define SHZ_RESULT_NONE 0u

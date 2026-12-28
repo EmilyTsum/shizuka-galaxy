@@ -5,6 +5,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -77,7 +78,33 @@ data class QlockState(
     val spfModPid: Long = 0,
     val spfModSize: Long = 0,
     val linkSg: Long = 0,
+    val traceCount: Long = 0,
+    val trace: List<TraceEntry> = emptyList(),
 ) {
+    data class TraceEntry(
+        val seq: Long,
+        val path: Long,
+        val opcode: Long,
+        val srcPort: Long,
+        val header: Long,
+        val miid: Long,
+        val pid: Long,
+        val size: Long,
+        val params: Long,
+        val payload: List<Long>,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("seq", seq)
+            .put("path", when (path) { 0L -> "spf"; 1L -> "basic"; 2L -> "send"; else -> "$path" })
+            .put("opcode", "0x" + opcode.toString(16))
+            .put("src", "0x" + srcPort.toString(16))
+            .put("header", "0x" + header.toString(16))
+            .put("miid", "0x" + miid.toString(16))
+            .put("pid", "0x" + pid.toString(16))
+            .put("size", size).put("params", params)
+            .put("payload", payload.joinToString(",") { "0x" + it.toString(16) })
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
         .put("fill_expected_rate", fillExpectedRate).put("fill_stripped", fillStripped)
@@ -118,12 +145,17 @@ data class QlockState(
         .put("spf_mod_miid", "0x" + spfModMiid.toString(16))
         .put("spf_mod_pid", "0x" + spfModPid.toString(16)).put("spf_mod_size", spfModSize)
         .put("link_sg", "0x" + linkSg.toString(16))
+        .put("trace_count", traceCount)
+        .put("trace", JSONArray().also { a -> trace.forEach { a.put(it.toJson()) } })
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 5
-        private const val BYTES = 280
+        private const val ABI = 6
+        private const val BYTES = 1536
+        private const val TRACE_MAX = 24
+        private const val TRACE_OFFSET = 288
+        private const val TRACE_BYTES = 52
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -204,6 +236,21 @@ data class QlockState(
             require(b.size >= BYTES) { "QlockState buffer too small: ${b.size} < $BYTES" }
             val w = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
             fun u(o: Int) = w.getInt(o).toLong() and 0xffffffffL
+            val trace = ArrayList<TraceEntry>(TRACE_MAX)
+            var off = TRACE_OFFSET
+            repeat(TRACE_MAX) {
+                val seq = u(off)
+                if (seq != 0L) {
+                    trace += TraceEntry(
+                        seq = seq, path = u(off + 4), opcode = u(off + 8), srcPort = u(off + 12),
+                        header = u(off + 16), miid = u(off + 20), pid = u(off + 24),
+                        size = u(off + 28), params = u(off + 32),
+                        payload = listOf(u(off + 36), u(off + 40), u(off + 44), u(off + 48)),
+                    )
+                }
+                off += TRACE_BYTES
+            }
+            trace.sortBy { it.seq }
             return QlockState(
                 sequence = u(16), fills = u(20), fillLevel = u(24), fillExpectedRate = u(28),
                 fillStripped = u(32), initRate = u(36), initMode = u(40), initR3 = u(44),
@@ -224,6 +271,7 @@ data class QlockState(
                 sendMaxBytes = u(244),
                 spfEntries = u(248), spfModEntries = u(252), spfEncInit = u(256), spfEncMiid = u(260),
                 spfModMiid = u(264), spfModPid = u(268), spfModSize = u(272), linkSg = u(276),
+                traceCount = u(280), trace = trace,
             )
         }
     }

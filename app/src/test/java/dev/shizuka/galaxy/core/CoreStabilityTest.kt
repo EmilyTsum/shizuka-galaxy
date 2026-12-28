@@ -162,16 +162,28 @@ class CoreStabilityTest {
         }
         assertTrue(threw)
 
-        val buf = ByteBuffer.allocate(280).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(1536).order(ByteOrder.LITTLE_ENDIAN)
         buf.put("SHZQL01\u0000".toByteArray(Charsets.US_ASCII))
-        buf.putInt(8, 5) // ABI
-        buf.putInt(12, 280) // BYTES
+        buf.putInt(8, 6) // ABI
+        buf.putInt(12, 1536) // BYTES
         buf.putInt(16, 4) // even sequence
         buf.putInt(64, 7) // applied
         buf.putInt(76, 1) // lastResult = applied
         buf.putInt(116, 0x1234) // init_miid
         buf.putInt(196, 0x43fb) // basic_miid
         buf.putInt(260, 0x43d2) // spf_enc_miid
+        buf.putInt(280, 1) // trace_count
+        buf.putInt(284, 1) // trace_head
+        buf.putInt(288, 7) // trace seq
+        buf.putInt(292, 1) // trace path = basic
+        buf.putInt(296, 0x1001006) // opcode
+        buf.putInt(300, 0x2010) // src
+        buf.putInt(304, 0x5860) // header
+        buf.putInt(308, 0x4b40) // miid
+        buf.putInt(312, 0x10001f43) // pid
+        buf.putInt(316, 28) // size
+        buf.putInt(320, 1) // params
+        buf.putInt(324, 0xac44) // payload word
         assertTrue(QlockState.hasValidHeader(buf.array()))
         val parsed = QlockState.parse(buf.array())
         assertEquals(4L, parsed.sequence)
@@ -179,7 +191,12 @@ class CoreStabilityTest {
         assertEquals(0x1234L, parsed.initMiid)
         assertEquals(0x43fbL, parsed.basicMiid)
         assertEquals(0x43d2L, parsed.spfEncMiid)
+        assertEquals(1L, parsed.traceCount)
+        assertEquals(1, parsed.trace.size)
+        assertEquals(0x4b40L, parsed.trace[0].miid)
+        assertEquals(0xac44L, parsed.trace[0].payload[0])
         assertEquals("applied", parsed.toJson().getString("last_result"))
+        assertEquals(1, parsed.toJson().getJSONArray("trace").length())
 
         val starts = QlockState.parseMapStarts(sequenceOf(
             "7a10000000-7a10004000 r--p 00000000 fd:00 123 /vendor/lib64/libar-gsl.so",
