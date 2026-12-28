@@ -3,7 +3,7 @@ name: Build and Test
 
 on:
   push:
-    branches: [main, build-scg23]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -78,7 +78,7 @@ jobs:
 
       - name: Build module ZIP
         env:
-          SHIZUKA_PROFILE: ${{ inputs.profile || 'samsung-scg23' }}
+          SHIZUKA_PROFILE: ${{ inputs.profile || 'samsung-sm-s931z-dzif' }}
         run: tools/build-module.sh
 
       - name: Upload module ZIP
