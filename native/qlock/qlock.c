@@ -47,7 +47,6 @@ typedef uint32_t (*free_fn)(struct gpr_packet *);
 #define PARAM_IMCL_SIDEBAND 0x0a001019u
 #define PARAM_SIDEBAND_DATA 0x0800116du
 #define PARAM_BR_LEVEL 0x0800115cu
-#define INIT_PAYLOAD_BYTES 59u
 
 #define MAX_WAITS 16u
 #define CFG_BODY_BYTES 1832u
@@ -63,7 +62,7 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original);
 int32_t shz_signal(void *signal, uint32_t flags, int32_t status, struct gpr_packet *packet, signal_fn original);
 
 __attribute__((section(".data.shz_state"), used))
-struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 2u, .bytes = (uint32_t)sizeof(struct shz_state)};
+struct shz_state shz_state = {.magic = SHZ_STATE_MAGIC, .abi = 3u, .bytes = (uint32_t)sizeof(struct shz_state)};
 
 __attribute__((section(".data.shz_profile"), used))
 struct shz_profile shz_profile = {.magic = SHZ_PROFILE_MAGIC, .version = 2u};
@@ -227,10 +226,19 @@ static int read_control(uint32_t *level, uint32_t *rate)
 
 /* ---- graph fill: remove the encoder <-> peer IMCL link ----------------- */
 
-/* Removes the 0x4edd <-> 0x43fb link on port 0xc0000001 from the IMCL link
- * list of the encoder subgraph. The parameter keeps its original size so the
- * GRAPH_OPEN payload size GSL already computed stays valid. */
-static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t encoder_sg)
+/* Last IMCL link entries seen at a fill, for device bring-up. */
+struct link_diag {
+    uint32_t p1, p2, t1, t2, count, have_port;
+};
+
+/* Removes the encoder <-> peer IMCL link on port 0xc0000001 from the IMCL link
+ * list of the encoder subgraph. encoder_miid is the encoder module id learned
+ * from PARAM_ENCODER_INIT (ENCODER_MIID when unknown); when a device uses a
+ * different encoder id its peer id differs too, so match on the encoder side
+ * alone. The parameter keeps its original size so the GRAPH_OPEN payload size
+ * GSL already computed stays valid. */
+static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t encoder_sg,
+                                        uint32_t encoder_miid, struct link_diag *diag)
 {
     uint32_t pos = 0, sg = 0, stripped = 0;
     while (pos + 16u <= size) {
@@ -271,8 +279,22 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
                 }
                 if (!ok)
                     break;
-                int match = (p1 == IMCL_PEER_MIID && t1 == IMCL_PORT && p2 == ENCODER_MIID && t2 == IMCL_PORT) ||
-                            (p2 == IMCL_PEER_MIID && t2 == IMCL_PORT && p1 == ENCODER_MIID && t1 == IMCL_PORT);
+                if (diag) {
+                    int on_port = t1 == IMCL_PORT && t2 == IMCL_PORT;
+                    if (!diag->count || (on_port && !diag->have_port)) {
+                        diag->p1 = p1;
+                        diag->t1 = t1;
+                        diag->p2 = p2;
+                        diag->t2 = t2;
+                        diag->have_port = (uint32_t)on_port;
+                    }
+                    ++diag->count;
+                }
+                int match = t1 == IMCL_PORT && t2 == IMCL_PORT &&
+                            (encoder_miid == ENCODER_MIID
+                                 ? ((p1 == ENCODER_MIID && p2 == IMCL_PEER_MIID) ||
+                                    (p2 == ENCODER_MIID && p1 == IMCL_PEER_MIID))
+                                 : (p1 == encoder_miid || p2 == encoder_miid));
                 if (match) {
                     ++removed;
                 } else {
@@ -297,7 +319,7 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
 /* ---- encoder INIT ------------------------------------------------------ */
 
 struct init_info {
-    uint32_t found, rate, mode, r3;
+    uint32_t found, rate, mode, r3, miid;
 };
 
 static void parse_init(const struct gpr_packet *packet, struct init_info *info)
@@ -317,8 +339,13 @@ static void parse_init(const struct gpr_packet *packet, struct init_info *info)
         uint64_t step = 16u + (((uint64_t)size + 7u) & ~UINT64_C(7));
         if (step > bytes - at)
             return;
-        if (get32(p + at) == ENCODER_MIID && get32(p + at + 4) == PARAM_ENCODER_INIT) {
-            if (info->found || size != INIT_PAYLOAD_BYTES || get32(p + at + 12)) {
+        if (get32(p + at + 4) == PARAM_ENCODER_INIT) {
+            if (info->found || get32(p + at + 12)) {
+                info->found = 2;
+                return;
+            }
+            info->miid = get32(p + at);
+            if (size < 50u) {
                 info->found = 2;
                 return;
             }
@@ -430,10 +457,11 @@ static int take_armed(uint32_t port, struct armed *out)
 
 /* ---- SET_CFG ------------------------------------------------------------ */
 
-static uint8_t *put_sideband(uint8_t *p, uint8_t id, uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2)
+static uint8_t *put_sideband(uint8_t *p, uint32_t miid, uint8_t id, uint8_t len, uint8_t b0, uint8_t b1,
+                             uint8_t b2)
 {
     zero_bytes(p, 296);
-    put32(p + 0, ENCODER_MIID);
+    put32(p + 0, miid);
     put32(p + 4, PARAM_IMCL_SIDEBAND);
     put32(p + 8, 276u);
     put32(p + 16, IMCL_PORT);
@@ -457,7 +485,7 @@ struct cfg_result {
 
 /* Sends the fixed link-quality sidebands and br_level to the encoder through
  * the same owner wait GSL uses, on the INIT's own source port. */
-static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, uint32_t level,
+static void send_quality_cfg(uint32_t source, uint32_t miid, void *signal, basic_fn original, uint32_t level,
                              struct cfg_result *res)
 {
     alloc_fn alloc = (alloc_fn)got_entry(shz_profile.got_alloc_rva);
@@ -481,13 +509,13 @@ static void send_quality_cfg(uint32_t source, void *signal, basic_fn original, u
         zero_bytes(body, CFG_BODY_BYTES);
         put32(body + 12, CFG_BODY_BYTES - 16u);
         uint8_t *p = body + 16;
-        p = put_sideband(p, 6, 1, 0xdd, 0, 0); /* RSSI -35 dBm */
-        p = put_sideband(p, 8, 1, 0, 0, 0);    /* Wi-Fi 2.4 GHz off */
-        p = put_sideband(p, 14, 2, 2, 1, 0);   /* QHS supported */
-        p = put_sideband(p, 14, 2, 3, 1, 0);   /* 16-bit audio */
-        p = put_sideband(p, 14, 2, 5, 6, 0);   /* preferred QHS 6 */
-        p = put_sideband(p, 14, 3, 1, 0, 0);   /* no BLE / page scan */
-        put32(p + 0, ENCODER_MIID);
+        p = put_sideband(p, miid, 6, 1, 0xdd, 0, 0); /* RSSI -35 dBm */
+        p = put_sideband(p, miid, 8, 1, 0, 0, 0);    /* Wi-Fi 2.4 GHz off */
+        p = put_sideband(p, miid, 14, 2, 2, 1, 0);   /* QHS supported */
+        p = put_sideband(p, miid, 14, 2, 3, 1, 0);   /* 16-bit audio */
+        p = put_sideband(p, miid, 14, 2, 5, 6, 0);   /* preferred QHS 6 */
+        p = put_sideband(p, miid, 14, 3, 1, 0, 0);   /* no BLE / page scan */
+        put32(p + 0, miid);
         put32(p + 4, PARAM_IMCL_SIDEBAND);
         put32(p + 8, 20u);
         put32(p + 16, IMCL_PORT);
@@ -530,16 +558,22 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     uint32_t port = graph ? *(volatile uint32_t *)(graph + shz_profile.graph_port_offset) : 0u;
     uint32_t level = 0, rate = 0, stripped = 0;
     int have = read_control(&level, &rate);
+    struct link_diag diag = {0, 0, 0, 0, 0, 0};
     /* Without the graph's port the INIT cannot be matched: leave it stock. */
     if (have && level && port) {
         uint32_t actual = get32((const uint8_t *)response + 16);
         uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
+        uint32_t miid = __atomic_load_n(&shz_state.init_miid, __ATOMIC_ACQUIRE);
+        if (!miid)
+            miid = ENCODER_MIID;
         if (spf && actual <= MAX_SPF_BYTES) {
-            stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg);
+            stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg, miid, &diag);
             /* One UI 9 graphs (Z Flip5) allocate a different encoder subgraph id:
              * fall back to the fixed encoder <-> peer IMCL link in any subgraph. */
-            if (!stripped)
-                stripped = strip_encoder_imcl_link(spf, actual, 0u);
+            if (!stripped) {
+                zero_bytes(&diag, sizeof(diag));
+                stripped = strip_encoder_imcl_link(spf, actual, 0u, miid, &diag);
+            }
         }
     }
     lock();
@@ -555,6 +589,13 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     shz_state.fill_level = have ? level : 0u;
     shz_state.fill_expected_rate = have ? rate : 0u;
     shz_state.fill_stripped = stripped;
+    if (diag.count) {
+        shz_state.link_p1 = diag.p1;
+        shz_state.link_p2 = diag.p2;
+        shz_state.link_t1 = diag.t1;
+        shz_state.link_t2 = diag.t2;
+        shz_state.link_count = diag.count;
+    }
     state_end(seq, ts);
     return rc;
 }
@@ -563,10 +604,13 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
 {
     if (!packet || !*packet || (*packet)->opcode != APM_CMD_SET_CFG)
         return original(packet, signal);
-    struct init_info info = {0, 0, 0, 0};
+    struct init_info info = {0, 0, 0, 0, 0};
     parse_init(*packet, &info);
-    if (info.found != 1)
+    if (info.found != 1) {
+        if (info.miid)
+            __atomic_store_n(&shz_state.init_miid, info.miid, __ATOMIC_RELEASE);
         return original(packet, signal);
+    }
     const struct gpr_packet *pk = *packet;
     uint32_t source = pk->src_port;
     struct wait w;
@@ -586,7 +630,7 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
 
     struct cfg_result cfg = {0, 0, 0, 0, 0};
     if (send)
-        send_quality_cfg(source, signal, original, a.level, &cfg);
+        send_quality_cfg(source, info.miid, signal, original, a.level, &cfg);
 
     uint64_t ts = now_ns();
     uint32_t seq = state_begin();
@@ -595,6 +639,7 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
     shz_state.init_rate = info.rate;
     shz_state.init_mode = info.mode;
     shz_state.init_r3 = info.r3;
+    shz_state.init_miid = info.miid;
     shz_state.init_ok = (uint32_t)init_ok;
     shz_state.init_armed = (uint32_t)matched;
     shz_state.init_level = (send && cfg.clean) ? a.level : 0u;

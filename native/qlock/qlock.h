@@ -41,7 +41,7 @@ struct shz_profile {
 #define SHZ_STATE_MAGIC "SHZQL01"
 struct shz_state {
     char magic[8];
-    uint32_t abi;                  /* 2 */
+    uint32_t abi;                  /* 3 */
     uint32_t bytes;                /* sizeof(struct shz_state) */
     uint32_t sequence;
     /* Last graph fill (IMCL link strip). */
@@ -72,7 +72,13 @@ struct shz_state {
     uint32_t init_armed;           /* last INIT's graph had its link removed */
     uint32_t init_level;           /* br_level configured for the last INIT (0 = none) */
     uint32_t unarmed_inits;        /* INITs while some other port was armed */
-    uint32_t reserved;
+    /* abi 3: module instance ids differ across graphs (One UI 9 Z Flip5). */
+    uint32_t init_miid;            /* MIID that received PARAM_ENCODER_INIT */
+    uint32_t link_p1;              /* first IMCL link entry seen at the last fill */
+    uint32_t link_p2;
+    uint32_t link_t1;
+    uint32_t link_t2;
+    uint32_t link_count;           /* IMCL link entries parsed at the last fill */
 };
 
 #define SHZ_RESULT_NONE 0u

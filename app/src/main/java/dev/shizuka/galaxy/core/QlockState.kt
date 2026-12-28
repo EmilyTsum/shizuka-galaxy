@@ -36,6 +36,12 @@ data class QlockState(
     val initArmed: Boolean,
     val initLevel: Long,
     val unarmedInits: Long,
+    val initMiid: Long = 0,
+    val linkP1: Long = 0,
+    val linkP2: Long = 0,
+    val linkT1: Long = 0,
+    val linkT2: Long = 0,
+    val linkCount: Long = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("sequence", sequence).put("fills", fills).put("fill_level", fillLevel)
@@ -48,12 +54,16 @@ data class QlockState(
         .put("fill_port", "0x" + fillPort.toString(16)).put("inits", inits)
         .put("init_port", "0x" + initPort.toString(16)).put("init_ok", initOk).put("init_armed", initArmed)
         .put("init_level", initLevel).put("unarmed_inits", unarmedInits)
+        .put("init_miid", "0x" + initMiid.toString(16))
+        .put("link_p1", "0x" + linkP1.toString(16)).put("link_p2", "0x" + linkP2.toString(16))
+        .put("link_t1", "0x" + linkT1.toString(16)).put("link_t2", "0x" + linkT2.toString(16))
+        .put("link_count", linkCount)
 
     companion object {
         private const val LIB = "libar-gsl.so"
         private val MAGIC = "SHZQL01\u0000".toByteArray(Charsets.US_ASCII)
-        private const val ABI = 2
-        private const val BYTES = 120
+        private const val ABI = 3
+        private const val BYTES = 144
         val RESULTS = listOf("none", "applied", "rate_mismatch", "init_failed", "cfg_failed")
 
         /** Finds the record at the start of one of the library's writable mappings. */
@@ -142,6 +152,8 @@ data class QlockState(
                 lastChangeNs = w.getLong(80),
                 fillPort = u(88), inits = u(92), initPort = u(96), initOk = u(100) != 0L,
                 initArmed = u(104) != 0L, initLevel = u(108), unarmedInits = u(112),
+                initMiid = u(116), linkP1 = u(120), linkP2 = u(124), linkT1 = u(128), linkT2 = u(132),
+                linkCount = u(136),
             )
         }
     }
