@@ -130,7 +130,7 @@ internal fun writePayload(outDir: File, name: String, bytes: ByteArray, label: S
 /** quality_lock: libar-gsl.so with native/qlock appended (GslPatcher), loaded by the audio HAL. */
 class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec {
     override val id = FeatureId.QUALITY_LOCK
-    override val recipeVersion = 7
+    override val recipeVersion = 8
     private val service = profile.audioHalService
     private val supported = profile.qualityLockSupported
     override val watches = listOf<Watch>(ServiceWatch(service))

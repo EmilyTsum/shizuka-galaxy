@@ -2,5 +2,5 @@
   "schema": 1,
   "builds": [],
   "encoder_sg": "0xb00000ab",
-  "trigger_open": true
+  "trigger_open": false
 }
