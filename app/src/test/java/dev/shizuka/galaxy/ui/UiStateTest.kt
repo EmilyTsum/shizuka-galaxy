@@ -15,7 +15,7 @@ import org.junit.Test
 class UiStateTest {
     @Test
     fun parsesQleaStatePrioritiesAndQualities() {
-        val auto56LegacyLl = QleaState.parse(
+        val legacyAdaptiveLl = QleaState.parse(
             JSONObject(
                 """{
                     "priority": "aptx_ll",
@@ -25,9 +25,9 @@ class UiStateTest {
             ),
             a2dpActive = false,
         )
-        assertEquals(QleaPriority.LC3_LL, auto56LegacyLl.priority)
-        assertEquals(QleaQuality.AUTO56, auto56LegacyLl.quality)
-        assertEquals("Air6 Pro", auto56LegacyLl.leDevice?.displayName)
+        assertEquals(QleaPriority.LC3_LL, legacyAdaptiveLl.priority)
+        assertEquals(QleaQuality.LOCK5, legacyAdaptiveLl.quality)
+        assertEquals("Air6 Pro", legacyAdaptiveLl.leDevice?.displayName)
 
         val lock6Lc3Ll = QleaState.parse(
             JSONObject("""{"priority": "lc3_ll", "quality": "lock6"}"""),
@@ -133,12 +133,10 @@ class UiStateTest {
 
     @Test
     fun formatsQhsLabelsAndEstimatesLatency() {
-        assertEquals("QHS 5 (5–6)", LinkTelemetry.formatQhsLabel(5, QleaQuality.AUTO56))
-        assertEquals("– (5–6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO56))
+        assertEquals("QHS 5 (locked)", LinkTelemetry.formatQhsLabel(5, QleaQuality.LOCK5))
+        assertEquals("– (locked 5)", LinkTelemetry.formatQhsLabel(null, QleaQuality.LOCK5))
         assertEquals("QHS 6 (locked)", LinkTelemetry.formatQhsLabel(6, QleaQuality.LOCK6))
         assertEquals("– (locked 6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.LOCK6))
-        assertEquals("QHS 4 (4–5)", LinkTelemetry.formatQhsLabel(4, QleaQuality.AUTO5))
-        assertEquals("– (4–6)", LinkTelemetry.formatQhsLabel(null, QleaQuality.AUTO6))
 
         assertEquals(14, LinkTelemetry.estimatedLatencyMs(QleaPriority.LC3_LL))
         assertEquals(29, LinkTelemetry.estimatedLatencyMs(QleaPriority.LOSSLESS_48, ft = 2))
@@ -167,15 +165,15 @@ class UiStateTest {
         val n = Now(frame)
         assertEquals(QleaPriority.LC3_LL, n.lePriorityEnum)
         assertEquals("lc3_ll", n.lePriority)
-        assertEquals(QleaQuality.AUTO56, n.leQuality)
+        assertEquals(QleaQuality.LOCK5, n.leQuality)
         assertFalse(n.leUsesAptx)
         assertTrue(n.leGameMode)
     }
 
     @Test
     fun parsesLegacyQhsKeyFallback() {
-        val adaptive6 = QleaState.parse(JSONObject("""{"priority": "48k", "qhs": "qhs6_adaptive"}"""), a2dpActive = false)
-        assertEquals(QleaQuality.AUTO6, adaptive6.quality)
+        val legacyAdaptive6 = QleaState.parse(JSONObject("""{"priority": "48k", "qhs": "qhs6_adaptive"}"""), a2dpActive = false)
+        assertEquals(QleaQuality.LOCK5, legacyAdaptive6.quality)
 
         val lock4 = QleaState.parse(JSONObject("""{"qhs": "qhs4"}"""), a2dpActive = false)
         assertEquals(QleaQuality.LOCK4, lock4.quality)
@@ -184,7 +182,7 @@ class UiStateTest {
         assertEquals(QleaQuality.LOCK3, lock3.quality)
 
         // Modern "quality" key takes precedence over legacy "qhs" when both are present.
-        val both = QleaState.parse(JSONObject("""{"quality": "auto56", "qhs": "qhs4"}"""), a2dpActive = false)
-        assertEquals(QleaQuality.AUTO56, both.quality)
+        val both = QleaState.parse(JSONObject("""{"quality": "lock6", "qhs": "qhs4"}"""), a2dpActive = false)
+        assertEquals(QleaQuality.LOCK6, both.quality)
     }
 }

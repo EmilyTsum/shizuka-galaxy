@@ -33,45 +33,33 @@ enum class QleaPriority(val key: String) {
 }
 
 /**
- * aptX Adaptive LE quality: the QHS levels the DSP encoder may use, written to
+ * aptX Adaptive LE quality: the locked QHS level written to
  * /data/vendor/audio_dsp/aptxble-config.cfg and read at each CreateEncoder.
- * The encoder state follows the QHS level (HQ3 … HQ6_LOSSLESS; Lossless at 48 kHz
- * from QHS 4). [minQhs] = [maxQhs] locks it, the LE counterpart of the quality lock.
  *
- * Checked on the SM-S931Z with the Air6 Pro: [AUTO5] sets `min_qhs=4, max_qhs=5` with no
- * `force_qhs`, so the encoder starts directly in HQ4_LOSSLESS (`BN=2`, Lossless) — avoiding
- * the audible `HQ3 (BN=1, Lossy) -> HQ4_LOSSLESS (BN=2, Lossless)` screech — and adapts
- * cleanly up to QHS 5 (1,740 kbps) without forcing QHS 5 on ISO event 0. [LOCK6] locks at
- * QHS 6 (with tuned controller NVM Max_PDU=856 for zero-loss 1,826 kbps).
+ * Adaptive QHS modes are intentionally omitted: Qualcomm's signed ADSP encoder
+ * (`spf-aptx-adaptive3-ble-enc.so.1`) hardcodes ~15 s zero-loss climb rules,
+ * bounces back to HQ4_LOSSLESS on a single retry, and triggers WCN7850 bad CIS
+ * anchors on mid-stream PHY switches. Locked QHS levels start directly at the
+ * requested PHY/PDU from ISO event 0 and stay stable.
  *
  * `spf-aptx-adaptive3-ble-enc.so.1`'s `read_simple_config` uses `strtok` without
  * stripping spaces, so every entry must use strict `Key=Value` with zero spaces
- * around `=`. `global_settings.dynamic_ft=0` is emitted because `dynamic_ft=1`
- * is a no-op for lossless states and leaves `ft_hold_ms=0`, blocking HQ4 -> HQ5.
+ * around `=`.
  */
-enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
-    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts up to QHS 6 (~1.9 Mbps), avoiding BN=1->BN=2 glitches. */
-    AUTO6("auto6", 4, 6, null, legacy = "qhs6_adaptive"),
-    /** Starts in HQ5_LOSSLESS (min_qhs=5) and adapts up to QHS 6 (~1.9 Mbps) without ADSP QHS4->QHS5 no_glitch bounce-back. Default. */
-    AUTO56("auto56", 5, 6, null),
-    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts up to QHS 5 (1,740 kbps). */
-    AUTO5("auto5", 4, 5, null, legacy = "qhs5"),
+enum class QleaQuality(val key: String, val minQhs: Int, val maxQhs: Int, val startQhs: Int) {
     LOCK6("lock6", 6, 6, 6),
     LOCK5("lock5", 5, 5, 5),
-    LOCK4("lock4", 4, 4, 4, legacy = "qhs4"),
-    LOCK3("lock3", 3, 3, 3, legacy = "qhs3");
+    LOCK4("lock4", 4, 4, 4),
+    LOCK3("lock3", 3, 3, 3);
 
-    val locked get() = minQhs != null && minQhs == maxQhs
+    val locked get() = true
 
-    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires FT >= 5 (NORMAL or BALANCED). */
+    /** True when this profile permits QHS 6 (~1.9 Mbps), which requires FT >= 5 (NORMAL, BALANCED, or HIGH). */
     val usesQhs6: Boolean get() = maxQhs >= 6
 
-    /** Caps QHS 6 profiles to QHS 5 when [latency] is LOW or ULTRA (FT <= 2), preserving min_qhs=5 for AUTO56. */
-    fun cappedFor(latency: QleaLatency): QleaQuality = when {
-        latency.allowsQhs6 || !usesQhs6 -> this
-        locked || this == AUTO56 -> LOCK5
-        else -> AUTO5
-    }
+    /** Caps QHS 6 to QHS 5 when [latency] is LOW or ULTRA (FT <= 2). */
+    fun cappedFor(latency: QleaLatency): QleaQuality =
+        if (!latency.allowsQhs6 && usesQhs6) LOCK5 else this
 
     /** Content of aptxble-config.cfg (strict `Key=Value`, no spaces around `=`). */
     fun configText(latency: QleaLatency = QleaLatency.NORMAL): String {
@@ -79,92 +67,23 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
         return buildString {
             appendLine("# shizuka")
             appendLine("global_settings.dynamic_ft=0")
-            if (!eff.locked) {
-                appendLine("global_settings.rolling_instant_threshold=200")
-            }
-            if (eff.minQhs != null) appendLine("global_settings.min_qhs=${eff.minQhs}")
+            appendLine("global_settings.min_qhs=${eff.minQhs}")
             appendLine("global_settings.max_qhs=${eff.maxQhs}")
-            if (eff.startQhs != null) appendLine("global_settings.force_qhs=${eff.startQhs}")
-            when (eff) {
-                AUTO5 -> {
-                    val lines = if (latency.allowsQhs6) AUTO_CLIMB_TO_HQ5 else AUTO_CLIMB_TO_HQ5_LOW_LATENCY
-                    for (line in lines) appendLine(line)
-                }
-                AUTO56 -> {
-                    for (line in AUTO6_HQ6) appendLine(line)
-                }
-                AUTO6 -> {
-                    for (line in AUTO_CLIMB_TO_HQ5) appendLine(line)
-                    for (line in AUTO6_HQ6) appendLine(line)
-                }
-                LOCK6, LOCK5, LOCK4, LOCK3 -> Unit
-            }
+            appendLine("global_settings.force_qhs=${eff.startQhs}")
         }
     }
 
     companion object {
-        val DEFAULT = AUTO56
+        val DEFAULT = LOCK5
 
-        // In `spf-aptx-adaptive3-ble-enc.so.1` (`run_state_machine`):
-        // - `last_move_was_up == 1` bypasses `DOWN.hold_ms` (0x13604), so any PER spike during the
-        //   ~1 s WCN7850 QHS PHY switchover immediately collapses the link back down if PER triggers.
-        // - `(Inst-Err * Avg-Err) / 50` (0x123d8..0x1241c) reaches up to 20,000 when Inst/Avg=1000
-        //   (100.0%), so `avgPer=20001` cleanly suppresses switchover false-downs on FT >= 5.
-        // - Never emit `DOWN.instPer=0`: in state 5 (`HQ6_LOSSLESS`, 0x12c20..0x12c94), the rolling
-        //   leaky bucket tests `instErr >= (float)DOWN.instPer`, so `0` matches even 0.0% error on
-        //   every packet. Using `instPer=1000` + `rolling_instant_threshold=200` keeps the leaky
-        //   bucket at 0 while RSSI step-down (`-88` / `-83` dBm, >= 11 dB hysteresis) stays active.
-        private val AUTO_CLIMB_TO_HQ5 = listOf(
-            "HQ4_LOSSLESS_UP.hold_ms=3000",
-            "HQ4_LOSSLESS_UP.instPer=90",
-            "HQ4_LOSSLESS_UP.avgPer=320",
-            "HQ4_LOSSLESS_UP.longPer=0",
-            "HQ4_LOSSLESS_UP.rssi=-76",
-            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=1000",
-            "HQ5_LOSSLESS_DOWN.avgPer=20001",
-            "HQ5_LOSSLESS_DOWN.longPer=0",
-            "HQ5_LOSSLESS_DOWN.rssi=-88",
-        )
-
-        // At LOW (FT=2) / ULTRA (FT=1), packet flush bursts are much shorter than FT=5 and
-        // asymmetric L/R loss causes audible glitches unless PER-based step-down is active.
-        // Wide UP/DOWN deadbands (instPer 80 vs 130, avgPer 250 vs 1250, RSSI -74 vs -85)
-        // clear healthy 1-7% retransmit and brief PHY switchover spikes without oscillating.
-        private val AUTO_CLIMB_TO_HQ5_LOW_LATENCY = listOf(
-            "HQ4_LOSSLESS_UP.hold_ms=4000",
-            "HQ4_LOSSLESS_UP.instPer=80",
-            "HQ4_LOSSLESS_UP.avgPer=250",
-            "HQ4_LOSSLESS_UP.longPer=0",
-            "HQ4_LOSSLESS_UP.rssi=-74",
-            "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=130",
-            "HQ5_LOSSLESS_DOWN.avgPer=1250",
-            "HQ5_LOSSLESS_DOWN.longPer=0",
-            "HQ5_LOSSLESS_DOWN.rssi=-85",
-        )
-
-        // Live-verified on SM-S931Z + Air6 Pro: healthy QHS 5 links run 1-7% retransmit, so
-        // instPer=100 (10.0%) / avgPer=320 / hold_ms=5000 climbs reliably to HQ6_LOSSLESS with
-        // zero loss, and nonzero instPer=1000 / avgPer=20001 prevents both the 1 s PHY-switchover
-        // collapse (`HQ6_LOSSLESS_DOWN` jumps straight to `HQ4_LOSSLESS`) and the state-5 rolling
-        // leaky-bucket saturation bug.
-        private val AUTO6_HQ6 = listOf(
-            "HQ5_LOSSLESS_UP.hold_ms=5000",
-            "HQ5_LOSSLESS_UP.instPer=100",
-            "HQ5_LOSSLESS_UP.avgPer=320",
-            "HQ5_LOSSLESS_UP.longPer=0",
-            "HQ5_LOSSLESS_UP.rssi=-72",
-            "HQ6_LOSSLESS_DOWN.hold_ms=4000",
-            "HQ6_LOSSLESS_DOWN.instPer=1000",
-            "HQ6_LOSSLESS_DOWN.avgPer=20001",
-            "HQ6_LOSSLESS_DOWN.longPer=0",
-            "HQ6_LOSSLESS_DOWN.rssi=-83",
-        )
-
-        /** Also takes the keys of older versions ("qhs5", "qhs6_adaptive", …). */
-        fun parse(s: String?): QleaQuality? =
-            s?.lowercase(Locale.ROOT)?.let { k -> entries.firstOrNull { it.key == k || it.legacy == k } }
+        /** Parses current keys and migrates legacy adaptive/QHS keys from older versions. */
+        fun parse(s: String?): QleaQuality? = when (s?.lowercase(Locale.ROOT)) {
+            "lock6" -> LOCK6
+            "lock5", "auto56", "auto6", "auto5", "qhs6_adaptive", "qhs5" -> LOCK5
+            "lock4", "qhs4" -> LOCK4
+            "lock3", "qhs3" -> LOCK3
+            else -> null
+        }
     }
 }
 

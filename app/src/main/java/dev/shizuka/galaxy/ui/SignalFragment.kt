@@ -171,16 +171,10 @@ internal class SignalFragment : ShizukaFragment() {
         }
     }
 
-    private fun formatLocalizedQhs(activeQhs: Int?, quality: dev.shizuka.galaxy.core.QleaQuality): String {
-        val min = quality.minQhs
-        val max = quality.maxQhs
-        return when {
-            activeQhs != null && quality.locked -> getString(R.string.signal_qhs_locked, activeQhs)
-            activeQhs != null && min != null -> getString(R.string.signal_qhs_range, activeQhs, min, max)
-            activeQhs != null -> getString(R.string.signal_qhs_auto, activeQhs, max)
-            quality.locked -> getString(R.string.signal_qhs_cfg_locked, max)
-            min != null -> getString(R.string.signal_qhs_cfg_range, min, max)
-            else -> getString(R.string.signal_qhs_cfg_auto, max)
+    private fun formatLocalizedQhs(activeQhs: Int?, quality: dev.shizuka.galaxy.core.QleaQuality): String =
+        if (activeQhs != null) {
+            getString(R.string.signal_qhs_locked, activeQhs)
+        } else {
+            getString(R.string.signal_qhs_cfg_locked, quality.maxQhs)
         }
-    }
 }

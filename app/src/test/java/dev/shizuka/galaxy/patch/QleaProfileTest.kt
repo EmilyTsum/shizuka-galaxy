@@ -140,20 +140,15 @@ class QleaProfileTest {
     @Test
     fun settingsAndOwnDigestRoundTrip() {
         val s = QualityLockSettings(emptyMap(), statusNotification = true,
-            qlea = QleaSettings(QleaPriority.HQ_96, QleaQuality.AUTO6))
+            qlea = QleaSettings(QleaPriority.HQ_96, QleaQuality.LOCK6))
         val parsed = QualityLockSettings.parse(s.toJson().toString())
         assertEquals(QleaPriority.HQ_96, parsed.qlea.priority)
-        assertEquals(QleaQuality.AUTO6, parsed.qlea.quality)
-        assertTrue(QleaQuality.AUTO5.configText().contains("min_qhs=4"))
-        assertTrue(QleaQuality.AUTO5.configText().contains("max_qhs=5"))
-        assertFalse(QleaQuality.AUTO5.configText().contains("force_qhs"))
-        assertFalse(QleaQuality.AUTO6.configText().contains("force_qhs"))
-        assertTrue(QleaQuality.AUTO6.configText().contains("min_qhs=4"))
+        assertEquals(QleaQuality.LOCK6, parsed.qlea.quality)
         // A lock pins the range at one level.
         val lock = QleaQuality.LOCK4.configText()
         assertTrue(lock.contains("min_qhs=4") && lock.contains("max_qhs=4") && lock.contains("force_qhs=4"))
-        // Settings written before the rename keep their meaning.
-        assertEquals(QleaQuality.AUTO6, QleaSettings.parse(org.json.JSONObject().put("qhs", "qhs6_adaptive")).quality)
+        // Legacy adaptive keys migrate to LOCK5.
+        assertEquals(QleaQuality.LOCK5, QleaSettings.parse(org.json.JSONObject().put("qhs", "qhs6_adaptive")).quality)
         assertEquals(QleaQuality.LOCK3, QleaQuality.parse("qhs3"))
         assertEquals(QleaQuality.DEFAULT, QleaSettings.parse(org.json.JSONObject()).quality)
 

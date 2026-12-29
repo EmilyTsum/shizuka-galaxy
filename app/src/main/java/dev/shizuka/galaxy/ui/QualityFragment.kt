@@ -22,8 +22,7 @@ import java.util.Locale
  * - Now: level and bitrate, and over A2DP whether the lock really holds (design #10).
  * - A2DP: a level per mode for these earbuds on tick-marked sliders (Off, 1…5),
  *   the mode in use marked. With the quality lock feature off, one row turns it on.
- * - LE Audio: two choices backed by [QleaQuality]: adapt or lock, then
- *   the QHS ceiling/range (adapting) or the QHS level (locked).
+ * - LE Audio: locked QHS level ([QleaQuality]) and transport latency ([QleaLatency]).
  */
 internal class QualityFragment : ShizukaFragment() {
     private lateinit var text: StatusText
@@ -37,7 +36,6 @@ internal class QualityFragment : ShizukaFragment() {
     private lateinit var a2dpFooter: FooterPreference
 
     private lateinit var leCategory: PreferenceCategory
-    private lateinit var leMode: ChoicePreference
     private lateinit var leLevel: ChoicePreference
     private lateinit var leLatency: ChoicePreference
     private lateinit var leRestart: Preference
@@ -71,22 +69,7 @@ internal class QualityFragment : ShizukaFragment() {
         a2dpFooter = footer(R.string.levels_footer)
 
         leCategory = category(R.string.section_levels_le)
-        leMode = choice(leCategory, R.string.le_quality_mode) { mode ->
-            if (StatusHub.leBusy) return@choice
-            val cur = StatusHub.last
-            val curCapped = cur?.leQuality?.cappedFor(cur.leLatency)
-            val curMode = if (curCapped?.locked == true) "lock" else "auto"
-            if (cur != null && mode == curMode) return@choice
-            val target = if (mode == "lock") {
-                val cand = StatusHub.lastLockLeQuality
-                if (cur != null) cand.cappedFor(cur.leLatency) else cand
-            } else {
-                val cand = StatusHub.lastAutoLeQuality
-                if (cur != null && cand.cappedFor(cur.leLatency).locked) QleaQuality.AUTO5 else cand
-            }
-            setLeQuality(target)
-        }
-        leLevel = choice(leCategory, R.string.le_quality_ceiling) { key ->
+        leLevel = choice(leCategory, R.string.le_quality_mode) { key ->
             if (StatusHub.leBusy) return@choice
             val parsed = QleaQuality.parse(key) ?: return@choice
             val cur = StatusHub.last
@@ -234,50 +217,34 @@ internal class QualityFragment : ShizukaFragment() {
         val allowQhs6 = n.leLatency.allowsQhs6
         val quality = n.leQuality.cappedFor(n.leLatency)
         val capped = quality != n.leQuality
-        val locked = quality.locked
-        StatusHub.rememberLeQuality(n.leQuality)
         val enabled = n.running && !StatusHub.leBusy
         val working = Busy.LE_QUALITY in busy
-        leMode.isEnabled = enabled
-        leMode.offer(
-            listOf("auto" to getString(R.string.le_quality_auto), "lock" to getString(R.string.le_quality_lock)),
-            if (locked) "lock" else "auto",
-            summary = if (working) getString(R.string.mode_switching) else null,
-        )
         leLevel.isEnabled = enabled
-        leLevel.setTitle(if (locked) R.string.le_quality_level else R.string.le_quality_ceiling)
         val is96k = n.lePriorityEnum == QleaPriority.HQ_96
-        val levelChoices = if (locked) {
-            val opts = if (is96k) {
-                listOf(
-                    QleaQuality.LOCK6 to R.string.le_qhs6_lock_96k,
-                    QleaQuality.LOCK5 to R.string.le_qhs5_lock_96k,
-                    QleaQuality.LOCK4 to R.string.le_qhs4_lock_96k,
-                    QleaQuality.LOCK3 to R.string.le_qhs3_lock_96k,
-                )
-            } else {
-                listOf(
-                    QleaQuality.LOCK6 to R.string.le_qhs6_lock,
-                    QleaQuality.LOCK5 to R.string.le_qhs5_lock,
-                    QleaQuality.LOCK4 to R.string.le_qhs4_lock,
-                    QleaQuality.LOCK3 to R.string.le_qhs3_lock,
-                )
-            }
-            opts.filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
+        val opts = if (is96k) {
+            listOf(
+                QleaQuality.LOCK6 to R.string.le_qhs6_lock_96k,
+                QleaQuality.LOCK5 to R.string.le_qhs5_lock_96k,
+                QleaQuality.LOCK4 to R.string.le_qhs4_lock_96k,
+                QleaQuality.LOCK3 to R.string.le_qhs3_lock_96k,
+            )
         } else {
             listOf(
-                QleaQuality.AUTO56 to R.string.le_qhs56_auto,
-                QleaQuality.AUTO5 to R.string.le_qhs5_auto,
-                QleaQuality.AUTO6 to R.string.le_qhs6_auto,
-            ).filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
+                QleaQuality.LOCK6 to R.string.le_qhs6_lock,
+                QleaQuality.LOCK5 to R.string.le_qhs5_lock,
+                QleaQuality.LOCK4 to R.string.le_qhs4_lock,
+                QleaQuality.LOCK3 to R.string.le_qhs3_lock,
+            )
         }
+        val levelChoices = opts
+            .filter { allowQhs6 || !it.first.usesQhs6 }
+            .map { it.first.key to getString(it.second) }
         val levelSummary = when {
             working -> getString(R.string.mode_switching)
             capped -> {
                 val effLabel = levelChoices.firstOrNull { it.first == quality.key }?.second ?: quality.key
                 getString(R.string.le_quality_capped_summary, effLabel)
             }
-            !locked && quality.minQhs == 4 -> getString(R.string.le_qhs4_start_summary)
             else -> null
         }
         leLevel.offer(levelChoices, quality.key, summary = levelSummary)

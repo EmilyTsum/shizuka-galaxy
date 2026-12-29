@@ -46,7 +46,7 @@ class CoreStabilityTest {
 
                 // QleaSettings and QualityLockSettings.
                 assertEquals(QleaPriority.LOSSLESS_48, QleaPriority.parse("48K"))
-                assertEquals(QleaQuality.AUTO5, QleaQuality.parse("AUTO5"))
+                assertEquals(QleaQuality.LOCK5, QleaQuality.parse("AUTO5"))
                 assertEquals(LockMode.HQ96, LockMode.parse("HQ96"))
                 assertEquals("AA:BB:CC:DD:EE:FF", QualityLockSettings.normalize("aa:bb:cc:dd:ee:ff"))
             }
@@ -66,19 +66,7 @@ class CoreStabilityTest {
     }
 
     @Test
-    fun qleaSettingsAuto5OmitsForceQhsWhileLocksKeepIt() {
-        val auto5Cfg = QleaQuality.AUTO5.configText()
-        assertTrue(auto5Cfg.contains("global_settings.dynamic_ft=0"))
-        assertTrue(auto5Cfg.contains("global_settings.min_qhs=4"))
-        assertTrue(auto5Cfg.contains("global_settings.max_qhs=5"))
-        assertFalse(auto5Cfg.contains("force_qhs"))
-        assertNull(QleaQuality.AUTO5.startQhs)
-
-        val auto6Cfg = QleaQuality.AUTO6.configText()
-        assertTrue(auto6Cfg.contains("global_settings.dynamic_ft=0"))
-        assertTrue(auto6Cfg.contains("global_settings.max_qhs=6"))
-        assertFalse(auto6Cfg.contains("force_qhs"))
-
+    fun qleaSettingsLocksEmitForceQhsAndDefaultToLock5() {
         for (locked in listOf(QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             val cfg = locked.configText()
             assertTrue(cfg.contains("global_settings.dynamic_ft=0"))
@@ -89,7 +77,7 @@ class CoreStabilityTest {
 
         val parsed = QleaSettings.parse(JSONObject().put("priority", JSONObject.NULL).put("quality", JSONObject.NULL))
         assertEquals(QleaPriority.LOSSLESS_48, parsed.priority)
-        assertEquals(QleaQuality.AUTO56, parsed.quality)
+        assertEquals(QleaQuality.LOCK5, parsed.quality)
     }
 
     @Test

@@ -93,9 +93,6 @@ internal object StatusHub {
     val leBusy get() = busy.any { it.startsWith("le-") }
     /** Last non-game LE Audio priority ("48k" or "96k"). */
     var lastNonGameLePriority: String = QleaPriority.LOSSLESS_48.key
-    /** Last selected Auto and Lock LE quality modes, preserved across mode toggles and restarts. */
-    var lastAutoLeQuality: QleaQuality = QleaQuality.DEFAULT
-    var lastLockLeQuality: QleaQuality = QleaQuality.LOCK5
     private var prefsLoaded = false
 
     private fun ensurePrefsLoaded() {
@@ -104,12 +101,6 @@ internal object StatusHub {
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPrio = QleaPriority.parse(prefs.getString(KEY_LAST_LE_PRIORITY, null))
         if (savedPrio != null && savedPrio.isAptx) lastNonGameLePriority = savedPrio.key
-        QleaQuality.parse(prefs.getString(KEY_LAST_AUTO_QUALITY, null))?.takeIf { !it.locked }?.let {
-            lastAutoLeQuality = it
-        }
-        QleaQuality.parse(prefs.getString(KEY_LAST_LOCK_QUALITY, null))?.takeIf { it.locked }?.let {
-            lastLockLeQuality = it
-        }
     }
 
     /** Remembers [priority] when it is an aptX LE format, so turning Game mode off restores it. */
@@ -123,32 +114,6 @@ internal object StatusHub {
                     .edit()
                     .putString(KEY_LAST_LE_PRIORITY, parsed.key)
                     .apply()
-            }
-        }
-    }
-
-    /** Remembers the last chosen Auto or Lock [QleaQuality] so toggling modes restores it. */
-    fun rememberLeQuality(quality: QleaQuality) {
-        ensurePrefsLoaded()
-        if (quality.locked) {
-            if (lastLockLeQuality != quality) {
-                lastLockLeQuality = quality
-                if (::app.isInitialized) {
-                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY_LAST_LOCK_QUALITY, quality.key)
-                        .apply()
-                }
-            }
-        } else {
-            if (lastAutoLeQuality != quality) {
-                lastAutoLeQuality = quality
-                if (::app.isInitialized) {
-                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY_LAST_AUTO_QUALITY, quality.key)
-                        .apply()
-                }
             }
         }
     }
@@ -186,7 +151,6 @@ internal object StatusHub {
             onError = { if (pendingLeQuality == quality) pendingLeQuality = null },
         ) { answer ->
             if (pendingLeQuality == quality) pendingLeQuality = null
-            rememberLeQuality(quality)
             refresh()
             done(answer)
         }
@@ -416,6 +380,4 @@ internal object StatusHub {
     private const val MAX_RETRY_MS = 30_000L
     private const val PREFS_NAME = "shizuka_ui"
     private const val KEY_LAST_LE_PRIORITY = "last_non_game_le_priority"
-    private const val KEY_LAST_AUTO_QUALITY = "last_auto_le_quality"
-    private const val KEY_LAST_LOCK_QUALITY = "last_lock_le_quality"
 }

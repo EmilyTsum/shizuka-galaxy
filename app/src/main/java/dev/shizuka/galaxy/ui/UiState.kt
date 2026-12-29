@@ -204,18 +204,8 @@ internal object LinkTelemetry {
     }
 
     /** Compact QHS level / range / lock badge string (locale-neutral for pills and tests). */
-    fun formatQhsLabel(activeQhs: Int?, quality: QleaQuality): String {
-        val min = quality.minQhs
-        val max = quality.maxQhs
-        return when {
-            activeQhs != null && quality.locked -> "QHS $activeQhs (locked)"
-            activeQhs != null && min != null -> "QHS $activeQhs ($min–$max)"
-            activeQhs != null -> "QHS $activeQhs / max $max"
-            quality.locked -> "– (locked $max)"
-            min != null -> "– ($min–$max)"
-            else -> "– / max $max"
-        }
-    }
+    fun formatQhsLabel(activeQhs: Int?, quality: QleaQuality): String =
+        if (activeQhs != null) "QHS $activeQhs (locked)" else "– (locked ${quality.maxQhs})"
 
     /** Nominal LE Audio transport latency in ms for low-latency or configured QLEA latency modes. */
     fun estimatedLatencyMs(
