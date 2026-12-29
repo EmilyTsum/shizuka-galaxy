@@ -80,7 +80,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             appendLine("# shizuka")
             appendLine("global_settings.dynamic_ft=0")
             if (!eff.locked) {
-                appendLine("global_settings.rolling_instant_threshold=100")
+                appendLine("global_settings.rolling_instant_threshold=200")
             }
             if (eff.minQhs != null) appendLine("global_settings.min_qhs=${eff.minQhs}")
             appendLine("global_settings.max_qhs=${eff.maxQhs}")
@@ -105,12 +105,15 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     companion object {
         val DEFAULT = AUTO5
 
-        // In lossless states, ADSP checks `down->instPer != 0` (0x123d4) and compares
-        // quadratic `(Inst-Err * Avg-Err) / 50` against `up->avgPer` (`<=`) and `down->avgPer` (`>`).
-        // Live-verified on SM-S931Z + Air6 Pro: with `rolling_instant_threshold=100`, FT >= 5
-        // (NORMAL / BALANCED) requires `avgPer=10000` on DOWN transitions so the 1 s PHY switchover
-        // (HQ4->HQ5, HQ5->HQ6) settles cleanly with zero packet loss instead of triggering a 1-second
-        // collapse loop. Every UP/DOWN pair maintains >= 11 dB RSSI hysteresis.
+        // In `spf-aptx-adaptive3-ble-enc.so.1` (`run_state_machine`):
+        // - `last_move_was_up == 1` bypasses `DOWN.hold_ms` (0x13604), so any PER spike during the
+        //   ~1 s WCN7850 QHS PHY switchover immediately collapses the link back down if PER triggers.
+        // - `(Inst-Err * Avg-Err) / 50` (0x123d8..0x1241c) reaches up to 20,000 when Inst/Avg=1000
+        //   (100.0%), so `avgPer=20001` cleanly suppresses switchover false-downs on FT >= 5.
+        // - Never emit `DOWN.instPer=0`: in state 5 (`HQ6_LOSSLESS`, 0x12c20..0x12c94), the rolling
+        //   leaky bucket tests `instErr >= (float)DOWN.instPer`, so `0` matches even 0.0% error on
+        //   every packet. Using `instPer=1000` + `rolling_instant_threshold=200` keeps the leaky
+        //   bucket at 0 while RSSI step-down (`-88` / `-83` dBm, >= 11 dB hysteresis) stays active.
         private val AUTO_CLIMB_TO_HQ5 = listOf(
             "HQ4_LOSSLESS_UP.hold_ms=3000",
             "HQ4_LOSSLESS_UP.instPer=90",
@@ -118,8 +121,8 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-76",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=0",
-            "HQ5_LOSSLESS_DOWN.avgPer=10000",
+            "HQ5_LOSSLESS_DOWN.instPer=1000",
+            "HQ5_LOSSLESS_DOWN.avgPer=20001",
             "HQ5_LOSSLESS_DOWN.longPer=0",
             "HQ5_LOSSLESS_DOWN.rssi=-88",
         )
@@ -143,7 +146,9 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
 
         // Live-verified on SM-S931Z + Air6 Pro: healthy QHS 5 links run 1-7% retransmit, so
         // instPer=100 (10.0%) / avgPer=320 / hold_ms=5000 climbs reliably to HQ6_LOSSLESS with
-        // zero loss, and avgPer=10000 lets the brief ~35% PHY switchover spike settle cleanly.
+        // zero loss, and nonzero instPer=1000 / avgPer=20001 prevents both the 1 s PHY-switchover
+        // collapse (`HQ6_LOSSLESS_DOWN` jumps straight to `HQ4_LOSSLESS`) and the state-5 rolling
+        // leaky-bucket saturation bug.
         private val AUTO6_HQ6 = listOf(
             "HQ5_LOSSLESS_UP.hold_ms=5000",
             "HQ5_LOSSLESS_UP.instPer=100",
@@ -151,8 +156,8 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
             "HQ5_LOSSLESS_UP.longPer=0",
             "HQ5_LOSSLESS_UP.rssi=-72",
             "HQ6_LOSSLESS_DOWN.hold_ms=4000",
-            "HQ6_LOSSLESS_DOWN.instPer=0",
-            "HQ6_LOSSLESS_DOWN.avgPer=10000",
+            "HQ6_LOSSLESS_DOWN.instPer=1000",
+            "HQ6_LOSSLESS_DOWN.avgPer=20001",
             "HQ6_LOSSLESS_DOWN.longPer=0",
             "HQ6_LOSSLESS_DOWN.rssi=-83",
         )
@@ -169,12 +174,14 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
  * zero Bluetooth restart. Takes effect on the next LE_Create_CIS.
  *
  * Verified on SM-S931Z (WCN7850) + Air6 Pro (48 kHz / 24-bit, ISO_Interval = 15 ms, NSE = 4):
+ *  - [HIGH]:     FT=8, NSE=4 -> 119.01 ms transport (pd 159 ms), fits Air6 Pro 120 ms ASCS ceiling with WCN7850 A1 work-stealing.
  *  - [NORMAL]:   FT=7, NSE=4 -> 104.01 ms transport (pd 144 ms), full QHS 6 headroom.
  *  - [BALANCED]: FT=5, NSE=4 -> 74.01 ms transport (pd 114 ms), stock Hamilton NVM default.
  *  - [LOW]:      FT=2, NSE=4 -> 29.01 ms transport (pd 69 ms), zero packet loss at QHS 5 (1,730 kbps).
  *  - [ULTRA]:    FT=1, NSE=4 -> 14.01 ms transport (pd 54 ms), physical single-interval floor.
  */
 enum class QleaLatency(val key: String, val ft: Int, val nse: Int, val nominalMs: Int) {
+    HIGH("high", ft = 8, nse = 4, nominalMs = 119),
     NORMAL("normal", ft = 7, nse = 4, nominalMs = 104),
     BALANCED("balanced", ft = 5, nse = 4, nominalMs = 74),
     LOW("low", ft = 2, nse = 4, nominalMs = 29),

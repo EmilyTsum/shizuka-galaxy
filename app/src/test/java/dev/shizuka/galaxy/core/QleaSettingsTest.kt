@@ -119,8 +119,8 @@ class QleaSettingsTest {
             "HQ4_LOSSLESS_UP.longPer=0",
             "HQ4_LOSSLESS_UP.rssi=-76",
             "HQ5_LOSSLESS_DOWN.hold_ms=5000",
-            "HQ5_LOSSLESS_DOWN.instPer=0",
-            "HQ5_LOSSLESS_DOWN.avgPer=10000",
+            "HQ5_LOSSLESS_DOWN.instPer=1000",
+            "HQ5_LOSSLESS_DOWN.avgPer=20001",
             "HQ5_LOSSLESS_DOWN.longPer=0",
             "HQ5_LOSSLESS_DOWN.rssi=-88",
         )
@@ -128,7 +128,7 @@ class QleaSettingsTest {
             listOf(
                 "# shizuka",
                 "global_settings.dynamic_ft=0",
-                "global_settings.rolling_instant_threshold=100",
+                "global_settings.rolling_instant_threshold=200",
                 "global_settings.min_qhs=4",
                 "global_settings.max_qhs=5",
             ) + expectedAuto5Body,
@@ -142,8 +142,8 @@ class QleaSettingsTest {
             "HQ5_LOSSLESS_UP.longPer=0",
             "HQ5_LOSSLESS_UP.rssi=-72",
             "HQ6_LOSSLESS_DOWN.hold_ms=4000",
-            "HQ6_LOSSLESS_DOWN.instPer=0",
-            "HQ6_LOSSLESS_DOWN.avgPer=10000",
+            "HQ6_LOSSLESS_DOWN.instPer=1000",
+            "HQ6_LOSSLESS_DOWN.avgPer=20001",
             "HQ6_LOSSLESS_DOWN.longPer=0",
             "HQ6_LOSSLESS_DOWN.rssi=-83",
         )
@@ -152,7 +152,7 @@ class QleaSettingsTest {
             listOf(
                 "# shizuka",
                 "global_settings.dynamic_ft=0",
-                "global_settings.rolling_instant_threshold=100",
+                "global_settings.rolling_instant_threshold=200",
                 "global_settings.min_qhs=4",
                 "global_settings.max_qhs=6",
             ) + expectedAuto5Body + expectedHq6Block,
@@ -169,7 +169,7 @@ class QleaSettingsTest {
             listOf(
                 "# shizuka",
                 "global_settings.dynamic_ft=0",
-                "global_settings.rolling_instant_threshold=100",
+                "global_settings.rolling_instant_threshold=200",
                 "global_settings.min_qhs=5",
                 "global_settings.max_qhs=6",
             ) + expectedHq6Block,
@@ -177,7 +177,7 @@ class QleaSettingsTest {
         )
 
         for (withRolling in listOf(QleaQuality.AUTO5, QleaQuality.AUTO6, QleaQuality.AUTO56)) {
-            assertTrue(withRolling.configText().contains("global_settings.rolling_instant_threshold=100"))
+            assertTrue(withRolling.configText().contains("global_settings.rolling_instant_threshold=200"))
         }
         for (other in listOf(QleaQuality.LOCK6, QleaQuality.LOCK5, QleaQuality.LOCK4, QleaQuality.LOCK3)) {
             assertFalse(other.configText().contains("rolling_instant_threshold"))
@@ -203,6 +203,7 @@ class QleaSettingsTest {
 
     @Test
     fun latencyParsesAndRoundTrips() {
+        assertEquals(QleaLatency.HIGH, QleaLatency.parse("high"))
         assertEquals(QleaLatency.NORMAL, QleaLatency.parse("normal"))
         assertEquals(QleaLatency.LOW, QleaLatency.parse("LOW"))
         assertEquals(QleaLatency.ULTRA, QleaLatency.parse("ultra"))
@@ -233,7 +234,7 @@ class QleaSettingsTest {
             assertTrue(autoCfg.contains("global_settings.min_qhs=4"))
             assertTrue(autoCfg.contains("global_settings.max_qhs=5"))
             assertFalse(autoCfg.contains("max_qhs=6"))
-            assertTrue(autoCfg.contains("global_settings.rolling_instant_threshold=100"))
+            assertTrue(autoCfg.contains("global_settings.rolling_instant_threshold=200"))
             assertTrue(autoCfg.contains("HQ5_LOSSLESS_DOWN.instPer=130"))
             assertTrue(autoCfg.contains("HQ5_LOSSLESS_DOWN.avgPer=1250"))
             assertFalse(autoCfg.contains("HQ3_UP"))
@@ -244,7 +245,15 @@ class QleaSettingsTest {
             assertTrue(lockCfg.contains("global_settings.max_qhs=5"))
             assertTrue(lockCfg.contains("global_settings.force_qhs=5"))
         }
+        assertEquals(QleaQuality.AUTO6, QleaQuality.AUTO6.cappedFor(QleaLatency.HIGH))
+        assertEquals(QleaQuality.LOCK6, QleaQuality.LOCK6.cappedFor(QleaLatency.HIGH))
         assertEquals(QleaQuality.AUTO6, QleaQuality.AUTO6.cappedFor(QleaLatency.NORMAL))
         assertEquals(QleaQuality.LOCK6, QleaQuality.LOCK6.cappedFor(QleaLatency.NORMAL))
+        for (lat in QleaLatency.entries) {
+            for (q in QleaQuality.entries) {
+                val cfg = QleaSettings(quality = q, latency = lat).renderConfig()
+                assertFalse("DOWN.instPer=0 triggers ADSP rolling bug ($q/$lat)", cfg.contains("_DOWN.instPer=0"))
+            }
+        }
     }
 }

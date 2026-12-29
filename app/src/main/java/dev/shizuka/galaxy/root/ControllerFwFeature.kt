@@ -7,6 +7,7 @@ import dev.shizuka.galaxy.core.FeatureId
 import dev.shizuka.galaxy.core.FeatureMount
 import dev.shizuka.galaxy.core.RootFiles
 import dev.shizuka.galaxy.patch.ControllerFwProfile
+import dev.shizuka.galaxy.patch.QualcommBtFw
 import dev.shizuka.galaxy.patch.QualcommNvm
 import java.io.File
 import java.io.IOException
@@ -30,7 +31,7 @@ class ControllerFwFeature(
     private val adapter: () -> BluetoothAdapter?,
 ) : FeatureSpec {
     override val id = FeatureId.CONTROLLER_FW
-    override val recipeVersion = 4
+    override val recipeVersion = 6
     override val watches = listOf<Watch>(BluetoothWatch)
 
     private val profileFile = profile.file(moduleDir, "controller-fw.json")
@@ -77,10 +78,12 @@ class ControllerFwFeature(
         val nvBytes = source(p.nvm.source).readBytes()
         val matched = p.matchSources(Sys.sha256(fwBytes), Sys.sha256(nvBytes))
             ?: throw Unsupported("${p.sourceDir} does not contain a matched profiled ${p.firmware.source}/${p.nvm.source} pair")
+        val patchedFw = runCatching { QualcommBtFw.patchIsoWorkStealing(fwBytes) }
+            .getOrElse { throw Unsupported("${p.firmware.source}: ${it.message ?: "firmware patch failed"}") }
         val fwLabel = Sys.label(fwStock)
-        val fwOut = writePayload(outDir, p.firmware.target.substringAfterLast('/'), fwBytes, fwLabel)
+        val fwOut = writePayload(outDir, p.firmware.target.substringAfterLast('/'), patchedFw, fwLabel)
         val mounts = mutableListOf(
-            FeatureMount(p.firmware.target, fwStockSha, fwOut.path, matched.firmwareSha256, fwLabel),
+            FeatureMount(p.firmware.target, fwStockSha, fwOut.path, Sys.sha256(patchedFw), fwLabel),
         )
         // The device's NVM for the board the source was made for; other boards keep the tags where they differ from it.
         val reference = Sys.initView(p.nvm.target).takeIf { it.isFile }?.readBytes()

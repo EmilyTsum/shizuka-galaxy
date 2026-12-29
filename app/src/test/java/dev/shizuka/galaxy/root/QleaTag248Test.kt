@@ -36,6 +36,14 @@ class QleaTag248Test {
     @Test
     fun patchTag248OnlyModifiesFtAndNsePreservingMaxPdu() {
         val orig = QleaProfile.decodeHex(tunedTag248Hex)
+        val high = QleaFeature.patchTag248Payload(orig, QleaLatency.HIGH)
+        assertEquals(8, high[32].toInt() and 0xff)
+        assertEquals(8, high[33].toInt() and 0xff)
+        assertEquals(4, high[34].toInt() and 0xff)
+        assertEquals(8, high[74].toInt() and 0xff)
+        assertEquals(8, high[75].toInt() and 0xff)
+        assertEquals(4, high[76].toInt() and 0xff)
+
         val low = QleaFeature.patchTag248Payload(orig, QleaLatency.LOW)
         assertEquals(84, low.size)
         // Entry 0 FT/FT/NSE
