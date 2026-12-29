@@ -130,7 +130,7 @@ internal fun writePayload(outDir: File, name: String, bytes: ByteArray, label: S
 /** quality_lock: libar-gsl.so with native/qlock appended (GslPatcher), loaded by the audio HAL. */
 class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec {
     override val id = FeatureId.QUALITY_LOCK
-    override val recipeVersion = 9
+    override val recipeVersion = 10
     private val service = profile.audioHalService
     private val supported = profile.qualityLockSupported
     override val watches = listOf<Watch>(ServiceWatch(service))
@@ -140,7 +140,7 @@ class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec 
     private val profileJson: JSONObject? = runCatching { JSONObject(profileFile.readText()) }.getOrNull()
     private val target: String = profileJson?.optString("target")?.ifEmpty { null } ?: "/vendor/lib64/libar-gsl.so"
     private val encoderSg: Long = profileJson?.optString("encoder_sg")?.takeIf { it.isNotEmpty() }
-        ?.let { java.lang.Long.decode(it) } ?: GslAnalyzer.DEFAULT_ENCODER_SG
+        ?.let { runCatching { java.lang.Long.decode(it) }.getOrNull() } ?: GslAnalyzer.DEFAULT_ENCODER_SG
     private val triggerOpen: Boolean = profileJson?.optBoolean("trigger_open", false) ?: false
     private val notifyOpen: Boolean = profileJson?.optBoolean("notify_open", false) ?: false
 

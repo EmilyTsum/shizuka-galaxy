@@ -96,7 +96,10 @@ class FeatureManager(
     private class Watched(val watch: Watch, var pid: Int, var crashes: Int?)
 
     private val specs = specs.associateBy { it.id }
-    private val records = FeatureStore.load().toMutableMap()
+    private val records = runCatching { FeatureStore.load() }.getOrElse {
+        log("features.json unreadable, starting with no feature records: ${it.message}")
+        emptyMap()
+    }.toMutableMap()
     private val unsupported = mutableMapOf<FeatureId, String?>()
     private val watched = mutableMapOf<String, Watched>()
     private val crashTimes = mutableMapOf<String, MutableList<Long>>()

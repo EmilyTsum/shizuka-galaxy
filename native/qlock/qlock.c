@@ -1003,13 +1003,14 @@ int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
             trace_add(1u, in->opcode, in->src_port, in->header, 0u, 0u, 0u, 0u, 0);
     }
     if (in->opcode != APM_CMD_SET_CFG || info.found != 1) {
+        uint32_t source = in->src_port;
         if (info.miid)
             __atomic_store_n(&shz_state.init_miid, info.miid, __ATOMIC_RELEASE);
         int32_t rc = original(packet, signal);
         if (!rc && shz_profile.trigger_open)
-            try_open_trigger(in->src_port, signal, original);
+            try_open_trigger(source, signal, original);
         else if (!rc && shz_profile.notify_open)
-            note_graph_open(in->src_port);
+            note_graph_open(source);
         return rc;
     }
     const struct gpr_packet *pk = *packet;
@@ -1173,8 +1174,9 @@ uint32_t shz_send(struct gpr_packet *packet, send_fn original)
         note_send(packet, &info);
         init_pkt = info.found == 1;
     }
+    uint32_t opcode = packet ? packet->opcode : 0;
     uint32_t rc = original(packet);
-    if (packet && packet->opcode == APM_CMD_SET_CFG && trace_wanted(packet->src_port)) {
+    if (opcode == APM_CMD_SET_CFG && trace_wanted(source)) {
         __atomic_store_n(&shz_state.async_rc, (int32_t)rc, __ATOMIC_RELAXED);
         if (rc)
             __atomic_add_fetch(&shz_state.async_nonzero, 1u, __ATOMIC_RELAXED);

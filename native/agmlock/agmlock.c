@@ -301,7 +301,7 @@ int main(int argc, char **argv)
     build_sideband(sideband[4], miid, 14, 2, 5, 6, 0);   /* preferred QHS 6 */
     build_sideband(sideband[5], miid, 14, 3, 1, 0, 0);   /* no BLE / page scan */
 
-    int applied = 0;
+    int applied = 0, sideband_failed = 0;
     for (size_t i = 0; i < count; ++i) {
         uint64_t ts = 0;
         if (get_ts(sessions[i], &ts) != 0)
@@ -320,11 +320,13 @@ int main(int argc, char **argv)
             fprintf(stderr, "session=%u level resend failed\n", sessions[i]);
             continue;
         }
-        if (sideband_fail < 0)
+        if (sideband_fail < 0) {
             printf("session=%u level=%lu sidebands=ok\n", sessions[i], level);
-        else
-            printf("session=%u level=%lu sidebands=fail@%d\n", sessions[i], level, sideband_fail);
-        applied = 1;
+            applied = 1;
+        } else {
+            fprintf(stderr, "session=%u level=%lu sidebands=fail@%d\n", sessions[i], level, sideband_fail);
+            sideband_failed = 1;
+        }
         break;
     }
 
@@ -332,6 +334,10 @@ int main(int argc, char **argv)
         deinit();
     dlclose(lib);
     if (!applied) {
+        if (sideband_failed) {
+            fprintf(stderr, "sideband update failed\n");
+            return 2;
+        }
         fprintf(stderr, "no active aptX AGM session matched\n");
         return 1;
     }

@@ -44,7 +44,8 @@ object Restarts {
             plan.services.forEach { Sys.restartService(it) }
             return
         }
-        val wasOn = Sys.bluetoothState() == "ON"
+        val before = Sys.bluetoothState()
+        val wasOn = before == "ON" || before == "BLE_ON"
         if (plan.controller && !scanFile.isFile) {
             val scan = Sys.run("settings", "get", "global", SCAN).text.trim()
             RootFiles.writeAtomic(scanFile, "$scan\n", 0b110_000_000)

@@ -393,7 +393,7 @@ object HelperMain {
                     GraphGuard.Action.LIVE_UPDATE -> {
                         controller.apply(decision, force = true)
                         val res = liveLevel.apply(decision.level)
-                        if (res.applied && halPid != null && hook != null) {
+                        if (res.applied && res.detail.contains("sidebands=ok") && halPid != null && hook != null) {
                             guard.recordLiveApplied(halPid, hook.inits, decision.level)
                             log("live level ${decision.level} applied (${res.detail})")
                         } else if (codec.playing) {

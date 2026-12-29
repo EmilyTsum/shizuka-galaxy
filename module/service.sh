@@ -55,13 +55,14 @@ elif ! nsenter -t 1 -m -- pm path "$PKG" >/dev/null 2>&1 || [ "$(cat "$STATE/app
   # pm passes its stdin/stdout/stderr to system_server, which refuses files
   # in /data/adb ("Failed transaction"): stream the APK and the output
   # through pipes.
-  out=$(cat "$APK" | nsenter -t 1 -m -- pm install -r -d -g -S "$(stat -c %s "$APK")" 2>&1)
-  case "$out" in
-    *Success*)
+  out=$(cat "$APK" | timeout 60 nsenter -t 1 -m -- pm install -r -d -g -S "$(stat -c %s "$APK")" 2>&1)
+  rc=$?
+  case "$rc:$out" in
+    0:*Success*)
       echo "$SHA" >"$STATE/app.sha256"
       log "app installed ($(echo "$SHA" | cut -c1-16))"
       ;;
-    *) log "app install failed: $out" ;;
+    *) log "app install failed (rc=$rc): $out" ;;
   esac
 fi
 
