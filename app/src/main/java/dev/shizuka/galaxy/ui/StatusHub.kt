@@ -94,7 +94,7 @@ internal object StatusHub {
     /** Last non-game LE Audio priority ("48k" or "96k"). */
     var lastNonGameLePriority: String = QleaPriority.LOSSLESS_48.key
     /** Last selected Auto and Lock LE quality modes, preserved across mode toggles and restarts. */
-    var lastAutoLeQuality: QleaQuality = QleaQuality.AUTO5
+    var lastAutoLeQuality: QleaQuality = QleaQuality.DEFAULT
     var lastLockLeQuality: QleaQuality = QleaQuality.LOCK5
     private var prefsLoaded = false
 

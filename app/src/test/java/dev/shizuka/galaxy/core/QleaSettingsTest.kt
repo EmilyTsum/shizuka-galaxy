@@ -63,19 +63,19 @@ class QleaSettingsTest {
     @Test
     fun invalidOrMissingValuesFallBackToDefaults() {
         assertEquals(
-            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO5),
+            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO56),
             QleaSettings.parse(null),
         )
         assertEquals(
-            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO5),
+            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO56),
             QleaSettings.parse(JSONObject()),
         )
         assertEquals(
-            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO5),
+            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO56),
             QleaSettings.parse(JSONObject("""{"priority": "bogus", "quality": "bogus"}""")),
         )
         assertEquals(
-            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO5),
+            QleaSettings(QleaPriority.LOSSLESS_48, QleaQuality.AUTO56),
             QleaSettings.parse(JSONObject("""{"priority": "", "qhs": "qhs99"}""")),
         )
     }

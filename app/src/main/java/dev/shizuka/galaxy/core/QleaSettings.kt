@@ -52,9 +52,9 @@ enum class QleaPriority(val key: String) {
 enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val startQhs: Int?, private val legacy: String? = null) {
     /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts up to QHS 6 (~1.9 Mbps), avoiding BN=1->BN=2 glitches. */
     AUTO6("auto6", 4, 6, null, legacy = "qhs6_adaptive"),
-    /** Starts in HQ5_LOSSLESS (min_qhs=5) and adapts smoothly HQ5_LOSSLESS <-> HQ6_LOSSLESS without QHS4->QHS5 glitches. */
+    /** Starts in HQ5_LOSSLESS (min_qhs=5) and adapts up to QHS 6 (~1.9 Mbps) without ADSP QHS4->QHS5 no_glitch bounce-back. Default. */
     AUTO56("auto56", 5, 6, null),
-    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts cleanly up to QHS 5 (1,740 kbps) without HQ3->HQ4 glitches. Default. */
+    /** Starts in HQ4_LOSSLESS (min_qhs=4) and adapts up to QHS 5 (1,740 kbps). */
     AUTO5("auto5", 4, 5, null, legacy = "qhs5"),
     LOCK6("lock6", 6, 6, 6),
     LOCK5("lock5", 5, 5, 5),
@@ -103,7 +103,7 @@ enum class QleaQuality(val key: String, val minQhs: Int?, val maxQhs: Int, val s
     }
 
     companion object {
-        val DEFAULT = AUTO5
+        val DEFAULT = AUTO56
 
         // In `spf-aptx-adaptive3-ble-enc.so.1` (`run_state_machine`):
         // - `last_move_was_up == 1` bypasses `DOWN.hold_ms` (0x13604), so any PER spike during the

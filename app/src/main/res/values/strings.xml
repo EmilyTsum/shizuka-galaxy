@@ -221,9 +221,10 @@
     <string name="le_quality_lock">Lock</string>
     <string name="le_quality_ceiling">Up to</string>
     <string name="le_quality_level">Level</string>
-    <string name="le_qhs5_auto">QHS 5 · up to 1,740 kbps (recommended)</string>
-    <string name="le_qhs56_auto">QHS 5–6 · starts at 5, up to ~1.9 Mbps</string>
-    <string name="le_qhs6_auto">QHS 6 · up to ~1.9 Mbps</string>
+    <string name="le_qhs56_auto">QHS 5–6 · starts at 5, up to ~1.9 Mbps (recommended)</string>
+    <string name="le_qhs5_auto">QHS 4–5 · starts at 4, up to 1,740 kbps</string>
+    <string name="le_qhs6_auto">QHS 4–6 · starts at 4, up to ~1.9 Mbps</string>
+    <string name="le_qhs4_start_summary">Starts at QHS 4. Qualcomm ADSP requires ~15 s of zero-loss frames to step up to QHS 5 and may bounce back on a single retry; use QHS 5–6 or Lock for best stability.</string>
     <string name="le_qhs6_lock">QHS 6 · Lossless ~1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5 · Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4 · Lossless 1,390 kbps</string>

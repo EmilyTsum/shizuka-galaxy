@@ -266,8 +266,8 @@ internal class QualityFragment : ShizukaFragment() {
             opts.filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
         } else {
             listOf(
-                QleaQuality.AUTO5 to R.string.le_qhs5_auto,
                 QleaQuality.AUTO56 to R.string.le_qhs56_auto,
+                QleaQuality.AUTO5 to R.string.le_qhs5_auto,
                 QleaQuality.AUTO6 to R.string.le_qhs6_auto,
             ).filter { allowQhs6 || !it.first.usesQhs6 }.map { it.first.key to getString(it.second) }
         }
@@ -277,6 +277,7 @@ internal class QualityFragment : ShizukaFragment() {
                 val effLabel = levelChoices.firstOrNull { it.first == quality.key }?.second ?: quality.key
                 getString(R.string.le_quality_capped_summary, effLabel)
             }
+            !locked && quality.minQhs == 4 -> getString(R.string.le_qhs4_start_summary)
             else -> null
         }
         leLevel.offer(levelChoices, quality.key, summary = levelSummary)

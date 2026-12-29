@@ -89,7 +89,7 @@ class CoreStabilityTest {
 
         val parsed = QleaSettings.parse(JSONObject().put("priority", JSONObject.NULL).put("quality", JSONObject.NULL))
         assertEquals(QleaPriority.LOSSLESS_48, parsed.priority)
-        assertEquals(QleaQuality.AUTO5, parsed.quality)
+        assertEquals(QleaQuality.AUTO56, parsed.quality)
     }
 
     @Test

@@ -220,9 +220,10 @@
     <string name="le_quality_lock">固定</string>
     <string name="le_quality_ceiling">上限</string>
     <string name="le_quality_level">レベル</string>
-    <string name="le_qhs5_auto">QHS 5・最大 1,740 kbps（推奨）</string>
-    <string name="le_qhs56_auto">QHS 5–6・5 から開始、最大約 1.9 Mbps</string>
-    <string name="le_qhs6_auto">QHS 6・最大約 1.9 Mbps</string>
+    <string name="le_qhs56_auto">QHS 5–6・5 から開始、最大約 1.9 Mbps（推奨）</string>
+    <string name="le_qhs5_auto">QHS 4–5・4 から開始、最大 1,740 kbps</string>
+    <string name="le_qhs6_auto">QHS 4–6・4 から開始、最大約 1.9 Mbps</string>
+    <string name="le_qhs4_start_summary">QHS 4 開始は Qualcomm ADSP の仕様上、無欠損が約 15 秒続かないと QHS 5 に上がれず、切替時の再送 1 回で QHS 4 に戻ることがあります。安定運用には QHS 5–6 または固定を推奨します。</string>
     <string name="le_qhs6_lock">QHS 6・Lossless 約 1.9 Mbps</string>
     <string name="le_qhs5_lock">QHS 5・Lossless 1,740 kbps</string>
     <string name="le_qhs4_lock">QHS 4・Lossless 1,390 kbps</string>
