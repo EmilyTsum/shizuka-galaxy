@@ -46,6 +46,9 @@
 static const char farf_config[] =
     "0x00000004 aptx-adaptive-param-r3.c,aptx-adadptive-ctl-r3.c,capi_aptx_adaptive_enc_utils.cpp,"
     "capi_aptx_adaptive_encoder.c,capi_aptx_adaptive_encoder_r3.c,capi_aptx_adaptive_encoder_wrappers.c\n";
+static const char farf_disable[] =
+    "0x00000000 aptx-adaptive-param-r3.c,aptx-adadptive-ctl-r3.c,capi_aptx_adaptive_enc_utils.cpp,"
+    "capi_aptx_adaptive_encoder.c,capi_aptx_adaptive_encoder_r3.c,capi_aptx_adaptive_encoder_wrappers.c\n";
 
 static volatile sig_atomic_t stopped;
 static void stop(int signal_number) { (void)signal_number; stopped = 1; }
@@ -105,6 +108,27 @@ static int poll_deadline(struct pollfd *pfd, double timeout_s, int check_stopped
 
 static int same_file(const struct stat *a, const struct stat *b) {
     return S_ISREG(b->st_mode) && a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+/*
+ * Overwrites our owned FARF file with a zero mask before unlinking so
+ * audioadsprpcd/libadsprpc disables ADSP FARF forwarding on IN_CLOSE_WRITE
+ * instead of leaving verbose ADSP logging active after IN_DELETE (e.g. One UI 9 Fold8).
+ */
+static int disable_farf(int dir, const char *name, const struct stat *identity) {
+    int fd = openat(dir, name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat actual;
+    if (fstat(fd, &actual) == 0 && same_file(identity, &actual) &&
+        ftruncate(fd, 0) == 0 && write_all(fd, farf_disable, sizeof(farf_disable) - 1) == 0) {
+        (void)fsync(fd);
+        close(fd);
+        struct timespec rem = {.tv_nsec = 100000000};
+        while (nanosleep(&rem, &rem) == -1 && errno == EINTR) {}
+        return 0;
+    }
+    close(fd);
+    return -1;
 }
 
 /* Removes `name` only if it is still our file. */
@@ -330,10 +354,15 @@ static int is_our_farf(int file, struct stat *identity, int require_single_link)
         return 0;
     if (require_single_link && identity->st_nlink != 1)
         return 0;
-    if (identity->st_size != (off_t)(sizeof(farf_config) - 1))
-        return 0;
-    return read_all(file, content, sizeof(content)) == (ssize_t)(sizeof(farf_config) - 1) &&
-           memcmp(content, farf_config, sizeof(farf_config) - 1) == 0;
+    if (identity->st_size == (off_t)(sizeof(farf_config) - 1)) {
+        return read_all(file, content, sizeof(farf_config) - 1) == (ssize_t)(sizeof(farf_config) - 1) &&
+               memcmp(content, farf_config, sizeof(farf_config) - 1) == 0;
+    }
+    if (identity->st_size == (off_t)(sizeof(farf_disable) - 1)) {
+        return read_all(file, content, sizeof(farf_disable) - 1) == (ssize_t)(sizeof(farf_disable) - 1) &&
+               memcmp(content, farf_disable, sizeof(farf_disable) - 1) == 0;
+    }
+    return 0;
 }
 
 /* Removes the FARF files of earlier runs whose process is gone. */
@@ -355,6 +384,7 @@ static int recover(int dir, const char *boot) {
         int ours = is_our_farf(file, &identity, 0);
         close(file);
         if (!ours) { result = -1; continue; }
+        (void)disable_farf(dir, WATCHED, &identity);
         int u_watched = unlink_owned(dir, WATCHED, &identity);
         int u_stage = unlink_owned(dir, entry->d_name, &identity);
         if (u_watched || u_stage) result = -1;
@@ -368,14 +398,19 @@ static int recover(int dir, const char *boot) {
             struct stat identity;
             int orphan = is_our_farf(file, &identity, 0);
             close(file);
-            if (orphan && unlink_owned(dir, WATCHED, &identity)) result = -1;
+            if (orphan) {
+                (void)disable_farf(dir, WATCHED, &identity);
+                if (unlink_owned(dir, WATCHED, &identity)) result = -1;
+            }
         }
     }
     return result;
 }
 
 static int daemon_pid(void) {
-    static const char expected[] = "/vendor/bin/audioadsprpcd\0audiopd\0adsp";
+    /* One UI 9 (Z Flip5) drops the trailing "adsp" argument: "/vendor/bin/audioadsprpcd\0audiopd\0". */
+    static const char program[] = "/vendor/bin/audioadsprpcd";
+    static const char argument[] = "audiopd";
     DIR *proc = opendir("/proc");
     if (!proc) return -1;
     int found = -1;
@@ -391,7 +426,9 @@ static int daemon_pid(void) {
         if (fd < 0) continue;
         ssize_t size = read_all(fd, command, sizeof(command));
         close(fd);
-        if (size == (ssize_t)sizeof(expected) && !memcmp(command, expected, sizeof(expected))) {
+        if (size >= (ssize_t)(sizeof(program) + sizeof(argument)) &&
+            !memcmp(command, program, sizeof(program)) &&
+            !memcmp(command + sizeof(program), argument, sizeof(argument))) {
             if (found != -1) { found = -1; break; }
             found = (int)pid;
         }
@@ -451,6 +488,7 @@ static int watchdog(int dir, int daemon, const char *stage, const struct stat *i
             (void)poll_deadline(&parent, 1.0, 0);
         }
         if (status >= 0) {
+            (void)disable_farf(dir, WATCHED, identity);
             unlink_owned(dir, WATCHED, identity);
             unlink_owned(dir, stage, identity);
         }
@@ -700,6 +738,7 @@ cleanup:
     if (mapping != MAP_FAILED) munmap((void *)mapping, RING_SIZE);
     free(copy);
     if (fd >= 0) close(fd);
+    (void)disable_farf(dir, WATCHED, &identity);
     int u_watched = unlink_owned(dir, WATCHED, &identity);
     int u_stage = unlink_owned(dir, stage, &identity);
     if (u_watched || u_stage) {

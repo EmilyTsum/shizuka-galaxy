@@ -342,8 +342,9 @@ class LinkObserver(
             return false
         }
         if (watches(pid, inode)) return true
-        if (StreamRestart.phoneState() != 0) {
-            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart during call")
+        if (shouldDeferDaemonRestart(streaming, StreamRestart.phoneState())) {
+            val reason = if (streaming) "during playback" else "during call"
+            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart $reason")
             return false
         }
         log("link: audioadsprpcd ($pid) does not watch $FARF_DIR (started before /data); restarting it")
@@ -364,8 +365,9 @@ class LinkObserver(
             if (pid < 2) continue
             val raw = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: continue
             val args = raw.toString(Charsets.UTF_8).split('\u0000')
-            if (args.size >= 3 &&
-                args[0] == "/vendor/bin/audioadsprpcd" && args[1] == "audiopd" && args[2] == "adsp"
+            // One UI 9 (Z Flip5) drops the trailing "adsp" argument.
+            if (args.size >= 2 &&
+                args[0] == "/vendor/bin/audioadsprpcd" && args[1] == "audiopd"
             ) {
                 if (found != null) return null // ambiguous: let dsplog report it
                 found = pid
@@ -460,7 +462,7 @@ class LinkObserver(
 
     private fun isDaemonSpinning(pid: Int): Boolean {
         val before = readThreadStats(pid)
-        if (!hasRunningThread(before)) return false
+        if (before.isEmpty()) return false
         Thread.sleep(SPIN_SAMPLE_MS)
         val after = readThreadStats(pid)
         val clkTck = runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrDefault(100L).takeIf { it > 0L } ?: 100L
@@ -511,10 +513,11 @@ class LinkObserver(
             val end = statText.lastIndexOf(") ")
             if (end < 0) return null
             val fields = statText.substring(end + 2).trim().split(' ')
-            if (fields.size <= 11) return null
+            if (fields.size <= 12) return null
             val state = fields[0].firstOrNull() ?: return null
             val utime = fields[11].toLongOrNull() ?: return null
-            return ThreadStat(state, utime)
+            val stime = fields[12].toLongOrNull() ?: 0L
+            return ThreadStat(state, utime + stime)
         }
 
         internal fun hasRunningThread(stats: Map<Int, ThreadStat>): Boolean =
