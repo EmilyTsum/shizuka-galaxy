@@ -163,6 +163,10 @@ class Elf64(val raw: ByteArray) {
         const val STT_FUNC = 2
         const val ET_DYN = 3
 
+        /** Page size the image's segments are aligned for: the largest PT_LOAD p_align, clamped to 4–16 KB. */
+        fun loadPage(phdrs: List<Phdr>): Long =
+            phdrs.filter { it.type == PT_LOAD }.maxOfOrNull { it.align }?.coerceIn(0x1000L, 0x4000L) ?: 0x1000L
+
         /** Parses [raw] and validates all PT_LOAD segments (no W+X, in-file bounds, non-overlapping). */
         fun validateLoads(raw: ByteArray, page: Long = 0x1000L): Elf64 {
             val elf = Elf64(raw)

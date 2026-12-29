@@ -414,8 +414,8 @@
           {
             "name": "patch dispatch-private-adaptive-to-converter+0",
             "function": "_ZN9bluetooth5audio8seh_aidl4a2dp11setup_codecERKNS0_4a2dp24ahal_codec_configurationE",
-            "va": "0x856448",
-            "hex": "7956d90194007c02140000107100111f54000f81d10383a0aa1303e1940075893607f0e0"
+            "va": "0x85644c",
+            "hex": "94007c02140000107100111f54000f81d10383a0aa1303e1940075893607f0e0"
           },
           {
             "name": "dispatch offload site, dispatch offload resume, patch dispatch-private-adaptive-offload-builder+0, dispatch offload match",
