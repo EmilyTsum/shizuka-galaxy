@@ -61,17 +61,12 @@ jobs:
             echo "SHIZUKA_KEYSTORE_PASSWORD=$SHIZUKA_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "SHIZUKA_KEY_ALIAS=$SHIZUKA_KEY_ALIAS" >> "$GITHUB_ENV"
             echo "SHIZUKA_KEY_PASSWORD=$SHIZUKA_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+            if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+              echo "::error::SHIZUKA_KEYSTORE_BASE64 is not set; refusing to sign a release build with an ephemeral debug key"
+              exit 1
+            fi
           fi
-
-      - name: Cache debug keystore fallback
-        if: steps.signing.outputs.has_release_key != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v1
 
       - name: Run unit tests
         run: ./gradlew :app:testReleaseUnitTest
