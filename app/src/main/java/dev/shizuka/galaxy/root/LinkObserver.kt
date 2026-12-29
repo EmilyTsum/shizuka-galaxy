@@ -342,9 +342,8 @@ class LinkObserver(
             return false
         }
         if (watches(pid, inode)) return true
-        if (shouldDeferDaemonRestart(streaming, StreamRestart.phoneState())) {
-            val reason = if (streaming) "during playback" else "during call"
-            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart $reason")
+        if (shouldDeferEnsureWatched(StreamRestart.phoneState())) {
+            log("link: audioadsprpcd ($pid) does not watch $FARF_DIR; skipping restart during call")
             return false
         }
         log("link: audioadsprpcd ($pid) does not watch $FARF_DIR (started before /data); restarting it")
@@ -549,6 +548,13 @@ class LinkObserver(
 
         internal fun shouldDeferDaemonRestart(streaming: Boolean, phoneState: Int): Boolean =
             streaming || phoneState != 0
+
+        /**
+         * ensureWatched() runs on the dsplog start path (which only executes while streaming == true),
+         * so it must not defer on streaming or devices whose audioadsprpcd boots before /data (e.g. Fold8)
+         * can never establish the FARF directory watch.
+         */
+        internal fun shouldDeferEnsureWatched(phoneState: Int): Boolean = phoneState != 0
 
         internal fun formatQleaModeTag(state: String?, qhsLevel: Int?, lossless: Boolean?): String? {
             val st = state ?: return null

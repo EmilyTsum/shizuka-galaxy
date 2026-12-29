@@ -152,4 +152,11 @@ class LinkObserverTest {
         assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = true, phoneState = 0))
         assertTrue(LinkObserver.shouldDeferDaemonRestart(streaming = true, phoneState = 1))
     }
+
+    @Test
+    fun ensureWatchedDeferredOnlyInCall() {
+        assertFalse(LinkObserver.shouldDeferEnsureWatched(phoneState = 0))
+        assertTrue(LinkObserver.shouldDeferEnsureWatched(phoneState = 1))
+        assertTrue(LinkObserver.shouldDeferEnsureWatched(phoneState = 2))
+    }
 }

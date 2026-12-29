@@ -11,8 +11,8 @@ android {
         applicationId = "dev.shizuka.galaxy"
         minSdk = 29
         targetSdk = 35
-        versionCode = 120
-        versionName = "1.1.10"
+        versionCode = 121
+        versionName = "1.1.11"
     }
 
     signingConfigs {
