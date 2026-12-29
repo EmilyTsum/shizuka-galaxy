@@ -39,16 +39,45 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
     private val halService = profile.audioHalService
     override val watches = listOf(ServiceWatch(halService), BluetoothWatch)
 
-    private val aptxFile = File(moduleDir, "native/aptx.json")
-    private val aptx: AptxProfile? = runCatching { AptxProfile.parse(aptxFile.readText()) }.getOrNull()
-    private val propsFile = File(Paths.STATE_DIR, "aptx-properties.json")
-
-    private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
     @Volatile private var cachedHal: BtAudioHal.ProbeResult? = null
 
     private fun detectedHal(): BtAudioHal.ProbeResult {
         cachedHal?.takeIf { it.kind != BtAudioHal.Kind.UNKNOWN }?.let { return it }
         return BtAudioHal.detect().also { cachedHal = it }
+    }
+
+    private val aptxBundle: AptxBundle by lazy {
+        resolveAptxBundle(
+            moduleDir = moduleDir,
+            profile = profile,
+            detectedHal = detectedHal().kind,
+            jniShaProvider = ::currentJniSha,
+            halShaProvider = ::currentHalSha,
+        )
+    }
+    private val aptxFile: File get() = aptxBundle.file
+    private val aptx: AptxProfile? by lazy { runCatching { AptxProfile.parse(aptxFile.readText()) }.getOrNull() }
+    private val propsFile = File(Paths.STATE_DIR, "aptx-properties.json")
+
+    private val jniTarget get() = aptx?.targets?.firstOrNull { it.key == "jni" }
+
+    private fun currentJniSha(): String? =
+        listOf(
+            "/apex/com.android.bt/lib64/libbluetooth_jni.so",
+            "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
+        ).firstNotNullOfOrNull { p ->
+            val f = Sys.initView(p)
+            if (f.isFile) runCatching { Sys.sha256(f) }.getOrNull() else null
+        }
+
+    private fun currentHalSha(kind: BtAudioHal.Kind): String? {
+        val path = when (kind) {
+            BtAudioHal.Kind.SEH -> BtAudioHal.SEH_LIB
+            BtAudioHal.Kind.AOSP -> BtAudioHal.AOSP_LIB
+            else -> return null
+        }
+        val f = Sys.initView(path)
+        return if (f.isFile) runCatching { Sys.sha256(f) }.getOrNull() else null
     }
 
     private fun halCompatibilityError(a: AptxProfile): String? {
@@ -73,7 +102,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
 
     private val jniPath: String? get() = jniTarget?.let(::pathOf)
 
-    private fun payloadOf(t: AppendTarget) = File(moduleDir, "native/${t.payload}").readBytes()
+    private fun payloadOf(t: AppendTarget) = File(aptxBundle.dir, t.payload).readBytes()
 
     /**
      * The stock SHA-256 of a target and, when it is not the profiled build, whether
@@ -168,7 +197,7 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
         val a = aptx ?: return if (aptxFile.isFile) "native/aptx.json is unreadable" else "no aptX patch for this device"
         halCompatibilityError(a)?.let { return it }
         for (t in a.targets) {
-            if (!File(moduleDir, "native/${t.payload}").isFile) return "native/${t.payload} is missing from the module"
+            if (!File(aptxBundle.dir, t.payload).isFile) return "${t.payload} is missing from the module (${aptxBundle.id ?: "native"})"
         }
         if (!profile.file(moduleDir, a.apk.edits).isFile) return "${a.apk.edits} is missing from the module"
         for (t in a.targets) {
@@ -325,5 +354,107 @@ class AptxFeature(private val moduleDir: File, private val profile: DeviceProfil
             }
         }
         propsFile.delete()
+    }
+
+    companion object {
+        /** Resolved aptX payload bundle (`native/aptx/<id>/` or legacy `native/`). */
+        data class AptxBundle(val id: String?, val dir: File, val file: File)
+
+        private data class Candidate(
+            val id: String,
+            val dir: File,
+            val file: File,
+            val profile: AptxProfile,
+            val halKind: BtAudioHal.Kind,
+        )
+
+        private fun isHalCompatible(bundleHal: BtAudioHal.Kind, detectedHal: BtAudioHal.Kind): Boolean = when (detectedHal) {
+            BtAudioHal.Kind.SEH -> bundleHal != BtAudioHal.Kind.AOSP
+            BtAudioHal.Kind.AOSP -> bundleHal != BtAudioHal.Kind.SEH
+            BtAudioHal.Kind.UNKNOWN -> true
+            BtAudioHal.Kind.BOTH -> false
+        }
+
+        /**
+         * Selects the aptX payload bundle directory inside [moduleDir] for [profile] and [detectedHal].
+         *
+         * 1. Exact `native/aptx/<profile.id>/aptx.json` if bundled.
+         * 2. Explicit non-generic fallback `native/aptx/<profile.fallbackId>/aptx.json` when HAL-compatible.
+         * 3. For `samsung-qcom-generic`, picks among HAL-compatible bundled profiles under `native/aptx/`:
+         *    - highest stock SHA-256 match score (`jni` + `hal` > `jni` > `hal`), breaking ties with
+         *      [DeviceProfile.fallbackId] then lexicographical order;
+         *    - otherwise [DeviceProfile.fallbackId] if HAL-compatible, else first HAL-compatible bundle.
+         * 4. Legacy single-profile layout at `native/aptx.json`.
+         */
+        internal fun resolveAptxBundle(
+            moduleDir: File,
+            profile: DeviceProfile?,
+            detectedHal: BtAudioHal.Kind,
+            jniShaProvider: () -> String? = { null },
+            halShaProvider: (BtAudioHal.Kind) -> String? = { null },
+        ): AptxBundle {
+            val bundlesRoot = File(moduleDir, "native/aptx")
+            if (profile != null) {
+                val ownDir = File(bundlesRoot, profile.id)
+                val ownFile = File(ownDir, "aptx.json")
+                if (ownFile.isFile) return AptxBundle(profile.id, ownDir, ownFile)
+            }
+
+            val candidates = bundlesRoot.listFiles()
+                ?.filter { it.isDirectory }
+                ?.sortedBy { it.name }
+                ?.mapNotNull { dir ->
+                    val f = File(dir, "aptx.json")
+                    if (!f.isFile) return@mapNotNull null
+                    val parsed = runCatching { AptxProfile.parse(f.readText()) }.getOrNull() ?: return@mapNotNull null
+                    val halKind = BtAudioHal.kindOfProfile(parsed.halKind, parsed.targets.firstOrNull { it.key == "hal" }?.path)
+                    Candidate(dir.name, dir, f, parsed, halKind)
+                }
+                .orEmpty()
+
+            val fallback = profile?.fallbackId?.let { fb -> candidates.firstOrNull { it.id == fb } }
+            val legacyDir = File(moduleDir, "native")
+            val legacy = AptxBundle(null, legacyDir, File(legacyDir, "aptx.json"))
+
+            if (candidates.isEmpty()) return legacy
+
+            if (profile != null && profile.id != "samsung-qcom-generic" && fallback != null && isHalCompatible(fallback.halKind, detectedHal)) {
+                return AptxBundle(fallback.id, fallback.dir, fallback.file)
+            }
+
+            if (detectedHal == BtAudioHal.Kind.BOTH) {
+                return fallback?.let { AptxBundle(it.id, it.dir, it.file) } ?: legacy
+            }
+
+            val compatible = candidates.filter { isHalCompatible(it.halKind, detectedHal) }
+            if (compatible.isEmpty()) {
+                return fallback?.let { AptxBundle(it.id, it.dir, it.file) } ?: legacy
+            }
+
+            val jniSha = jniShaProvider()
+            val halShaCache = HashMap<BtAudioHal.Kind, String?>()
+            fun halSha(k: BtAudioHal.Kind): String? = halShaCache.getOrPut(k) { halShaProvider(k) }
+
+            val bestMatched = compatible
+                .map { c ->
+                    val jniMatch = jniSha != null && c.profile.targets.any { it.key == "jni" && it.stockSha256 == jniSha }
+                    val hSha = halSha(c.halKind)
+                    val halMatch = hSha != null && c.profile.targets.any { it.key == "hal" && it.stockSha256 == hSha }
+                    val score = (if (jniMatch) 2 else 0) + (if (halMatch) 1 else 0)
+                    c to score
+                }
+                .filter { it.second > 0 }
+                .sortedWith(
+                    compareByDescending<Pair<Candidate, Int>> { it.second }
+                        .thenByDescending { it.first.id == profile?.fallbackId }
+                        .thenBy { it.first.id },
+                )
+                .firstOrNull()
+                ?.first
+            if (bestMatched != null) return AptxBundle(bestMatched.id, bestMatched.dir, bestMatched.file)
+
+            val preferred = compatible.firstOrNull { it.id == profile?.fallbackId } ?: compatible.first()
+            return AptxBundle(preferred.id, preferred.dir, preferred.file)
+        }
     }
 }

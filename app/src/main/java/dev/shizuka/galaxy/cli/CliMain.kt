@@ -834,8 +834,23 @@ developer:
         })
 
         // 7. aptX targets (profiled edits, or moved by AptxPort)
-        val aptxJson = File(moduleDir, "native/aptx.json").takeIf { it.isFile }
+        val aptxBundle = dev.shizuka.galaxy.root.AptxFeature.resolveAptxBundle(
+            moduleDir = moduleDir,
+            profile = profile,
+            detectedHal = btHal.kind,
+            jniShaProvider = { jniPath?.let { p -> Sys.initView(p).takeIf { it.isFile }?.let(Sys::sha256) } },
+            halShaProvider = { k ->
+                val p = when (k) {
+                    dev.shizuka.galaxy.root.BtAudioHal.Kind.SEH -> dev.shizuka.galaxy.root.BtAudioHal.SEH_LIB
+                    dev.shizuka.galaxy.root.BtAudioHal.Kind.AOSP -> dev.shizuka.galaxy.root.BtAudioHal.AOSP_LIB
+                    else -> null
+                }
+                p?.let { Sys.initView(it).takeIf { f -> f.isFile }?.let(Sys::sha256) }
+            },
+        )
+        val aptxJson = aptxBundle.file.takeIf { it.isFile }
         val aptx = aptxJson?.let { runCatching { AptxProfile.parse(it.readText()) }.getOrNull() }
+        println("aptx bundle  : ${aptxBundle.id ?: "legacy (native/aptx.json)"}")
         if (aptx == null) println("aptx         : " + if (aptxJson == null) "no aptx.json in the module" else "aptx.json is unreadable")
         for (t in aptx?.targets.orEmpty()) {
             val meta = aptx!!.metadataVa
@@ -847,11 +862,15 @@ developer:
                     btHal.kind == dev.shizuka.galaxy.root.BtAudioHal.Kind.AOSP &&
                     dev.shizuka.galaxy.root.BtAudioHal.kindOfProfile(aptx.halKind, t.path) == dev.shizuka.galaxy.root.BtAudioHal.Kind.SEH ->
                     "unsupported (device uses AOSP HAL; module payload targets Samsung SEH)"
+                t.key == "hal" &&
+                    btHal.kind == dev.shizuka.galaxy.root.BtAudioHal.Kind.SEH &&
+                    dev.shizuka.galaxy.root.BtAudioHal.kindOfProfile(aptx.halKind, t.path) == dev.shizuka.galaxy.root.BtAudioHal.Kind.AOSP ->
+                    "unsupported (device uses Samsung SEH HAL; module payload targets AOSP HAL)"
                 !Sys.initView(path).isFile -> "$path not found"
                 Sys.mountedInInit(path) -> "$path is mounted (aptX applied); turn it off to probe"
                 else -> runCatching {
                     val bytes = Sys.initView(path).readBytes()
-                    val payload = File(moduleDir, "native/${t.payload}").readBytes()
+                    val payload = File(aptxBundle.dir, t.payload).readBytes()
                     val t0 = System.nanoTime()
                     val out = AptxPort.patch(bytes, payload, t, meta)
                     val ms = (System.nanoTime() - t0) / 1_000_000

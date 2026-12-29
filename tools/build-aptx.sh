@@ -28,9 +28,24 @@ case "${1:-build}" in
     run -v "$STOCK:/stock:ro" "$IMAGE" python3 tools/aptx/build.py extract "profiles/$PROFILE/aptx.json" /stock
     ;;
   build)
-    [ "$#" -le 1 ] || { echo "usage: $0 [build | extract STOCK_DIR]" >&2; exit 2; }
+    [ "$#" -le 1 ] || { echo "usage: $0 [build | build-all | extract STOCK_DIR]" >&2; exit 2; }
     mkdir -p "$ROOT/build/native"
     run "$IMAGE" python3 tools/aptx/build.py build "profiles/$PROFILE/aptx.json" build/native
     ;;
-  *) echo "usage: $0 [build | extract STOCK_DIR]" >&2; exit 2 ;;
+  build-all)
+    [ "$#" -eq 1 ] || { echo "usage: $0 build-all" >&2; exit 2; }
+    rm -rf "$ROOT/build/native/aptx"
+    mkdir -p "$ROOT/build/native/aptx"
+    run "$IMAGE" sh -eu -c '
+      for f in profiles/*/aptx.json; do
+        id=$(basename "$(dirname "$f")")
+        mkdir -p "build/native/aptx/$id"
+        python3 tools/aptx/build.py build "$f" "build/native/aptx/$id"
+      done
+    '
+    # Keep default profile at build/native/aptx.json for legacy paths and host unit tests.
+    rm -f "$ROOT/build/native/aptx.json" "$ROOT/build/native"/aptx-*.elf
+    cp "$ROOT/build/native/aptx/$PROFILE/aptx.json" "$ROOT/build/native/aptx/$PROFILE"/aptx-*.elf "$ROOT/build/native/"
+    ;;
+  *) echo "usage: $0 [build | build-all | extract STOCK_DIR]" >&2; exit 2 ;;
 esac

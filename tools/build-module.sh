@@ -8,10 +8,10 @@ cd "$ROOT"
 
 . tools/lib.sh
 
-rm -f build/native/aptx-*.elf
+rm -rf build/native/aptx build/native/aptx.json build/native/aptx-*.elf
 ./gradlew --quiet :app:assembleRelease
 tools/build-native.sh >/dev/null
-tools/build-aptx.sh >/dev/null
+tools/build-aptx.sh build-all >/dev/null
 # The LE Audio hooks ship inside profiles/*/qlea.json; check they still match
 # their sources (nothing from this goes into the ZIP).
 tools/build-qlea.sh >/dev/null
@@ -32,6 +32,12 @@ cp build/native/qlock.elf "$STAGE/native/qlock.elf"
 cp build/native/dsplog "$STAGE/native/dsplog"
 cp build/native/agmlock "$STAGE/native/agmlock"
 cp build/native/aptx.json build/native/aptx-*.elf "$STAGE/native/"
+for d in build/native/aptx/*; do
+  [ -d "$d" ] || continue
+  id=$(basename "$d")
+  mkdir -p "$STAGE/native/aptx/$id"
+  cp "$d/aptx.json" "$d"/aptx-*.elf "$STAGE/native/aptx/$id/"
+done
 cp -R profiles "$STAGE/profiles"
 rm -f "$STAGE/profiles/README.md"
 # Which commit (and when) this ZIP came from, so `shizuka status` and the
