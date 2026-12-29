@@ -20,8 +20,10 @@ internal object FeatureLabels {
     fun title(context: Context, key: String): String =
         ALL.firstOrNull { it.key == key }?.let { context.getString(it.title) } ?: key
 
-    private val KEY = Regex("\\b(${ALL.joinToString("|") { it.key }})\\b")
+    private val KEY = Regex("(?<![\\w/])(${ALL.joinToString("|") { it.key }})(?![\\w/])")
 
     /** The helper's English message with feature keys ("controller_fw") replaced by their names. */
-    fun humanize(context: Context, text: String): String = text.replace(KEY) { title(context, it.value) }
+    fun humanize(context: Context, text: String): String = humanize(text) { title(context, it) }
+
+    internal fun humanize(text: String, title: (String) -> String): String = text.replace(KEY) { title(it.value) }
 }
