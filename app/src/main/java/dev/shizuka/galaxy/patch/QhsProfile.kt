@@ -24,6 +24,8 @@ data class QhsProfile(
     val disabledHex: String,
     /** Ganges does not report QHS in its vendor feature bytes; skip the feature-bit readback there. */
     val controllerReadback: Boolean = true,
+    /** Discover firmware and board NVMs via [QualcommBtSoc] even when the SoC matches [socValue]. */
+    val discover: Boolean = false,
 ) {
     data class Edit(val offset: Int, val before: Byte, val after: Byte)
 
@@ -97,6 +99,7 @@ data class QhsProfile(
                     enabledHex = cf?.getString("enabled_hex").orEmpty(),
                     disabledHex = cf?.getString("disabled_hex").orEmpty(),
                     controllerReadback = readback,
+                    discover = j.optBoolean("discover", false),
                 )
             } catch (e: PatchException) {
                 throw e

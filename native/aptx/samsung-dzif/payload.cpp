@@ -34,6 +34,9 @@ extern "C" void *memset(void *d, int c, size_t n) {
         a[i] = (uint8_t)c;
     return d;
 }
+#ifndef S25_LOSSLESS_STABLE_BOUNDS
+#define S25_LOSSLESS_STABLE_BOUNDS 1
+#endif
 static uintptr_t base() { return reinterpret_cast<uintptr_t>(&s25_anchor) - 0x2000000; }
 static s25::State state;
 static uint8_t state_lock;
@@ -392,10 +395,13 @@ extern "C" bool s25_to_hal(uint8_t *out, void *codec) {
     // Lossless HQ bounds request, not measured buffering. R2.1 packing doubles
     // the max field, but the inspected DSP INIT ignores maxHQ; min60 is below
     // its observed TTP candidate and does not establish added playout delay.
+    // Some profiles (e.g. Z Flip5 SCG23) keep the balanced bounds above for Lossless.
+#if S25_LOSSLESS_STABLE_BOUNDS
     if (s25::flags_mode(flags) == s25::kModeLossless) {
         a->buffering[2] = 60;
         a->buffering[3] = 100;
     }
+#endif
     a->fade_ms = 255;
     a->stream = {stream, stream + S25_LATENCY_TAGGED_BYTES, stream + S25_LATENCY_TAGGED_BYTES};
     *(uint32_t *)(out + 0x58) = 4;
@@ -537,10 +543,16 @@ extern "C" bool s25_validate(const uint8_t *session, const uint8_t *cfg) {
     return tramp_validate(session, cfg);
 }
 #ifndef S25_AOSP_HAL
+#ifndef S25_HAL_CONFIG_TAG_OFFSET
+#define S25_HAL_CONFIG_TAG_OFFSET 0x68
+#endif
+#ifndef S25_HAL_CONFIG_TAG_VALUE
+#define S25_HAL_CONFIG_TAG_VALUE 1
+#endif
 extern "C" void s25_report_config(void *session, const uint8_t *cfg) {
     // START validates before its first copy; UPDATE bypasses validation and instead
     // reaches this entry before both its session copy and its PAL-facing callback.
-    if (cfg && *(const uint32_t *)(cfg + 0x68) == 1)
+    if (cfg && *(const uint32_t *)(cfg + S25_HAL_CONFIG_TAG_OFFSET) == S25_HAL_CONFIG_TAG_VALUE)
         s25::latency_validate_and_capture(session ? ((uint8_t *)session)[0x28] : 0,
                                         const_cast<uint8_t *>(cfg));
     else

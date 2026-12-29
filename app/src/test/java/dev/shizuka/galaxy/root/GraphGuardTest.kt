@@ -155,4 +155,17 @@ class GraphGuardTest {
         assertEquals(GraphGuard.Action.NONE, g.step(3000, null, QualityLockController.Decision(null, 0, 0), 100, null))
         assertEquals(GraphGuard.Check.NONE, g.lastCheck)
     }
+
+    @Test
+    fun notifyOpenAllowsLiveUpdateFromLevelZeroWithoutAffectingDefault() {
+        val d5 = QualityLockController.Decision(LockMode.HQ96, 5, 3)
+        val hZero = hook(armed = true, ok = true, level = 0, rate = 3)
+        val defaultGuard = GraphGuard(profile, stableMs = 1000, notifyOpen = false)
+        assertEquals(GraphGuard.Action.NONE, defaultGuard.step(0, hq96, d5, 100, hZero))
+        assertEquals(GraphGuard.Action.RESTART, defaultGuard.step(2000, hq96, d5, 100, hZero))
+
+        val notifyGuard = GraphGuard(profile, stableMs = 1000, notifyOpen = true)
+        assertEquals(GraphGuard.Action.NONE, notifyGuard.step(0, hq96, d5, 100, hZero))
+        assertEquals(GraphGuard.Action.LIVE_UPDATE, notifyGuard.step(2000, hq96, d5, 100, hZero))
+    }
 }

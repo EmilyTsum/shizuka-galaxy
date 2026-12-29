@@ -148,6 +148,8 @@
     <!-- アプリ -->
     <string name="status_notify_title">再生中に通知で表示</string>
     <string name="status_notify_summary">再生中のみ、コーデック・レベル・ビットレート・RSSI をサイレント通知で表示します</string>
+    <string name="auto_lossless_title">aptX Lossless へ自動切替</string>
+    <string name="auto_lossless_summary">接続したイヤホンが aptX Lossless に対応していれば、44.1 kHz / 16 bit に一度だけ自動で切り替えます。再起動後は先に「適用」を押してください。</string>
     <string name="status_notify_disabled">先にシステム設定で Shizuka の通知を許可してください</string>
     <string name="now_helper">モジュール</string>
     <string name="helper_running">%1$s・ヘルパー実行中</string>
@@ -230,7 +232,8 @@
     <string name="le_qhs4_lock_96k">QHS 4・1,390 kbps</string>
     <string name="le_qhs3_lock_96k">QHS 3・1,030 kbps</string>
     <string name="le_latency_title">伝送遅延</string>
-    <string name="le_latency_normal">標準・約 104 ms（FT 7・最高安定）</string>
+    <string name="le_latency_high">高安定・約 119 ms（FT 8・最高安定）</string>
+    <string name="le_latency_normal">標準・約 104 ms（FT 7・高安定）</string>
     <string name="le_latency_balanced">バランス・約 74 ms（FT 5・純正標準）</string>
     <string name="le_latency_low">低遅延・約 29 ms（FT 2・QHS 5 ゼロロス）</string>
     <string name="le_latency_ultra">超低遅延・約 14 ms（FT 1・物理限界）</string>

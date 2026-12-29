@@ -21,6 +21,7 @@ class GraphGuard(
     private val profile: DeviceProfile,
     private val stableMs: Long = 3000,
     private val maxAttempts: Int = 2,
+    private val notifyOpen: Boolean = false,
 ) {
     enum class Check { NONE, OK, STALE, INIT_FAILED, WRONG }
     enum class Action { NONE, LIVE_UPDATE, RESTART, GIVE_UP }
@@ -93,7 +94,8 @@ class GraphGuard(
         }
         // Changing between locked levels 1..5 on an already-armed graph does not
         // need to reopen the graph: the IMCL feedback link is already stripped.
-        if (decision.level in 1..5 && hook.initArmed && hook.initOk && currentLevel in 1..5) {
+        val minLiveLevel = if (notifyOpen) 0 else 1
+        if (decision.level in 1..5 && hook.initArmed && hook.initOk && currentLevel in minLiveLevel..5) {
             return if (codec.playing) Action.LIVE_UPDATE else Action.NONE
         }
         // Never suspend A2DP while idle; wait until playback resumes (which changes [j]).

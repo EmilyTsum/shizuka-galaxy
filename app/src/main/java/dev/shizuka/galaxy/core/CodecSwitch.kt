@@ -119,6 +119,14 @@ class CodecSwitch(private val profile: DeviceProfile) {
     }
 
     companion object {
+        /** Lossless target for [codec] when its earbud offers it and it is not already playing Lossless. */
+        fun autoLosslessTarget(codec: ActiveCodec, losslessType: Int): Target? {
+            if (codec.type == losslessType) return null
+            val lossless = codec.choices.firstOrNull { it.family == "lossless" } ?: return null
+            if (44100 !in lossless.rates || 16 !in lossless.bits) return null
+            return Target("lossless", "hq", 44100, 16)
+        }
+
         const val TIMEOUT_MS = 15_000L
         const val SETTLE_MS = 5_000L
         const val ADAPTIVE_LL = 8192L

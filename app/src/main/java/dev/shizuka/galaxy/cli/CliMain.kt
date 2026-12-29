@@ -65,6 +65,8 @@ commands:
   codec      show the codec and what the earbuds offer
   codec adaptive hq|ll <rate> <bits> | codec lossless hq 44100 16
              ask Android to use that codec and format for the active device
+  codec auto on|off
+             switch a connected earbud that offers aptX Lossless to it automatically
   lock       show quality lock settings
   lock <address|active> <hq96|hq48|lossless> <0-5>
              set the lock level for one earbud and mode (0 = off)
@@ -435,9 +437,13 @@ developer:
                 val c = choices.optJSONObject(i) ?: continue
                 println("  ${c.optStringOrNull("family") ?: "?"}: ${c.optJSONArray("sample_rates_hz")} Hz, ${c.optJSONArray("bits_per_sample")} bit")
             }
+            println("auto lossless: ${if (helperStatus()?.optBoolean("auto_lossless") == true) "on" else "off"}")
             return 0
         }
-        val usage = "usage: shizuka codec adaptive hq|ll <rate> <bits> | shizuka codec lossless hq 44100 16"
+        if (args.size == 2 && args[0] == "auto" && (args[1] == "on" || args[1] == "off")) {
+            return request(JSONObject().put("op", "codec_auto").put("enabled", args[1] == "on"), json)
+        }
+        val usage = "usage: shizuka codec adaptive hq|ll <rate> <bits> | shizuka codec lossless hq 44100 16 | shizuka codec auto on|off"
         if (args.size != 4) { System.err.println(usage); return 64 }
         val (family, mode) = args[0] to args[1]
         val rate = args[2].toIntOrNull()

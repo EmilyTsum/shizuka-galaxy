@@ -73,6 +73,7 @@ internal object StatusHub {
         const val APPLY = "apply"
         const val NOTIFY = "notify"
         const val CODEC = "codec"
+        const val CODEC_AUTO = "codec-auto"
         const val LE_PRIORITY = "le-priority"
         const val LE_QUALITY = "le-quality"
         const val LE_LATENCY = "le-latency"

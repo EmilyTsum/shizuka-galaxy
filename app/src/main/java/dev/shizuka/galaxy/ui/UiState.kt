@@ -229,6 +229,7 @@ internal object LinkTelemetry {
             2 -> 29
             5 -> 74
             7 -> 104
+            8 -> 119
             else -> latency?.nominalMs
         }
         latency != null -> latency.nominalMs

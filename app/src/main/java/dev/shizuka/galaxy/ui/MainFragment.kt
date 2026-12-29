@@ -37,9 +37,12 @@ internal class MainFragment : ShizukaFragment() {
     private lateinit var settingsCategory: PreferenceCategory
     private lateinit var featuresRow: Preference
     private lateinit var notifySwitch: SwitchPreferenceCompat
+    private lateinit var autoLosslessSwitch: SwitchPreferenceCompat
     private lateinit var moduleRow: Preference
     private var pendingNotify: Boolean? = null
     private var pendingNotifyUntil = 0L
+    private var pendingAutoLossless: Boolean? = null
+    private var pendingAutoLosslessUntil = 0L
 
     override fun build() {
         text = StatusText(requireContext())
@@ -68,6 +71,14 @@ internal class MainFragment : ShizukaFragment() {
             setOnPreferenceChangeListener { _, value -> setStatusNotification(value as Boolean); false }
             settingsCategory.addPreference(this)
         }
+        autoLosslessSwitch = SwitchPreferenceCompat(preferenceManager.context).apply {
+            setTitle(R.string.auto_lossless_title)
+            setSummary(R.string.auto_lossless_summary)
+            isPersistent = false
+            isEnabled = false
+            setOnPreferenceChangeListener { _, value -> setAutoLossless(value as Boolean); false }
+            settingsCategory.addPreference(this)
+        }
 
         moduleRow = link(category(R.string.section_about), R.string.now_helper, Screen.DIAGNOSTICS)
     }
@@ -78,6 +89,7 @@ internal class MainFragment : ShizukaFragment() {
         statusCategory.isVisible = false
         featuresRow.isEnabled = false
         notifySwitch.isEnabled = false
+        autoLosslessSwitch.isEnabled = false
         moduleRow.summary = getString(R.string.status_no_root_short)
     }
 
@@ -156,6 +168,13 @@ internal class MainFragment : ShizukaFragment() {
             pendingNotify = null
         }
         if (!notifyBusy) notifySwitch.isChecked = pendingNotify ?: actualNotify
+        val autoBusy = Busy.CODEC_AUTO in busy
+        autoLosslessSwitch.isEnabled = n.running && !autoBusy
+        val actualAuto = n.h?.optBoolean("auto_lossless") == true
+        if (pendingAutoLossless != null && (actualAuto == pendingAutoLossless || (!autoBusy && nowMs >= pendingAutoLosslessUntil))) {
+            pendingAutoLossless = null
+        }
+        if (!autoBusy) autoLosslessSwitch.isChecked = pendingAutoLossless ?: actualAuto
     }
 
     /** How many features are on, and any that wait on the user. */
@@ -189,6 +208,16 @@ internal class MainFragment : ShizukaFragment() {
         pendingNotifyUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
         notifySwitch.isChecked = enabled
         StatusHub.request(Busy.NOTIFY, "notify", if (enabled) "on" else "off", onError = { pendingNotify = null }) {
+            StatusHub.refresh()
+            null
+        }
+    }
+
+    private fun setAutoLossless(enabled: Boolean) {
+        pendingAutoLossless = enabled
+        pendingAutoLosslessUntil = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
+        autoLosslessSwitch.isChecked = enabled
+        StatusHub.request(Busy.CODEC_AUTO, "codec", "auto", if (enabled) "on" else "off", onError = { pendingAutoLossless = null }) {
             StatusHub.refresh()
             null
         }

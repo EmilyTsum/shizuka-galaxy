@@ -284,6 +284,7 @@ internal class QualityFragment : ShizukaFragment() {
         leLatency.isEnabled = enabled
         leLatency.offer(
             listOf(
+                QleaLatency.HIGH.key to getString(R.string.le_latency_high),
                 QleaLatency.NORMAL.key to getString(R.string.le_latency_normal),
                 QleaLatency.BALANCED.key to getString(R.string.le_latency_balanced),
                 QleaLatency.LOW.key to getString(R.string.le_latency_low),

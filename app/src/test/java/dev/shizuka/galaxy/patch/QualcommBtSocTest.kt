@@ -13,6 +13,8 @@ class QualcommBtSocTest {
         assertEquals(QualcommBtSoc.HAMILTON, QualcommBtSoc.parse(" hamilton "))
         assertEquals(QualcommBtSoc.HASTINGS, QualcommBtSoc.parse("HASTINGS"))
         assertEquals(QualcommBtSoc.MOSELLE, QualcommBtSoc.parse("moselle"))
+        assertEquals(QualcommBtSoc.KIWI, QualcommBtSoc.parse("kiwi"))
+        assertEquals(QualcommBtSoc.EVROS, QualcommBtSoc.parse("evros"))
         assertNull(QualcommBtSoc.parse("unknown"))
         assertNull(QualcommBtSoc.parse(""))
         assertNull(QualcommBtSoc.parse(null))
@@ -24,20 +26,23 @@ class QualcommBtSocTest {
         try {
             listOf(
                 "htbtfw20.tlv",
+                "hpbtfw21.tlv",
                 "htnv20.b01",
                 "htnv20.b02",
                 "htnv20.bin",
+                "hpnv21.b9a",
                 "hmtbtfw20.tlv",
                 "hmtnv20.b39",
                 "unrelated.bin",
             ).forEach { File(dir, it).writeBytes(byteArrayOf(0)) }
 
             assertEquals(
-                listOf("/vendor/firmware/htbtfw20.tlv"),
+                listOf("/vendor/firmware/hpbtfw21.tlv", "/vendor/firmware/htbtfw20.tlv"),
                 QualcommBtSoc.findFirmware(QualcommBtSoc.HASTINGS, dir),
             )
             assertEquals(
                 listOf(
+                    "/vendor/firmware/hpnv21.b9a",
                     "/vendor/firmware/htnv20.b01",
                     "/vendor/firmware/htnv20.b02",
                     "/vendor/firmware/htnv20.bin",
@@ -48,6 +53,14 @@ class QualcommBtSocTest {
                 listOf("/vendor/firmware/hmtnv20.b39"),
                 QualcommBtSoc.findNvms(QualcommBtSoc.HAMILTON, dir),
             )
+            File(dir, "kwbtfw20.tlv").writeBytes(byteArrayOf(0))
+            File(dir, "kwnv20.b01").writeBytes(byteArrayOf(0))
+            File(dir, "evbtfw20.tlv").writeBytes(byteArrayOf(0))
+            File(dir, "evnv20.b01").writeBytes(byteArrayOf(0))
+            assertEquals(listOf("/vendor/firmware/kwbtfw20.tlv"), QualcommBtSoc.findFirmware(QualcommBtSoc.KIWI, dir))
+            assertEquals(listOf("/vendor/firmware/kwnv20.b01"), QualcommBtSoc.findNvms(QualcommBtSoc.KIWI, dir))
+            assertEquals(listOf("/vendor/firmware/evbtfw20.tlv"), QualcommBtSoc.findFirmware(QualcommBtSoc.EVROS, dir))
+            assertEquals(listOf("/vendor/firmware/evnv20.b01"), QualcommBtSoc.findNvms(QualcommBtSoc.EVROS, dir))
         } finally {
             dir.deleteRecursively()
         }

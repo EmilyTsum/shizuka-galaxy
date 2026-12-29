@@ -53,6 +53,9 @@ object HelperMain {
     private const val TICK_MS = 1000L
     private const val RECONNECT_MS = 5000L
     private const val TRANSPORT_SWITCH_TIMEOUT_MS = 20_000L
+    private const val AUTO_LOSSLESS_RESET_MS = 5_000L
+    private const val AUTO_LOSSLESS_RETRY_MS = 15_000L
+    private const val AUTO_LOSSLESS_MAX_ATTEMPTS = 3
     val STATUS_FILE = File(Paths.STATE_DIR, "status.json")
 
     internal data class TransportSwitchState(
@@ -87,6 +90,7 @@ object HelperMain {
         val qleaEffectiveQuality: String = QleaQuality.DEFAULT.key,
         val qleaLatency: String = dev.shizuka.galaxy.core.QleaLatency.DEFAULT.key,
         val statusNotification: Boolean = false,
+        val autoLossless: Boolean = false,
         val codecSwitchJson: JSONObject? = null,
         val transportSwitchJson: JSONObject? = null,
         val recovering: Boolean = false,
@@ -114,6 +118,11 @@ object HelperMain {
     private var lastConnectAttempt = Long.MIN_VALUE / 2
     private var pendingDecision: QualityLockController.Decision? = null
     private var pendingModeOnlyRestart = false
+    private var autoLosslessAddr: String? = null
+    private var autoLosslessNullSince: Long? = null
+    private var autoLosslessRetryAfterMs = 0L
+    private var autoLosslessAttempts = 0
+    private var autoLosslessFailAddr: String? = null
     private val acceptorRecovery = AcceptorRecovery()
     private var recoveringUntilMs = 0L
     private var transportSwitch: TransportSwitchState? = null
@@ -191,8 +200,17 @@ object HelperMain {
         }
         log("device profile ${profile.id}")
         controller = QualityLockController(profile)
-        guard = GraphGuard(profile)
-        liveLevel = LiveLevelUpdater(moduleDir)
+        val gslNotifyOpen = runCatching {
+            val j = JSONObject(profile.file(moduleDir, "gsl-quality-lock.json").readText())
+            val targetPath = j.optString("target").ifEmpty { "/vendor/lib64/libar-gsl.so" }
+            val stockFile = Sys.initView(targetPath)
+            val resolved = if (stockFile.isFile) {
+                runCatching { dev.shizuka.galaxy.patch.GslProfiles.parse(j.toString(), Sys.sha256(stockFile)) }.getOrNull()
+            } else null
+            resolved?.notifyOpen ?: j.optBoolean("notify_open", false)
+        }.getOrDefault(false)
+        guard = GraphGuard(profile, notifyOpen = gslNotifyOpen)
+        liveLevel = LiveLevelUpdater(moduleDir, sidebands = gslNotifyOpen)
         switcher = CodecSwitch(profile)
         reloadSettings()
         qleaFeature = QleaFeature(
@@ -366,6 +384,7 @@ object HelperMain {
                 pendingModeOnlyRestart = false
             }
             reloadSettings()
+            maybeAutoLossless(b, codec, now, inCall)
             val decision = controller.decide(codec, settings)
             // Keep the pre-written target control line while a codec switch is in flight so
             // the audio HAL opens the new graph with the target rate code on the first try.
@@ -704,6 +723,7 @@ object HelperMain {
 
     private fun handleOtherRequest(req: JSONObject): JSONObject = when (req.optString("op")) {
         "codec" -> codecRequest(req)
+        "codec_auto" -> codecAutoRequest(req)
         "qlea_config" -> qleaConfigRequest(req)
         "qlea_restart" -> qleaRestartRequest()
         "transport_policy" -> transportPolicyRequest(req)
@@ -879,6 +899,20 @@ object HelperMain {
         }
     }
 
+    private fun codecAutoRequest(req: JSONObject): JSONObject {
+        if (!req.has("enabled")) return fail("missing 'enabled'")
+        val enabled = req.optBoolean("enabled")
+        reloadSettings()
+        saveSettings(settings.withAutoLossless(enabled))
+        autoLosslessAddr = null
+        autoLosslessNullSince = null
+        autoLosslessRetryAfterMs = 0L
+        autoLosslessAttempts = 0
+        autoLosslessFailAddr = null
+        return ok("auto lossless: ${if (enabled) "on" else "off"}")
+            .put("auto_lossless", enabled)
+    }
+
     private fun notifyRequest(req: JSONObject): JSONObject {
         if (!req.has("enabled")) return fail("missing 'enabled'")
         val enabled = req.optBoolean("enabled")
@@ -1009,9 +1043,73 @@ object HelperMain {
         val bits = req.optInt("bits_per_sample")
         val b = bridge ?: return fail("Bluetooth is not connected yet")
         val target = CodecSwitch.Target(family, mode, rate, bits)
+        return switchCodec(b, target).fold(::ok) { fail(it.message ?: it.toString()) }
+    }
+
+    /** Switches the active earbud to aptX Lossless once per connection when opt-in auto-lossless is on. */
+    private fun maybeAutoLossless(b: BluetoothBridge, codec: ActiveCodec?, now: Long, inCall: Boolean) {
+        if (!settings.autoLossless || !features.isFeatureActive(FeatureId.APTX)) {
+            autoLosslessAddr = null
+            autoLosslessNullSince = null
+            autoLosslessRetryAfterMs = 0L
+            autoLosslessAttempts = 0
+            autoLosslessFailAddr = null
+            return
+        }
+        if (codec == null) {
+            // Wait out transient disconnects during a codec switch before forgetting the device.
+            if (switcher.state != CodecSwitch.State.PENDING) {
+                val since = autoLosslessNullSince ?: now.also { autoLosslessNullSince = it }
+                if (now - since >= AUTO_LOSSLESS_RESET_MS) {
+                    autoLosslessAddr = null
+                    autoLosslessRetryAfterMs = 0L
+                    autoLosslessAttempts = 0
+                    autoLosslessFailAddr = null
+                }
+            }
+            return
+        }
+        autoLosslessNullSince = null
+        val addr = codec.address.uppercase(Locale.ROOT)
+        if (addr == autoLosslessAddr) return
+        if (addr != autoLosslessFailAddr) {
+            autoLosslessFailAddr = null
+            autoLosslessAttempts = 0
+            autoLosslessRetryAfterMs = 0L
+        }
+        if (now < autoLosslessRetryAfterMs) return
+        if (inCall) return
+        val target = CodecSwitch.autoLosslessTarget(codec, profile.losslessType)
+        if (target == null) {
+            if (codec.type == profile.losslessType) autoLosslessAddr = addr
+            return
+        }
+        if (switcher.busy(now) != null) return
+        log("codec: auto lossless on ${codec.address}")
+        switchCodec(b, target)
+            .onSuccess {
+                autoLosslessAddr = addr
+                autoLosslessFailAddr = null
+                autoLosslessAttempts = 0
+                autoLosslessRetryAfterMs = 0L
+            }
+            .onFailure {
+                autoLosslessFailAddr = addr
+                autoLosslessAttempts++
+                if (autoLosslessAttempts >= AUTO_LOSSLESS_MAX_ATTEMPTS) {
+                    autoLosslessAddr = addr
+                    log("codec: auto lossless gave up after $autoLosslessAttempts failures: ${it.message}")
+                } else {
+                    autoLosslessRetryAfterMs = now + AUTO_LOSSLESS_RETRY_MS
+                    log("codec: auto lossless failed (attempt $autoLosslessAttempts/$AUTO_LOSSLESS_MAX_ATTEMPTS): ${it.message}")
+                }
+            }
+    }
+
+    private fun switchCodec(b: BluetoothBridge, target: CodecSwitch.Target): Result<String> {
         (switcher.unsupported(target) ?: switcher.busy(Sys.elapsedMs()))?.let {
             log("codec: refused $target: $it")
-            return fail(it)
+            return Result.failure(IllegalStateException(it))
         }
         // Write the target codec's quality_lock control line BEFORE asking Android to
         // switch, so the HAL sees the right rate code immediately when reopening the graph
@@ -1021,25 +1119,25 @@ object HelperMain {
         val modeOnlySwitch = switcher.isModeOnlyChange(currentCodec, target)
         val currentAddress = currentCodec?.address
         val targetDecision = currentAddress?.let { addr ->
-            val targetType = if (family == "lossless") profile.losslessType else profile.adaptiveType
-            val targetSpec1 = if (family == "adaptive") (if (mode == "ll") CodecSwitch.ADAPTIVE_LL else profile.adaptiveHq) else 0L
-            controller.decide(ActiveCodec(addr, null, targetType, rate, bits, targetSpec1), settings)
+            val targetType = if (target.family == "lossless") profile.losslessType else profile.adaptiveType
+            val targetSpec1 = if (target.family == "adaptive") (if (target.mode == "ll") CodecSwitch.ADAPTIVE_LL else profile.adaptiveHq) else 0L
+            controller.decide(ActiveCodec(addr, null, targetType, target.rateHz, target.bits, targetSpec1), settings)
         }
         if (targetDecision != null && controller.apply(targetDecision)) {
             log("control ${targetDecision.line} (pre-switch ${targetDecision.mode?.key ?: "none"}, $currentAddress)")
         }
-        return runCatching { b.selectCodec(family, mode, rate, bits) }.fold(
+        return runCatching { b.selectCodec(target.family, target.mode, target.rateHz, target.bits) }.fold(
             {
                 pendingDecision = targetDecision
                 pendingModeOnlyRestart = modeOnlySwitch
                 switcher.requested(target, Sys.elapsedMs(), System.currentTimeMillis(), currentAddress)
-                log("codec: asked for $family $mode $rate/$bits")
-                ok("asked Android for $family ${mode.uppercase()} $rate Hz / $bits bit")
+                log("codec: asked for ${target.family} ${target.mode} ${target.rateHz}/${target.bits}")
+                Result.success("asked Android for ${target.family} ${target.mode.uppercase(Locale.ROOT)} ${target.rateHz} Hz / ${target.bits} bit")
             },
             {
                 pendingDecision = null
                 pendingModeOnlyRestart = false
-                fail("codec selection failed: ${it.message}")
+                Result.failure(IllegalStateException("codec selection failed: ${it.message}"))
             },
         )
     }
@@ -1096,6 +1194,7 @@ object HelperMain {
         qleaEffectiveQuality = settings.qlea.effectiveQuality().key,
         qleaLatency = settings.qlea.latency.key,
         statusNotification = settings.statusNotification,
+        autoLossless = settings.autoLossless,
         codecSwitchJson = switcher.toJson(now),
         transportSwitchJson = transportSwitch?.toJson(),
         recovering = now < recoveringUntilMs,
@@ -1137,6 +1236,7 @@ object HelperMain {
             .put("link", link.statusJson() ?: JSONObject.NULL)
             .put("link_error", link.lastError ?: JSONObject.NULL)
             .put("status_notification", snap.statusNotification)
+            .put("auto_lossless", snap.autoLossless)
             .put("codec_switch", snap.codecSwitchJson ?: JSONObject.NULL)
             .put("transport_switch", snap.transportSwitchJson ?: JSONObject.NULL)
             .put("recovering", snap.recovering)

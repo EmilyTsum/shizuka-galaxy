@@ -8,7 +8,7 @@ import java.io.File
  * encoder via Qualcomm AGM (`native/agmlock`), avoiding any A2DP stream
  * suspend/resume when the graph already has its IMCL link stripped.
  */
-class LiveLevelUpdater(moduleDir: File) {
+class LiveLevelUpdater(moduleDir: File, private val sidebands: Boolean = false) {
     private val tool = File(moduleDir, "native/agmlock")
 
     data class Result(val applied: Boolean, val detail: String)
@@ -17,7 +17,9 @@ class LiveLevelUpdater(moduleDir: File) {
         if (level !in 1..5) return Result(false, "level $level out of range")
         if (!tool.isFile) return Result(false, "${tool.path} missing")
         return runCatching {
-            val pb = ProcessBuilder(tool.path, level.toString())
+            val cmd = mutableListOf(tool.path, level.toString())
+            if (sidebands) cmd += "--sidebands"
+            val pb = ProcessBuilder(cmd)
             pb.environment()["LD_LIBRARY_PATH"] = "/system/lib64:/vendor/lib64"
             val out = Sys.runProcess(pb, 3_000L, "timeout")
             if (out.code == -1 && out.text == "timeout") return Result(false, "timeout")

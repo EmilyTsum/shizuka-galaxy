@@ -140,12 +140,13 @@ class QualityLockFeature(moduleDir: File, profile: DeviceProfile) : FeatureSpec 
     private val target: String = profileJson?.optString("target")?.ifEmpty { null } ?: "/vendor/lib64/libar-gsl.so"
     private val encoderSg: Long = profileJson?.optString("encoder_sg")?.takeIf { it.isNotEmpty() }
         ?.let { java.lang.Long.decode(it) } ?: GslAnalyzer.DEFAULT_ENCODER_SG
+    private val notifyOpen: Boolean = profileJson?.optBoolean("notify_open", false) ?: false
 
     private fun resolveGsl(stock: ByteArray, sha: String): GslProfile {
         profileJson?.let { j ->
             runCatching { GslProfiles.parse(j.toString(), sha) }.getOrNull()?.let { return it }
         }
-        return GslAnalyzer.analyze(stock, encoderSg)
+        return GslAnalyzer.analyze(stock, encoderSg, notifyOpen)
     }
 
     override fun unsupportedReason(): String? {

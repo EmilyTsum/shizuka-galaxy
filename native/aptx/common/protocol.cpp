@@ -241,9 +241,15 @@ bool proxy_selection(const uint8_t *p, uint8_t *out) {
         uint8_t peer = f & 255;
         out[18] = 1;
         out[19] = ((peer | source) & 0xf0) | ((peer & source) & 15);
+#ifdef S25_MASK_PEER_FEATURE_BYTES
+        out[20] = ((f >> 8) & 255) & kStream[2];
+        out[21] = ((f >> 16) & 255) & kStream[3];
+        out[22] = ((f >> 24) & 255) & kStream[4];
+#else
         out[20] = (f >> 8) & 255;
         out[21] = (f >> 16) & 255;
         out[22] = (f >> 24) & 255;
+#endif
     }
     return negotiated_stream_valid(out + 18);
 }

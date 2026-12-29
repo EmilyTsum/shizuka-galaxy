@@ -39,6 +39,7 @@ typedef uint32_t (*free_fn)(struct gpr_packet *);
 #define APM_MODULE_INSTANCE 1u
 #define APM_PARAM_SUBGRAPH_CONFIG 0x08001001u
 #define APM_PARAM_IMCL_LINKS 0x08001061u
+#define APM_CMD_GRAPH_OPEN 0x01001000u
 #define APM_CMD_SET_CFG 0x01001006u
 #define ENCODER_MIID 0x43fbu
 #define IMCL_PEER_MIID 0x4eddu
@@ -230,7 +231,8 @@ static int read_control(uint32_t *level, uint32_t *rate)
 /* Removes the 0x4edd <-> 0x43fb link on port 0xc0000001 from the IMCL link
  * list of the encoder subgraph. The parameter keeps its original size so the
  * GRAPH_OPEN payload size GSL already computed stays valid. */
-static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t encoder_sg)
+/* When dry_run != 0, counts matching encoder IMCL links without mutating spf. */
+static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t encoder_sg, uint32_t any_sg, int dry_run)
 {
     uint32_t pos = 0, sg = 0, stripped = 0;
     while (pos + 16u <= size) {
@@ -242,7 +244,7 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
         if (miid == APM_MODULE_INSTANCE && pid == APM_PARAM_SUBGRAPH_CONFIG && psize >= 8u &&
             get32(spf + pos + 16) == 1u)
             sg = get32(spf + pos + 20);
-        if (sg == encoder_sg && miid == APM_MODULE_INSTANCE && pid == APM_PARAM_IMCL_LINKS &&
+        if ((sg == encoder_sg || any_sg) && miid == APM_MODULE_INSTANCE && pid == APM_PARAM_IMCL_LINKS &&
             psize >= 4u && psize <= 512u) {
             uint8_t *d = spf + pos + 16;
             uint8_t tmp[512];
@@ -272,7 +274,9 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
                 if (!ok)
                     break;
                 int match = (p1 == IMCL_PEER_MIID && t1 == IMCL_PORT && p2 == ENCODER_MIID && t2 == IMCL_PORT) ||
-                            (p2 == IMCL_PEER_MIID && t2 == IMCL_PORT && p1 == ENCODER_MIID && t1 == IMCL_PORT);
+                            (p2 == IMCL_PEER_MIID && t2 == IMCL_PORT && p1 == ENCODER_MIID && t1 == IMCL_PORT) ||
+                            (any_sg && ((p1 == ENCODER_MIID && (t1 & 0xf0000000u) == 0xc0000000u) ||
+                                        (p2 == ENCODER_MIID && (t2 & 0xf0000000u) == 0xc0000000u)));
                 if (match) {
                     ++removed;
                 } else {
@@ -282,10 +286,13 @@ static uint32_t strip_encoder_imcl_link(uint8_t *spf, uint32_t size, uint32_t en
                 }
                 in = end;
             }
-            if (ok && in == psize && removed) {
-                put32(tmp, kept);
-                zero_bytes(tmp + out, psize - out);
-                copy_bytes(d, tmp, psize);
+            /* M5: in broad fallback (any_sg), require an unambiguous single matching link. */
+            if (ok && in == psize && removed && (!any_sg || removed == 1u)) {
+                if (!dry_run) {
+                    put32(tmp, kept);
+                    zero_bytes(tmp + out, psize - out);
+                    copy_bytes(d, tmp, psize);
+                }
                 stripped += removed;
             }
         }
@@ -528,18 +535,28 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     if (caller < base || caller - base != shz_profile.spf_fill_return_rva)
         return rc;
     uint32_t port = graph ? *(volatile uint32_t *)(graph + shz_profile.graph_port_offset) : 0u;
-    uint32_t level = 0, rate = 0, stripped = 0;
+    uint32_t level = 0, rate = 0, stripped = 0, found_unarmed = 0;
     int have = read_control(&level, &rate);
+    uint32_t actual = get32((const uint8_t *)response + 16);
+    uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
     /* Without the graph's port the INIT cannot be matched: leave it stock. */
-    if (have && level && port) {
-        uint32_t actual = get32((const uint8_t *)response + 16);
-        uint8_t *spf = (uint8_t *)(uintptr_t)get64((const uint8_t *)response + 20);
-        if (spf && actual <= MAX_SPF_BYTES)
-            stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg);
+    if (port && spf && actual <= MAX_SPF_BYTES) {
+        if (have && level) {
+            stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg, 0u, 0);
+            if (!stripped && shz_profile.notify_open)
+                stripped = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg, 1u, 0);
+        } else if (shz_profile.notify_open) {
+            /* H3: track unarmed encoder graph opens too so lock OFF->ON and ON->OFF update shz_state. */
+            found_unarmed = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg, 0u, 1);
+            if (!found_unarmed)
+                found_unarmed = strip_encoder_imcl_link(spf, actual, shz_profile.encoder_sg, 1u, 1);
+        }
     }
     lock();
     if (stripped)
         arm(port, level, rate);
+    else if (found_unarmed)
+        arm(port, 0u, have ? rate : 0u);
     else if (port)
         disarm(port);
     unlock();
@@ -554,14 +571,49 @@ int32_t shz_acdb(uint32_t opcode, const void *command, uint32_t command_size, vo
     return rc;
 }
 
+/* Profiles without a separate encoder INIT SET_CFG (e.g. One UI 9 Z Flip5):
+ * record APM_CMD_GRAPH_OPEN on the tracked encoder graph port (both armed
+ * and unarmed opens) so GraphGuard sees OFF->ON and ON->OFF transitions and
+ * applies br_level live via AGM once playback starts. */
+static void note_graph_open(uint32_t source)
+{
+    if (!source)
+        return;
+    struct armed a = {0, 0, 0, 0};
+    lock();
+    int matched = take_armed(source, &a);
+    unlock();
+    if (!matched)
+        return;
+    uint32_t armed_flag = (a.level >= 1u && a.level <= 5u) ? 1u : 0u;
+    uint64_t ts = now_ns();
+    uint32_t seq = state_begin();
+    ++shz_state.inits;
+    shz_state.init_port = source;
+    shz_state.init_rate = a.rate;
+    shz_state.init_ok = 1u;
+    shz_state.init_armed = armed_flag;
+    shz_state.init_level = 0u;
+    shz_state.last_result = SHZ_RESULT_NONE;
+    state_end(seq, ts);
+}
+
 int32_t shz_basic(struct gpr_packet **packet, void *signal, basic_fn original)
 {
-    if (!packet || !*packet || (*packet)->opcode != APM_CMD_SET_CFG)
+    if (!packet || !*packet)
         return original(packet, signal);
+    const struct gpr_packet *in = *packet;
+    uint32_t in_op = in->opcode;
+    uint32_t in_src = in->src_port;
     struct init_info info = {0, 0, 0, 0};
-    parse_init(*packet, &info);
-    if (info.found != 1)
-        return original(packet, signal);
+    if (in_op == APM_CMD_SET_CFG)
+        parse_init(in, &info);
+    if (in_op != APM_CMD_SET_CFG || info.found != 1) {
+        int32_t rc = original(packet, signal);
+        if (!rc && shz_profile.notify_open && in_op == APM_CMD_GRAPH_OPEN)
+            note_graph_open(in_src);
+        return rc;
+    }
     const struct gpr_packet *pk = *packet;
     uint32_t source = pk->src_port;
     struct wait w;

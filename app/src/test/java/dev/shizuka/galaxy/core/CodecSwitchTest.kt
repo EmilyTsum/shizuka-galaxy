@@ -39,6 +39,18 @@ class CodecSwitchTest {
     }
 
     @Test
+    fun autoLosslessTargetPicks44k16WhenOffered() {
+        val choice = CodecChoice("lossless", listOf(44100), listOf(16))
+        val adaptive = ActiveCodec("AA:BB:CC:DD:EE:FF", null, 7, 96000, 24, 4096L, listOf(choice))
+        assertEquals(
+            CodecSwitch.Target("lossless", "hq", 44100, 16),
+            CodecSwitch.autoLosslessTarget(adaptive, losslessType = 12),
+        )
+        assertNull(CodecSwitch.autoLosslessTarget(adaptive.copy(type = 12), losslessType = 12))
+        assertNull(CodecSwitch.autoLosslessTarget(adaptive.copy(choices = emptyList()), losslessType = 12))
+    }
+
+    @Test
     fun supportedModesAreOffered() {
         val s = CodecSwitch(profile)
         assertNull(s.unsupported(CodecSwitch.Target("adaptive", "hq", 44100, 24)))
