@@ -52,17 +52,18 @@ data class QhsProfile(
         return QualcommNvm.enableQhs(stock)
     }
 
-    /** Controller feature bits from a vendor command-complete payload (Hamilton layout). */
+    /** Controller feature bits from a vendor command-complete payload (Hamilton/Hastings layout). */
     data class Features(val status: Int, val hex: String?, val qhsOn: Boolean? = null) {
         val valid get() = hex != null
     }
 
     fun features(reply: ByteArray): Features {
         val status = reply.firstOrNull()?.toInt()?.and(0xff) ?: return Features(-1, null)
-        val valid = status == 0 && reply.size == 10 && reply[1].toInt() == 25 && reply[2].toInt() == 0 &&
-            reply[3].toInt() == 1 && reply[4].toInt() == 0
+        val valid = status == 0 && reply.size == 10 &&
+            (reply[1].toInt() == 25 || reply[1].toInt() == 19) &&
+            reply[2].toInt() == 0 && reply[3].toInt() == 1 && reply[4].toInt() == 0
         if (!valid) return Features(status, null)
-        // Byte 8 (reply[5 + 3]) bits 0x30 are Hamilton's QHS feature bits.
+        // Byte 8 (reply[5 + 3]) bits 0x30 are the QHS feature bits on both layouts.
         val qhs = (reply[8].toInt() and 0x30) == 0x30
         return Features(status, hex(reply.copyOfRange(5, 10)), qhs)
     }

@@ -11,6 +11,11 @@
   },
   "soc": { "property": "persist.vendor.qcom.bluetooth.soc", "value": "hastings" },
   "hal_service": "vendor.bluetooth-aidl-qti",
-  "controller_readback": false,
-  "notes": "Galaxy Z Flip5 (SCG23, hastings/WCN6856): firmware is hpbtfw21.tlv and board NVMs are hpnv21*.b*. Discover all matching NVMs and enable QHS through TLV tags 161/162; hastings does not use the Hamilton feature-byte readback."
+  "controller_readback": true,
+  "controller_features": {
+    "ocf": 29,
+    "enabled_hex": "1c7d7f3c21",
+    "disabled_hex": ""
+  },
+  "notes": "Galaxy Z Flip5 (SCG23, hastings/WCN6856): firmware is hpbtfw21.tlv and board NVMs are hpnv21*.b*. Discover all matching NVMs and enable QHS through TLV tags 161/162. Hastings replies to vendor OCF 0x1d with header byte 0x13 (19) instead of Hamilton's 0x19 (25); QHS is byte 8 mask 0x30 (enabled reply 1c7d7f3c21)."
 }

@@ -50,6 +50,20 @@ class QhsProfileTest {
     }
 
     @Test
+    fun readsHastingsFeatureBits() {
+        val hastings = QhsProfile.parse(File(root, "profiles/samsung-scg23/qhs.json").readText())
+        assertTrue(hastings.controllerReadback)
+        assertEquals("1c7d7f3c21", hastings.enabledHex)
+        val on = hastings.features(reply(0, 0x13, 0, 1, 0, 0x1c, 0x7d, 0x7f, 0x3c, 0x21))
+        assertTrue(on.valid)
+        assertEquals("1c7d7f3c21", on.hex)
+        assertEquals(true, on.qhsOn)
+        val off = hastings.features(reply(0, 0x13, 0, 1, 0, 0x1c, 0x7d, 0x7f, 0x0c, 0x21))
+        assertEquals(false, off.qhsOn)
+        assertNull(hastings.features(reply(0, 0x14, 0, 1, 0, 0x1c, 0x7d, 0x7f, 0x3c, 0x21)).hex)
+    }
+
+    @Test
     fun enablesQhsByTlvTagOnAnyBoardNvm() {
         fun entry(tag: Int, vararg v: Int): ByteArray {
             val b = ByteBuffer.allocate(12 + v.size).order(ByteOrder.LITTLE_ENDIAN)
